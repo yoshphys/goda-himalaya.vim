@@ -1,0 +1,1174 @@
+" goda-himalaya.vim - a himalaya CLI frontend for Vim/Neovim, on goda.vim.
+"
+" Unlike goda-term.vim/goda-cmp.vim, this plugin has no separate "ecosystem
+" vs. configuration" split: main.go lives in this very repository, so the
+" binary is built from this repository's own directory, not from a
+" dotfiles-side configuration directory.
+"
+" This file defines no keymaps. It only registers the plugin and exposes
+" plain functions; bind them to whatever keys you like in your own config.
+
+" The version of this Vim script that the binary goes with (ScriptVersion of
+" its Go side): goda.vim refuses a binary of another one, and says to build
+" it again. Bumped with it when they no longer work together.
+let s:version = #{version: 2, module: 'github.com/yoshphys/goda-himalaya.vim'}
+
+" This file's own directory, two levels up from
+" autoload/goda_himalaya.vim: the repository root, where go.mod and
+" main.go live.
+let s:repo_root = fnamemodify(resolve(expand('<sfile>:p')), ':h:h')
+
+" goda_himalaya#config()'s own state, the common "a single setup()-style call
+" in the user's own config" shape plugins usually offer, instead of a
+" growing set of separate g: variables. Deliberately holds no keymaps
+" and no window-management policy: those stay in the user's own config,
+" same as every other part of this plugin (see goda-himalaya-switcher for
+" the window side of that).
+let s:config = #{
+      \ default_mailbox: [],
+      \ accounts: [],
+      \ custom_mailbox: [],
+      \ auto_index_max_ids: 20,
+      \ index_dir: '',
+      \ max_concurrent_requests: 1,
+      \ sender_width: 24,
+      \ account_width: 12,
+      \ }
+
+" (Re-)configures this plugin. {opts} is merged into whatever was set
+" before (a key {opts} omits keeps its previous value, so a second call
+" can change just one thing; passing "accounts"/"custom_mailbox" again
+" replaces that WHOLE list, same as any other key here -- there is no
+" per-entry merging):
+"   accounts          goda_himalaya#accounts_registry()'s own shape: a list
+"                      of {name, display_name, default_action,
+"                      auto_index, page_size}, {name} the account's own name (as
+"                      goda_himalaya#accounts() itself names it) -- there is
+"                      no further indirection, registering one just
+"                      makes it show up in the switcher (see
+"                      goda-himalaya-switcher, in this list's own order) and
+"                      lets default_mailbox/open_default() name it.
+"                      goda_himalaya#account_spec({name}) looks one up by its
+"                      own name afterward.
+"                      {display_name} (default: {name} itself) is
+"                      shown in the switcher in its place. {default_action}
+"                      is what the switcher runs on selecting it (see
+"                      goda-himalaya-switcher); omitted, selecting it simply
+"                      expands it (there being no "merged view" open an
+"                      account by itself could fall back to the way a
+"                      custom_mailbox entry does). {auto_index} (default
+"                      false) keeps this account's full-text index
+"                      (goda_himalaya#fulltext_index(), goda-himalaya-mailbox's gI)
+"                      maintained on its own: every one of its real
+"                      mailboxes is indexed once this account is
+"                      configured (deferred, so this itself never
+"                      blocks), and goda_himalaya#move()/goda_himalaya#delete()
+"                      additionally follow a move/delete of up to
+"                      auto_index_max_ids (below) message(s) into the
+"                      index right away, skipping (with a warning,
+"                      rather than silently falling behind) a larger
+"                      one -- a single bulk operation should not by
+"                      itself start that many synchronous himalaya reads
+"                      in the background. {page_size} (default 0:
+"                      himalaya's own configured default) is how many
+"                      envelopes a single page of this account's own
+"                      envelope-list buffer holds (goda_himalaya#list()/
+"                      list_more()/search_async()/fuzzy_search() apply it
+"                      automatically; see goda_himalaya#account_page_size()).
+"                      A custom_mailbox source against this account also
+"                      uses it, but only as that one source's own fetch
+"                      granularity -- see custom_mailbox's own page_size
+"                      below for what actually ends up displayed.
+"   custom_mailbox     goda_himalaya#custom_mailbox_registry()'s own shape: a
+"                      list of {name, display_name, sources, pages,
+"                      default_action, page_size} (see autoload/goda_himalaya/
+"                      mailbox.vim for {sources}/{pages}/{page_size}).
+"                      {display_name} as above. {default_action} is what the switcher
+"                      runs on selecting it; omitted, selecting it opens
+"                      its own merged view (goda_himalaya#mailbox#open()).
+"                      [] (the default) is "no custom_mailbox
+"                      registered". goda_himalaya#custom_mailbox_spec({name})
+"                      looks one up by its own name afterward. Shown in
+"                      the switcher entirely before every "accounts"
+"                      entry, in this list's own order (see
+"                      goda-himalaya-switcher).
+"   default_mailbox   [{account}, {mailbox}] or [{name}], which entry
+"                     it names told apart by length alone, never by a
+"                     separate tag: 2 elements always name {account}
+"                     (an entry of "accounts" above, by its own name)
+"                     and one of its own real mailboxes, {mailbox},
+"                     matched case-insensitively against
+"                     goda_himalaya#mailboxes() the same way goda-himalaya-
+"                     switcher's own jump_to_child() does; 1 element
+"                     always names {name}, an entry of "custom_mailbox"
+"                     above, by its own name.
+"                     goda_himalaya#open_default() opens whichever this
+"                     names directly (bypassing the switcher), and the
+"                     switcher itself starts the cursor there too ([
+"                     {account}, {mailbox}] additionally expanding
+"                     {account} first). Empty (the default) leaves
+"                     goda_himalaya#open_default() a no-op and the switcher
+"                     with no particular starting line.
+"   auto_index_max_ids (default 20) How many ids goda_himalaya#move()/
+"                     goda_himalaya#delete() will still follow into the
+"                     full-text index for an auto_index account before
+"                     skipping that follow-up and warning instead; see
+"                     auto_index above.
+"   index_dir         Where the full-text index itself is stored (a
+"                     subdirectory per account, below it); '' (the
+"                     default) uses this plugin's own cache directory
+"                     (the same one its binary itself is built into, see
+"                     goda_himalaya#build()), not whatever the Go side's own
+"                     os.UserCacheDir() would otherwise pick -- the two
+"                     can disagree (e.g. on macOS, Neovim's own
+"                     stdpath('cache') is XDG-style, Go's own
+"                     os.UserCacheDir() is not). Sent to the Go side
+"                     synchronously, every call, before anything else
+"                     this call might schedule could touch the index --
+"                     set it before auto_index (above) or
+"                     goda_himalaya#fulltext_index() ever run, since an
+"                     account's index, once opened, keeps using
+"                     whichever directory was in effect then for the
+"                     rest of this session regardless of a later change
+"                     here.
+"   max_concurrent_requests (default 1) At most how many of this
+"                     plugin's own batched background fetches ever run
+"                     at once (goda_himalaya#max_concurrent_requests()):
+"                     goda-himalaya-switcher's own per-account mailbox fetch
+"                     for its unread badges, queued and drained at this
+"                     limit as accounts grow; a registered mailbox's own
+"                     sources (goda_himalaya#mailbox_view_more(), see
+"                     goda-himalaya-mailbox), fetched this concurrently on the
+"                     Go side. The default keeps this plugin's previous
+"                     always-synchronous, one-at-a-time feel;
+"                     raise it (e.g. 4) once the backend/network can
+"                     actually take advantage of several requests at
+"                     once.
+"   sender_width      (default 24) How many display cells goda-himalaya-
+"                     envelope's and goda-himalaya-mailbox's own sender
+"                     column is padded/truncated to (see
+"                     goda_himalaya#sender_width()) -- both read the same
+"                     setting, there being no reason the two would want
+"                     a different one.
+"   account_width     (default 12) How many display cells goda-himalaya-
+"                     mailbox's own account column (the one naming
+"                     which account/mailbox a row in its merged view
+"                     actually came from) is padded/truncated to (see
+"                     goda_himalaya#account_width()). goda-himalaya-envelope has
+"                     no such column (every row there is already known
+"                     to be the same one mailbox), so this does not
+"                     apply there.
+" s:config.index_dir, resolved to an absolute path (the Go side's own
+" fulltext.Store refuses a relative one outright -- see its own doc
+" comment -- rather than risk resolving against whatever its process'
+" own current directory happens to be).
+function! s:fulltext_index_dir() abort
+  return empty(s:config.index_dir) ? s:cache_dir() . '/fulltext' : expand(s:config.index_dir, 1)
+endfunction
+
+" Only sent while the binary is already running (goda#is_running(),
+" never starting it just to check): s:start() (A-3's own fix) already
+" resends this itself right after the binary actually comes up, so
+" skipping it here when it is not running YET costs nothing -- but
+" NOT skipping it would otherwise make calling this from the user's
+" own vimrc, on its own, start the binary (building it on first use)
+" and warm every account's inbox (newPlugin's own warmInboxes) on
+" every single Vim startup, logging into every configured IMAP
+" account whether this session ever actually opens mail or not (A-6).
+function! goda_himalaya#config(opts) abort
+  call extend(s:config, a:opts)
+  if exists('*goda#is_running') && goda#is_running('himalaya')
+    call s:request_ok('fulltextIndexDir', s:fulltext_index_dir())
+  endif
+  call timer_start(0, {-> s:start_auto_index()})
+endfunction
+
+" One goda_himalaya#fulltext_index() pass per real mailbox of every account
+" whose own accounts_registry() entry has auto_index true (see
+" goda_himalaya#config()), picking up where the last pass left off
+" (goda_himalaya#fulltext_index() itself skips what is already indexed)
+" rather than starting over every time this runs. Deferred to a timer by
+" goda_himalaya#config() itself, so THAT CALL never blocks on this -- but
+" once the timer actually fires, this still synchronously lists each
+" auto_index account's own real mailboxes (goda_himalaya#mailboxes()),
+" briefly blocking the UI right then; experimental for that reason.
+function! s:start_auto_index() abort
+  for spec in goda_himalaya#accounts_registry()
+    if !get(spec, 'auto_index', v:false)
+      continue
+    endif
+    for m in goda_himalaya#mailboxes(spec.name)
+      call goda_himalaya#fulltext_index(spec.name, m.name)
+    endfor
+  endfor
+endfunction
+
+" Whether account's own accounts_registry() entry has auto_index true
+" (see goda_himalaya#config()); false for an account not registered at all.
+function! s:auto_index_enabled(account) abort
+  return get(goda_himalaya#account_spec(a:account), 'auto_index', v:false)
+endfunction
+
+" goda_himalaya#move()/goda_himalaya#delete()'s own follow-up into the full-text
+" index, {verb} 'moved'/'deleted' only for the warning message. Silently
+" does nothing when account's auto_index is off; past
+" goda_himalaya#config()'s own auto_index_max_ids ids, warns and does nothing
+" rather than starting that many synchronous himalaya reads in the
+" background.
+function! s:follow_auto_index(account, verb, rpc, rpc_args, ids) abort
+  if !s:auto_index_enabled(a:account)
+    return
+  endif
+  let limit = s:config.auto_index_max_ids
+  if len(a:ids) > limit
+    echomsg printf(
+          \ 'himalaya: skipped auto-index follow-up for %d %s message(s) in %s (over auto_index_max_ids = %d)',
+          \ len(a:ids), a:verb, a:account, limit)
+    return
+  endif
+  try
+    call call('goda#request', ['himalaya', a:rpc] + a:rpc_args)
+  catch
+    call s:print_error(v:exception)
+  endtry
+endfunction
+
+function! goda_himalaya#default_mailbox() abort
+  return s:config.default_mailbox
+endfunction
+
+" The list goda_himalaya#config()'s own "accounts" currently holds, in
+" registration order (a Vim List, unlike a Dictionary, really does
+" keep the order its elements were given in -- see goda_himalaya#account_spec()
+" for a by-name lookup into it).
+function! goda_himalaya#accounts_registry() abort
+  return s:config.accounts
+endfunction
+
+" goda_himalaya#accounts_registry()'s own entry named {name} (its own
+" "name" field, not a dict key -- this list has no keys), or {} if
+" there is none by that name.
+function! goda_himalaya#account_spec(name) abort
+  return s:find_by_name(s:config.accounts, a:name)
+endfunction
+
+" goda_himalaya#custom_mailbox_registry()'s own analogue of
+" goda_himalaya#accounts_registry()'s own doc comment above.
+function! goda_himalaya#custom_mailbox_registry() abort
+  return s:config.custom_mailbox
+endfunction
+
+" goda_himalaya#custom_mailbox_registry()'s own analogue of
+" goda_himalaya#account_spec().
+function! goda_himalaya#custom_mailbox_spec(name) abort
+  return s:find_by_name(s:config.custom_mailbox, a:name)
+endfunction
+
+" goda_himalaya#config()'s own max_concurrent_requests, clamped to at least 1
+" -- a queue that could never drain anything (a caller dividing its own
+" work by this) would otherwise just hang.
+function! goda_himalaya#max_concurrent_requests() abort
+  return max([1, s:config.max_concurrent_requests])
+endfunction
+
+" goda_himalaya#config()'s own current sender_width, clamped to at least 1
+" (a zero/negative width would make printf()'s own %-N.NS nonsensical).
+function! goda_himalaya#sender_width() abort
+  return max([1, s:config.sender_width])
+endfunction
+
+" goda_himalaya#config()'s own current account_width, same clamp as
+" goda_himalaya#sender_width().
+function! goda_himalaya#account_width() abort
+  return max([1, s:config.account_width])
+endfunction
+
+" {account}'s own accounts_registry() page_size, or 0 (himalaya's own
+" configured default) for an account not registered at all, or one
+" registered with no page_size of its own. goda_himalaya#list()/
+" list_more()/search_async()/fuzzy_search() apply this automatically, so
+" callers need not pass it themselves; autoload/goda_himalaya/mailbox.vim
+" applies it per source too, as that one source's own fetch granularity
+" within a registered mailbox's own merged view (see its own file
+" header) -- unrelated to that merged view's own "page_size", a
+" separate, single target for the WHOLE merge, not any one source's
+" own.
+function! goda_himalaya#account_page_size(account) abort
+  return max([0, get(goda_himalaya#account_spec(a:account), 'page_size', 0)])
+endfunction
+
+" {name}'s own real mailbox matching {mailbox} case-insensitively (as
+" goda_himalaya#mailboxes({name}) itself names it), or '' if {name} has none
+" by that name. Shared by goda_himalaya#open_default() and goda-himalaya-
+" switcher's own jump_to_child(), so the two always agree on which real
+" mailbox a typed name resolves to.
+function! goda_himalaya#resolve_mailbox(account, mailbox) abort
+  for m in goda_himalaya#mailboxes(a:account)
+    if tolower(m.name) ==# tolower(a:mailbox)
+      return m.name
+    endif
+  endfor
+  return ''
+endfunction
+
+" The buffer number of the one buffer named exactly {name} (as
+" bufname() itself returns it), or -1 if there is none -- unlike
+" bufnr({name}), which falls back to a substring match with no exact
+" one (see :help bufname()), the reason goda_himalaya#envelope#/
+" goda_himalaya#mailbox#/goda_himalaya#read#'s own buffers (all named like
+" "himalaya://account/mailbox", each a substring of plenty of others)
+" each need this instead of a plain bufnr() call.
+function! goda_himalaya#bufnr_exact(name) abort
+  for b in range(1, bufnr('$'))
+    if bufexists(b) && bufname(b) ==# a:name
+      return b
+    endif
+  endfor
+  return -1
+endfunction
+
+" Highlight groups for goda_himalaya#flag_color()'s own 7 color names --
+" `highlight default`, so an existing link/set from a colorscheme or
+" the user's own config (loaded after this) wins; override these
+" yourself to change the colors. (Re-)defined every time
+" goda_himalaya#flag_color_highlight() itself runs, not just once here at
+" load time -- same reasoning as goda_himalaya#popup#render()'s own
+" `highlight default link GodaHimalayaPopupTitle Pmenu`: a colorscheme
+" normally `hi clear`s everything first, which would otherwise wipe
+" these back to nothing until Vim is restarted.
+function! s:define_flag_highlights() abort
+  highlight default GodaHimalayaFlagRed    guifg=#ff3b30 ctermfg=9
+  highlight default GodaHimalayaFlagOrange guifg=#ff9500 ctermfg=208
+  highlight default GodaHimalayaFlagYellow guifg=#ffcc00 ctermfg=220
+  highlight default GodaHimalayaFlagGreen  guifg=#34c759 ctermfg=10
+  highlight default GodaHimalayaFlagBlue   guifg=#007aff ctermfg=12
+  highlight default GodaHimalayaFlagPurple guifg=#af52de ctermfg=133
+  highlight default GodaHimalayaFlagGray   guifg=#8e8e93 ctermfg=8
+endfunction
+
+" Apple Mail's own colored-flag encoding: \Flagged plus three custom
+" IMAP keywords, $MailFlagBit0/1/2, combined as a 3-bit number select
+" one of 7 colors (RFC 9979 S3.1; confirmed against a real message:
+" bit0+bit1 set, bit2 clear, shown green in Mail.app). "flag flagged"
+" is added on top of the bits themselves in goda_himalaya#flag_color_query()
+" below: a message can keep a stale bit after being unflagged (seen in
+" the wild), which should not count as still being that color -- and
+" goda_himalaya#flag_color() itself likewise returns '' outright for
+" anything not currently flagged, regardless of what bits it still
+" carries.
+let s:flag_colors = {
+      \ 'red':    [0, 0, 0],
+      \ 'orange': [1, 0, 0],
+      \ 'yellow': [0, 1, 0],
+      \ 'green':  [1, 1, 0],
+      \ 'blue':   [0, 0, 1],
+      \ 'purple': [1, 0, 1],
+      \ 'gray':   [0, 1, 1],
+      \ }
+
+" {flags} (an envelope's own list, e.g. goda_himalaya#list()'s own
+" {flags}) own Apple Mail colored-flag name ('red'/'orange'/'yellow'/
+" 'green'/'blue'/'purple'/'gray'), or '' if it is not flagged at all,
+" or is flagged but its own $MailFlagBit0/1/2 (matched
+" case-insensitively: himalayacli.Envelope's own doc comment only
+" promises a raw custom keyword "as the backend reports it", case
+" unspecified) don't resolve to one of the 7 named colors (e.g. all
+" three bits set, Apple Mail's own "no color" state).
+function! goda_himalaya#flag_color(flags) abort
+  if index(a:flags, 'flagged') < 0
+    return ''
+  endif
+  let lower = map(copy(a:flags), {_, f -> tolower(f)})
+  let bits = [index(lower, '$mailflagbit0') >= 0 ? 1 : 0,
+        \ index(lower, '$mailflagbit1') >= 0 ? 1 : 0,
+        \ index(lower, '$mailflagbit2') >= 0 ? 1 : 0]
+  for [color, pattern] in items(s:flag_colors)
+    if bits ==# pattern
+      return color
+    endif
+  endfor
+  return ''
+endfunction
+
+" goda_himalaya#flag_color()'s own inverse: the himalaya query-language
+" clause (`himalaya envelope search --help`) matching every message
+" colored {color} -- for a custom_mailbox source's own {query} (see
+" goda-himalaya-mailbox), e.g. goda_himalaya#flag_color_query('yellow'). Throws
+" if {color} is not one of the 7 names goda_himalaya#flag_color() itself
+" ever returns.
+function! goda_himalaya#flag_color_query(color) abort
+  if !has_key(s:flag_colors, a:color)
+    throw 'himalaya: no such flag color: ' . a:color
+  endif
+  let parts = ['flag flagged']
+  for i in range(3)
+    call add(parts, (s:flag_colors[a:color][i] ? '' : 'not ') . 'flag $MailFlagBit' . i)
+  endfor
+  return join(parts, ' and ')
+endfunction
+
+" Re-applies goda_himalaya#flag_color()'s own highlight groups to the
+" current window: one window-match per flagged-and-colored envelope
+" among {envelopes} (in the same order they were just rendered, 1 line
+" each -- see goda_himalaya#envelope#'s/goda_himalaya#mailbox#'s own
+" s:render_line()), matched by exact line and virtual column 3, where
+" the flagged mark ('!') always lands in both of those (not byte
+" column: the leading staged mark is '»' (2 bytes) when staged, ' '
+" (1 byte) otherwise, which would throw a byte-column match off by
+" one depending on the row) -- so a literal '!' elsewhere on the line
+" (e.g. in a subject) is never mistaken for the flagged mark.
+"
+" Removes only the matches this function itself added last time
+" (w:himalaya_flag_match_ids), not a blanket clearmatches(): matches
+" are window-local, not buffer-local, and this same window can go on
+" to show something else entirely afterward (goda_himalaya#read#open()'s
+" own :edit reuses the current window in place, see
+" ftplugin/goda-himalaya-{envelope,mailbox}.vim's own BufWinLeave cleanup
+" below) or already be carrying the user's own :match/matchadd() (a
+" plugin like vim-illuminate, say) -- a blanket clearmatches() here
+" would stomp either just as readily as its own stale matches from a
+" previous render.
+function! goda_himalaya#flag_color_highlight(envelopes) abort
+  call s:define_flag_highlights()
+  for id in get(w:, 'himalaya_flag_match_ids', [])
+    silent! call matchdelete(id)
+  endfor
+  let w:himalaya_flag_match_ids = []
+  for i in range(len(a:envelopes))
+    let color = goda_himalaya#flag_color(a:envelopes[i].flags)
+    if !empty(color)
+      call add(w:himalaya_flag_match_ids, matchadd('GodaHimalayaFlag' . toupper(color[0]) . color[1:],
+            \ '\%' . (i + 1) . 'l\%3v!'))
+    endif
+  endfor
+endfunction
+
+" ftplugin/goda-himalaya-{envelope,mailbox}.vim's own BufWinLeave cleanup
+" (see goda_himalaya#flag_color_highlight()'s own comment for why this
+" cannot just be a blanket clearmatches() either).
+function! goda_himalaya#flag_color_clear() abort
+  for id in get(w:, 'himalaya_flag_match_ids', [])
+    silent! call matchdelete(id)
+  endfor
+  let w:himalaya_flag_match_ids = []
+endfunction
+
+" Opens whichever mailbox goda_himalaya#config()'s own default_mailbox names
+" (see there), directly, bypassing the switcher. No-op (with a message)
+" if none is configured, or it no longer resolves to anything real.
+function! goda_himalaya#open_default() abort
+  let default = goda_himalaya#default_mailbox()
+  if empty(default)
+    echomsg 'himalaya: no default_mailbox configured (see goda_himalaya#config())'
+    return
+  endif
+  if len(default) >= 2
+    let account = default[0]
+    if empty(goda_himalaya#account_spec(account))
+      echomsg 'himalaya: default_mailbox names an unregistered account: ' . account
+      return
+    endif
+    let mailbox = goda_himalaya#resolve_mailbox(account, default[1])
+    if empty(mailbox)
+      echomsg printf('himalaya: default_mailbox: %s has no mailbox named %s', account, default[1])
+      return
+    endif
+    call goda_himalaya#envelope#open(account, mailbox)
+    return
+  endif
+  let name = default[0]
+  if empty(goda_himalaya#custom_mailbox_spec(name))
+    echomsg 'himalaya: default_mailbox names an unknown custom_mailbox entry: ' . name
+    return
+  endif
+  call goda_himalaya#mailbox#open(name)
+endfunction
+
+function! s:cache_dir() abort
+  if has('nvim')
+    let base = stdpath('cache')
+  elseif !empty($XDG_CACHE_HOME)
+    let base = $XDG_CACHE_HOME . '/vim'
+  elseif has('win32') && !empty($LOCALAPPDATA)
+    let base = $LOCALAPPDATA . '/vim'
+  else
+    let base = expand('~/.cache/vim', 1)
+  endif
+  return base . '/himalaya'
+endfunction
+
+function! s:default_bin() abort
+  if exists('g:goda_himalaya#binary')
+    return expand(g:goda_himalaya#binary, 1)
+  endif
+  return s:cache_dir() . '/himalaya' . (has('win32') ? '.exe' : '')
+endfunction
+
+function! s:register_opts() abort
+  if exists('g:goda_himalaya#binary')
+    return s:version
+  endif
+  return extend(#{build: function('s:build_binary'), bin: s:default_bin()}, s:version)
+endfunction
+
+function! s:build_binary() abort
+  call goda#build(#{name: 'himalaya', dir: s:repo_root, bin: s:default_bin()})
+endfunction
+
+" Build (or rebuild) the binary and (re-)register the plugin, UNLESS
+" g:goda_himalaya#binary is set (see its own doc comment): registering
+" is still needed for goda.vim to know about this plugin at all, but
+" rebuilding would overwrite a binary the user is managing themselves,
+" exactly what setting that variable is for. The running binary, if
+" any, is stopped either way; the new one starts with the next request.
+function! goda_himalaya#build() abort
+  if !exists('g:goda_himalaya#binary')
+    call s:build_binary()
+  endif
+  call goda#register('himalaya', function('s:start'), s:register_opts())
+endfunction
+
+function! s:start() abort
+  let bin = s:default_bin()
+  if !executable(bin)
+    throw 'goda-himalaya: ' . bin . ' does not exist yet; build it with: call goda_himalaya#build()'
+  endif
+  let plugins = goda#start(bin)
+  if index(plugins, 'himalaya') < 0
+    if !empty(plugins)
+      call goda#stop(plugins[0])
+    endif
+    throw 'goda-himalaya: ' . bin . ' does not contain the "himalaya" plugin'
+  endif
+  " The Go side's own fulltext.Store starts out with no base directory
+  " at all (see its own doc comment) until told one -- goda_himalaya#
+  " config() sends it, but a fresh binary can start WITHOUT that: a
+  " crash, goda#stop(), or goda.vim's own auto-rebuild-on-mismatch can
+  " all restart it (see goda#register()'s own build callback) without
+  " config() ever running again, and the full-text index should not
+  " sit unusable (or, before this, silently write into wherever this
+  " process happened to start from) until it does. Safe to send here,
+  " past goda#start() just above: s:route()'s own s:starting guard
+  " (goda.vim, autoload/goda.vim) only blocks a SECOND autostart
+  " attempt for a plugin not yet routed -- by now goda#start() has
+  " already registered this one as alive, so this request reaches it
+  " directly rather than recursing back into starting it again
+  " (confirmed by reading goda.vim's own s:route()/goda#start()).
+  call s:request_ok('fulltextIndexDir', s:fulltext_index_dir())
+endfunction
+
+call goda#register('himalaya', function('s:start'), s:register_opts())
+
+function! s:print_error(msg) abort
+  echohl ErrorMsg
+  for line in split(a:msg, "\n")
+    echomsg line
+  endfor
+  echohl None
+endfunction
+
+" Runs goda#request('himalaya', {method}, {...}) and returns whatever it
+" returns, or {default} if it throws (printed via s:print_error(), never
+" left to propagate) -- shared by every goda_himalaya#X() below that is
+" nothing more than a thin RPC wrapper around one goda#request() call.
+" Not for one whose own default depends on the error itself (e.g.
+" goda_himalaya#fulltext_status()'s own {error: v:exception}), which stays a
+" plain try/catch of its own instead.
+function! s:request(default, method, ...) abort
+  try
+    return call('goda#request', ['himalaya', a:method] + a:000)
+  catch
+    call s:print_error(v:exception)
+    return a:default
+  endtry
+endfunction
+
+" s:request()'s own "fire and succeed/fail" variant, for a goda_himalaya#X()
+" that reports only whether {method} itself succeeded, discarding
+" whatever it actually returned (e.g. goda_himalaya#send(), where the only
+" thing a caller ever needs is "did this work").
+function! s:request_ok(method, ...) abort
+  try
+    call call('goda#request', ['himalaya', a:method] + a:000)
+    return v:true
+  catch
+    call s:print_error(v:exception)
+    return v:false
+  endtry
+endfunction
+
+" s:request_ok()'s own g:goda#request_timeout-less variant
+" (goda#request_wait(), goda.vim), for a method a user is actively
+" waiting on the real-world result of (goda_himalaya#send()/
+" save_draft(): A-7, failing a send/save after the ordinary timeout
+" elapses -- while himalaya itself is still working on it -- would
+" otherwise report failure for something that may still go on to
+" succeed moments later, risking a confused resend). Never meant for
+" anything running in the background unattended; those keep using
+" s:request_ok() above, so a himalaya subprocess that is genuinely
+" stuck still times out instead of hanging Vim forever.
+function! s:request_wait_ok(method, ...) abort
+  try
+    call call('goda#request_wait', ['himalaya', a:method] + a:000)
+    return v:true
+  catch
+    call s:print_error(v:exception)
+    return v:false
+  endtry
+endfunction
+
+" {list}'s own entry whose "name" field is {name} (a list of the shape
+" goda_himalaya#config()'s own "accounts"/"custom_mailbox" are, which have
+" no dict keys of their own to look up by instead), or {} if there is
+" none -- shared by goda_himalaya#account_spec()/goda_himalaya#custom_mailbox_spec().
+function! s:find_by_name(list, name) abort
+  for spec in a:list
+    if spec.name ==# a:name
+      return spec
+    endif
+  endfor
+  return {}
+endfunction
+
+" ---------------------------------------------------------------------------
+" API
+
+" The accounts declared in himalaya's own config.toml: a list of
+" {name, default, backends}.
+function! goda_himalaya#accounts() abort
+  return s:request([], 'accounts')
+endfunction
+
+" The mailboxes of {account} ('' for the default account): a list of
+" {id, name, role, total, unread}.
+function! goda_himalaya#mailboxes(account = '') abort
+  return s:request([], 'mailboxes', a:account)
+endfunction
+
+" goda_himalaya#mailboxes()'s asynchronous equivalent: starts a background
+" fetch of {account}'s own mailboxes, returning immediately (true), or
+" false if it could not even be started. {callback} (a function name) is
+" called once it finishes -- {callback}({token}, {result}), {token}
+" never interpreted here, only carried back verbatim, {result} a dict
+" {mailboxes, error} (same shape as goda_himalaya#list_more()'s own
+" {envelopes, error}). {callback} runs via goda.vim's own Notify
+" mechanism, deferred to a timer the same way any other asynchronous
+" Vim-side callback is.
+"
+" Unlike goda_himalaya#list_more()/search_async()/mailbox_view_more(),
+" concurrent calls for the same {account} never cancel one another (see
+" mailboxesAsync, main.go): this exists for independent callers
+" (goda-himalaya-switcher's own badge fetch and its own expand(),
+" goda-himalaya-move's own picker) that may each want the same account's
+" mailboxes around the same time, each getting its own answer rather than one
+" cancelling the other's.
+function! goda_himalaya#mailboxes_async(callback, token, account) abort
+  return s:request(v:false, 'mailboxesAsync', a:callback, a:token, a:account)
+endfunction
+
+" Page {page} (1-based) of {mailbox}'s envelopes, cached on the Go side
+" until invalidated by a mutating action, or fetched again regardless when
+" {refresh} is true, at {account}'s own goda_himalaya#account_page_size().
+" A list of {id, subject, from, to, sender, date,
+" flags}: {from}/{to} lists of {name, email}, {sender} the first From's
+" name (or email), {flags} a list of flag names ('seen', 'flagged', ...).
+function! goda_himalaya#list(account, mailbox, page = 1, refresh = v:false) abort
+  return s:request([], 'list', a:account, a:mailbox, a:page, a:refresh ? v:true : v:false,
+        \ goda_himalaya#account_page_size(a:account))
+endfunction
+
+" goda_himalaya#list()'s asynchronous equivalent: starts a background fetch
+" of {account}/{mailbox}'s page {page}, returning immediately (true), or
+" false if it could not even be started. {callback} (a function name) is
+" called once it finishes -- {callback}({token}, {result}), {token}
+" never interpreted here, only carried back verbatim, {result} a dict
+" {envelopes, error} ({error} non-empty on failure; an empty but
+" error-less {envelopes} is a legitimate "no more pages" answer, not a
+" failure). {callback} runs via goda.vim's own Notify mechanism,
+" deferred to a timer the same way any other asynchronous Vim-side
+" callback is. Fetched at {account}'s own goda_himalaya#account_page_size(),
+" same as goda_himalaya#list() itself.
+function! goda_himalaya#list_more(callback, token, account, mailbox, page) abort
+  return s:request(v:false, 'listMore', a:callback, a:token, a:account, a:mailbox, a:page,
+        \ goda_himalaya#account_page_size(a:account))
+endfunction
+
+" Starts a background search of {mailbox}'s envelopes matching {query}
+" (himalaya's shared query language, e.g. "subject foo and not flag
+" seen"), uncached, returning immediately (true), or false if it could
+" not even be started. himalaya's own search has no bound on how long
+" it takes (a slow backend's own IMAP SEARCH can run minutes against a
+" large mailbox), so there is no synchronous equivalent: {callback} (a
+" function name) is called once it finishes -- {callback}({token},
+" {result}), {token} never interpreted here, only carried back verbatim,
+" {result} a dict {envelopes, error} (same shape as
+" goda_himalaya#list_more()'s own). {callback} runs via goda.vim's own
+" Notify mechanism, deferred to a timer, so it never runs while this
+" function (or whatever called it) is still on the call stack. Run at
+" {account}'s own goda_himalaya#account_page_size(), same as
+" goda_himalaya#list() itself.
+function! goda_himalaya#search_async(callback, token, account, mailbox, query) abort
+  return s:request(v:false, 'searchAsync', a:callback, a:token, a:account, a:mailbox, a:query,
+        \ goda_himalaya#account_page_size(a:account))
+endfunction
+
+" {mailbox}'s page-1 envelopes, fuzzy-matched against {query} by subject
+" and sender (sahilm/fuzzy on the Go side), most relevant first. An empty
+" {query} returns them in their given order. Matching reuses whatever
+" goda_himalaya#list() already cached (at {account}'s own
+" goda_himalaya#account_page_size(), which this passes through so the two
+" agree on the cache key -- see cache.go's own cacheKey); it reshells to
+" himalaya only when nothing is cached yet.
+function! goda_himalaya#fuzzy_search(account, mailbox, query) abort
+  return s:request([], 'fuzzySearch', a:account, a:mailbox, a:query,
+        \ goda_himalaya#account_page_size(a:account))
+endfunction
+
+" Ranks {envelopes} (each already carrying its own {account}/{mailbox},
+" the same shape goda_himalaya#mailbox_view_more()'s own result.envelopes
+" has) against {query} for
+" the finder (see goda-himalaya-finder): first a subject/sender fuzzy match
+" among them, then any other of {envelopes} whose body the full-text
+" index already covers and matches. With {global} (default false), a
+" third pass additionally reaches into each (account, mailbox) pair's
+" whole indexed history, not merely {envelopes} itself. An empty
+" {query} returns {envelopes} as given, unranked. Not normally called
+" directly; goda_himalaya#finder#open() drives this as the query changes.
+"
+" Returns the matched list alone -- see
+" goda_himalaya#match_envelopes_index_error() for whether the full-text
+" index itself was actually reachable during this same call (never a
+" second return value here: a caller not written to expect one, this
+" plugin's own included, would otherwise silently start treating a
+" two-element List as if it were two elements of the list itself).
+let s:last_match_index_error = ''
+
+function! goda_himalaya#match_envelopes(envelopes, query, global = v:false) abort
+  let result = s:request(#{matches: [], indexError: ''}, 'matchEnvelopes',
+        \ a:envelopes, a:query, a:global ? v:true : v:false)
+  let s:last_match_index_error = get(result, 'indexError', '')
+  return get(result, 'matches', [])
+endfunction
+
+" goda_himalaya#match_envelopes()'s own full-text index error from its
+" most recent call, "" on success (or if the index was never consulted
+" at all, e.g. an empty {query}, or every match came from subject/
+" sender alone) -- the one case worth telling a caller about
+" explicitly: a query that could not actually reach the full-text
+" index (e.g. another process holding its lock, see
+" |goda-himalaya-finder|) must not look the same as one that simply had
+" no body matches. Read right after calling match_envelopes() itself;
+" a later, unrelated call to it overwrites this.
+function! goda_himalaya#match_envelopes_index_error() abort
+  return s:last_match_index_error
+endfunction
+
+" Starts a background fetch of {sources} ([{account, mailbox, query}],
+" see autoload/goda_himalaya/mailbox.vim), merged and sorted newest first
+" across all of them, returning immediately (true), or false if it
+" could not even be started. himalaya's own merge can run as long as
+" any one source's own request does (a Query'd source is an uncached
+" search, with no bound on how long it takes against a slow backend),
+" so this is the only way Vim ever fetches a registered mailbox's own
+" merged view: there is no synchronous equivalent.
+"
+" {pages} (the caller having already decided how many more than before
+" for a "load more", or the same count as before for a plain reload/
+" initial open) and {page_size} (default 0: the Go side's own
+" defaultMailboxPageSize) together name a single target count,
+" {pages}*{page_size}: the result is guaranteed to hold the TRUE
+" newest that many envelopes across every one of {sources} combined,
+" not merely a per-source sample of them -- a naive "top N from each
+" source, unioned" can otherwise silently omit a real message that
+" outranks some of what got kept, whenever one source turns out to
+" have more hidden just past its own sampled page while another was
+" already exhausted (see the Go side's own mergeSources() for exactly
+" how this is settled, in at most two rounds -- a cheap, cached
+" plain-listing sample, then, only for a source that sample did not
+" already rule out, one exact, complete himalaya `after <date>` query
+" against that one source alone).
+"
+" {callback} (a function name) is called once it finishes --
+" {callback}({token}, {result}), {token} never interpreted here, only
+" carried back verbatim (whatever shape {callback} itself expects, e.g.
+" a request id to recognize or discard a stale answer by) -- with
+" {result} a dict {envelopes, error, exhausted}: {error} non-empty on
+" failure, an empty (but error-less) {envelopes} a legitimate "no more
+" data" answer. {exhausted} is the Go side's own mergeSources() second
+" return value verbatim: true once every one of {sources} is already
+" known to have nothing more past {envelopes} -- a LATER call with a
+" bigger {pages} could not possibly find anything more, so
+" autoload/goda_himalaya/mailbox.vim uses it to skip even trying a
+" load-more for a merged view already this exhausted (a small one,
+" e.g. a handful of unseen messages across every account, would
+" otherwise immediately start one right after open/reload, as soon as
+" the cursor lands anywhere near its own short list of rows, only to
+" have it come back and discover that itself one needless round trip
+" later).
+" {result.envelopes} is a list of dicts {id, subject, from, to, sender,
+" date, flags, account, mailbox} (goda_himalaya#list()'s own shape plus
+" {account}/{mailbox}, since a row here may be from any source). A
+" source's {mailbox} empty resolves to that account's own inbox; a
+" source's {query} empty is a plain listing (cached the same as
+" goda_himalaya#list()) rather than a search, uncached -- the query language
+" itself is himalaya's own, no filtering of this plugin's own on top.
+" {refresh} (default false) bypasses the cache for every plain-listing
+" source (a search is already always uncached). A source whose mailbox
+" cannot be resolved, or whose request errors outright, is left out
+" rather than failing the whole thing.
+" {callback} runs via goda.vim's own Notify mechanism, deferred to a
+" timer the same way any other asynchronous Vim-side callback is, so it
+" never runs while this function (or whatever called it) is still on
+" the call stack.
+" At most goda_himalaya#max_concurrent_requests() of {sources} are ever
+" fetched concurrently on the Go side -- the same knob
+" goda-himalaya-switcher's own badge fetch queue obeys, applied here too so
+" a registered mailbox merging many sources is not stuck fetching them
+" one at a time by default either (the same limit also caps the second,
+" verification round above, independently of the first).
+function! goda_himalaya#mailbox_view_more(callback, token, sources, pages, refresh = v:false, page_size = 0) abort
+  return s:request(v:false, 'mailboxViewMore', a:callback, a:token, a:sources, a:pages,
+        \ a:refresh ? v:true : v:false, goda_himalaya#max_concurrent_requests(), a:page_size)
+endfunction
+
+" Starts warming the Go side's own body cache (keyed the same way,
+" account/mailbox/id) for every one of {items} (a list of #{account,
+" mailbox, id}) not already in it, in the background, at
+" goda_himalaya#readable()'s own {mark_seen} always false. A LATER
+" {mark_seen} false call for one of these (most commonly
+" goda-himalaya-preview's own) then finds it already fetched; a LATER
+" {mark_seen} true call (a real "open") skips re-downloading the body
+" too (only the mark-seen flag itself still needs the server) -- see
+" readRaw's own doc comment, Go side, for exactly how that shortcut
+" works and why it is always safe. True fire-and-forget: uses
+" goda#notify(), not goda#request(), since nothing here waits on or
+" does anything with a response, there being nothing to show for pure
+" background warming. See autoload/goda_himalaya/envelope.vim's own
+" maybe_prefetch_body()/autoload/goda_himalaya/mailbox.vim's own
+" s:maybe_prefetch_body() for who calls this and when
+" (g:goda_himalaya#read_prefetch_radius).
+function! goda_himalaya#prefetch_read(items) abort
+  try
+    call goda#notify('himalaya', 'prefetchRead', a:items)
+  catch
+    call s:print_error(v:exception)
+  endtry
+endfunction
+
+" The raw RFC 5322 bytes of message {id}. Marks it seen unless
+" {mark_seen} is false.
+function! goda_himalaya#read(account, mailbox, id, mark_seen = v:true) abort
+  return s:request('', 'read', a:account, a:mailbox, a:id, a:mark_seen ? v:true : v:false)
+endfunction
+
+" Message {id} rendered for reading: a dict {from, to, cc, subject, date,
+" body, attachments}. Unlike goda_himalaya#read()'s raw RFC 5322 bytes,
+" headers are RFC 2047-decoded and the body is decoded from its own
+" transfer-encoding/charset (text/plain preferred, text/html stripped to
+" text otherwise); {attachments} is just filenames, not content. MIME
+" structure itself (boundaries, technical headers) is left out. Marks it
+" seen unless {mark_seen} is false.
+function! goda_himalaya#readable(account, mailbox, id, mark_seen = v:true) abort
+  return s:request({}, 'readable', a:account, a:mailbox, a:id, a:mark_seen ? v:true : v:false)
+endfunction
+
+" {msg} (as goda_himalaya#readable() returns it) laid out as plain lines: a
+" header block, a blank line, then the body. {} (e.g. goda_himalaya#readable()
+" itself failing) renders as a single explanatory line rather than
+" erroring on a missing key. Shared by the read buffer and the finder's
+" preview (see goda-himalaya-read, goda-himalaya-finder).
+function! goda_himalaya#format_readable(msg) abort
+  if empty(a:msg)
+    return ['(failed to load this message)']
+  endif
+  let lines = ['From: ' . a:msg.from, 'To: ' . a:msg.to]
+  if !empty(a:msg.cc)
+    call add(lines, 'Cc: ' . a:msg.cc)
+  endif
+  call extend(lines, ['Date: ' . a:msg.date, 'Subject: ' . a:msg.subject])
+  if !empty(a:msg.attachments)
+    call add(lines, 'Attachments: ' . join(a:msg.attachments, ', '))
+  endif
+  call add(lines, '')
+  call extend(lines, split(substitute(a:msg.body, "\r", '', 'g'), "\n"))
+  return lines
+endfunction
+
+" Message {id}'s own text/html part, verbatim ('' when it has none, not
+" an error) -- unlike goda_himalaya#readable()'s body, never stripped to
+" text. Does not mark it seen unless {mark_seen} is given true: viewing
+" an HTML render is not, on its own, "reading" the message the way
+" opening the read buffer (goda_himalaya#open()) is.
+function! goda_himalaya#html(account, mailbox, id, mark_seen = v:false) abort
+  return s:request('', 'html', a:account, a:mailbox, a:id, a:mark_seen ? v:true : v:false)
+endfunction
+
+" goda_himalaya#html()'s own text/html part, written to a throwaway temp file
+" and handed to the system's own browser (this plugin renders no HTML
+" itself). No-op, with a message, if the message has no HTML part.
+" {mark_seen} is goda_himalaya#html()'s own (default false).
+function! goda_himalaya#open_in_browser(account, mailbox, id, mark_seen = v:false) abort
+  let html = goda_himalaya#html(a:account, a:mailbox, a:id, a:mark_seen)
+  if empty(html)
+    echomsg 'himalaya: this message has no HTML part'
+    return v:false
+  endif
+  let path = tempname() . '.html'
+  call writefile(split(html, "\n", 1), path)
+  call s:open_file(path)
+  return v:true
+endfunction
+
+" Opens {path} in the system's own default application for it (a
+" browser for .html), platform-detected: no single shell command does
+" this everywhere. Errors are not surfaced -- same as a stale/missing
+" `xdg-open` elsewhere would leave the user staring at a shell error
+" from inside Vim with no good way to act on it, this just silently
+" leaves the temp file unopened (the path itself is still valid; a
+" caller could in principle report it, but no caller of this currently
+" has anything to show it in).
+function! s:open_file(path) abort
+  if has('mac')
+    call system('open ' . shellescape(a:path))
+  elseif has('win32') || has('win64')
+    " `start` treats its first quoted argument as the new window's own
+    " title, not the file to open, when one is given -- the empty ""
+    " here is that title, left blank, so the real (quoted) path is
+    " read as the file argument instead.
+    call system('start "" ' . shellescape(a:path))
+  else
+    call system('xdg-open ' . shellescape(a:path))
+  endif
+endfunction
+
+" Saves message {id}'s own attachments ({attachment_ids}, all of them
+" when empty -- the same part ids goda_himalaya#readable()'s own
+" {attachments} filenames correspond to positionally, or what
+" `himalaya attachment list` reports) to {dir} (himalaya's own
+" configured downloads-dir when empty). Returns how many were saved, or
+" -1 on failure. A name colliding with an existing file in the
+" destination is suffixed by himalaya itself rather than overwritten.
+function! goda_himalaya#download_attachments(account, mailbox, id, attachment_ids = [], dir = '') abort
+  " expand(): {dir} comes from a plain input() prompt (see
+  " goda_himalaya#envelope#download_attachments_prompt()), which never
+  " expands a leading ~/$VAR itself -- passed through raw, himalaya
+  " would otherwise try to create a literal directory named "~" in its
+  " own (Go process) cwd rather than the user's home.
+  let dir = empty(a:dir) ? '' : expand(a:dir)
+  return s:request(-1, 'downloadAttachments', a:account, a:mailbox, a:id, a:attachment_ids, dir)
+endfunction
+
+" Opens a read buffer for message {id} and marks it seen. The common
+" "open an envelope" entry point, shared by the envelope-list buffer and
+" any picker action. {origin} (optional), when given, is
+" {bufnr, idx}: the goda-himalaya-envelope/goda-himalaya-mailbox buffer and
+" 0-based row this was opened from, letting goda_himalaya#read#next()/prev()
+" step to the neighboring envelope without going back to that list --
+" see goda_himalaya#read#open()'s own doc comment.
+function! goda_himalaya#open(account, mailbox, id, origin = {}) abort
+  return goda_himalaya#read#open(a:account, a:mailbox, a:id, a:origin)
+endfunction
+
+" A blank draft to compose a new message: {from, to, cc, bcc, subject,
+" body}, addresses as plain "Name <email>"/"email" strings.
+function! goda_himalaya#compose_draft(account = '') abort
+  return s:request({}, 'composeDraft', a:account)
+endfunction
+
+" A draft replying to message {id}: same shape as goda_himalaya#compose_draft(),
+" the body already carrying the quoted source (posting-style "top").
+function! goda_himalaya#reply_draft(account, mailbox, id) abort
+  return s:request({}, 'replyDraft', a:account, a:mailbox, a:id)
+endfunction
+
+" A draft forwarding message {id}: same shape as goda_himalaya#compose_draft().
+function! goda_himalaya#forward_draft(account, mailbox, id) abort
+  return s:request({}, 'forwardDraft', a:account, a:mailbox, a:id)
+endfunction
+
+" {draft} (as goda_himalaya#compose_draft() and friends return it) rendered
+" into compose-buffer text: a dict {lines, bodyLine}, {bodyLine} the
+" 1-based line the body starts on. {} on error.
+function! goda_himalaya#format_draft(draft) abort
+  return s:request({}, 'formatDraft', a:draft)
+endfunction
+
+" Compose-buffer text {lines} (a list of strings, as
+" goda_himalaya#format_draft() laid them out, then edited) parsed back: a dict
+" {to, cc, bcc, subject, body}, ready to extend into a goda_himalaya#send()
+" draft. {} (the error reported) if {lines} is malformed, e.g. no blank
+" line after the headers or an unknown header.
+function! goda_himalaya#parse_draft(lines) abort
+  return s:request({}, 'parseDraft', a:lines)
+endfunction
+
+" Sends {draft}: a dict {account, mode, sourceId, sourceMailbox, to, cc,
+" bcc, subject, body, save}, mode one of 'compose'|'reply'|'forward'
+" ('sourceId'/'sourceMailbox' only matter for the latter two; 'save' may be
+" left '' to keep himalaya's own message.send.save-copy config in charge).
+" {body} is sent as is: for a reply/forward it must already carry
+" whatever quote of the source it should (goda_himalaya#reply_draft()'s does).
+" Returns true on success. Waits as long as it takes (see
+" s:request_wait_ok()'s own doc comment): a slow SMTP server timing
+" this out at the ordinary g:goda#request_timeout, while the send
+" itself is still actually in flight, would otherwise report failure
+" for something that may still succeed moments later -- risking a
+" confused resend, not merely a slow one.
+function! goda_himalaya#send(draft) abort
+  return s:request_wait_ok('send', a:draft)
+endfunction
+
+" Saves {draft} (same shape as goda_himalaya#send()'s own; 'save' is never
+" consulted here, that field being specifically about where a copy of
+" a message actually SENT goes) to the account's own Drafts mailbox,
+" WITHOUT sending it. Returns true on success. Waits as long as it
+" takes, same reasoning as goda_himalaya#send() above.
+function! goda_himalaya#save_draft(draft) abort
+  return s:request_wait_ok('saveDraft', a:draft)
+endfunction
+
+" Adds ({add} true) or removes ({add} false) {flags} (a list of
+" 'seen'|'answered'|'flagged'|'draft') on {ids} in {mailbox}. Returns true
+" on success.
+function! goda_himalaya#flag(account, mailbox, add, flags, ids) abort
+  return s:request_ok('flag', a:account, a:mailbox, a:add ? v:true : v:false, a:flags, a:ids)
+endfunction
+
+" goda_himalaya#set_flag_color()'s own add/remove flag Lists for {color}
+" (one of goda_himalaya#flag_color()'s own 7 names, throwing otherwise):
+" "flagged" plus each of its own 3 bits, split by whether that bit is
+" set. Exposed (not just inlined into set_flag_color() below) so
+" envelope.vim/mailbox.vim's own local-update mark_flags_locally() can
+" apply the exact same flag change after a successful
+" goda_himalaya#set_flag_color() without re-deriving s:flag_colors' own bit
+" mapping themselves -- that stays private to this file either way.
+function! goda_himalaya#flag_color_flags(color) abort
+  if !has_key(s:flag_colors, a:color)
+    throw 'himalaya: no such flag color: ' . a:color
+  endif
+  let bits = s:flag_colors[a:color]
+  let add_flags = ['flagged']
+  let remove_flags = []
+  for i in range(3)
+    call add(bits[i] ? add_flags : remove_flags, '$MailFlagBit' . i)
+  endfor
+  return [add_flags, remove_flags]
+endfunction
+
+" Sets {ids} ({account}/{mailbox}) to Apple Mail's own colored-flag
+" {color} (one of goda_himalaya#flag_color()'s own 7 names, throwing
+" otherwise): ensures "flagged" is set and each of its own 3 bits
+" matches, via goda_himalaya#flag() -- at most 2 calls (one "add" batch, one
+" "remove" batch; goda_himalaya#flag() itself only ever adds or removes,
+" never both at once; none of the 7 named colors ever has an empty
+" batch on either side, since all of them leave at least one bit 0 and
+" "flagged" alone always belongs to the "add" side). Returns true only
+" if every call actually made succeeded.
+function! goda_himalaya#set_flag_color(account, mailbox, ids, color) abort
+  let [add_flags, remove_flags] = goda_himalaya#flag_color_flags(a:color)
+  " remove before add: this is 2 separate goda_himalaya#flag() calls (it
+  " only ever adds or removes, never both at once), with no way to
+  " make the pair atomic from here -- if the 2nd one fails outright,
+  " the message is left with whatever the 1st one alone achieved.
+  " Removing bits first means that half-done state is simply "fewer
+  " bits than the target color, still flagged" (closer to red, the
+  " all-bits-clear color); doing it the other way around, a failed
+  " removal after a successful add could instead leave every bit set
+  " at once, which is Apple Mail's own "no color" state -- the most
+  " confusing of the two to land on by accident.
+  let ok = v:true
+  if !empty(remove_flags)
+    let ok = goda_himalaya#flag(a:account, a:mailbox, v:false, remove_flags, a:ids)
+  endif
+  return goda_himalaya#flag(a:account, a:mailbox, v:true, add_flags, a:ids) && ok
+endfunction
+
+" Moves {ids} from {from} to {to}. Returns true on success. When
+" {account}'s auto_index is on (see goda_himalaya#config()), also follows the
+" move into its full-text index -- see auto_index_max_ids there for what
+" happens past a certain number of {ids}.
+function! goda_himalaya#move(account, from, to, ids) abort
+  if !s:request_ok('move', a:account, a:from, a:to, a:ids)
+    return v:false
+  endif
+  call s:follow_auto_index(a:account, 'moved', 'fulltextReindexMoved',
+        \ [a:account, a:from, a:to, a:ids], a:ids)
+  return v:true
+endfunction
+
+" goda_himalaya#move()'s non-destructive equivalent.
+function! goda_himalaya#copy(account, from, to, ids) abort
+  return s:request_ok('copy', a:account, a:from, a:to, a:ids)
+endfunction
+
+" Deletes {ids} in {mailbox} (moves to trash, or deletes for good when
+" already there). Returns true on success. When {account}'s auto_index
+" is on (see goda_himalaya#config()), also removes {ids} from its full-text
+" index -- see auto_index_max_ids there for what happens past a certain
+" number of {ids}.
+function! goda_himalaya#delete(account, mailbox, ids) abort
+  if !s:request_ok('delete', a:account, a:mailbox, a:ids)
+    return v:false
+  endif
+  call s:follow_auto_index(a:account, 'deleted', 'fulltextRemove',
+        \ [a:account, a:mailbox, a:ids], a:ids)
+  return v:true
+endfunction
+
+" Starts a background full-text indexing pass of {mailbox}'s message
+" bodies (himalaya has no local index of its own: this one lives in the
+" Go side's own cache, persists across restarts, and only ever grows).
+" Returns true if a pass was started, false if one was already running
+" for {mailbox} (not an error). The pass itself keeps running after this
+" returns; poll goda_himalaya#fulltext_status() for its progress.
+function! goda_himalaya#fulltext_index(account, mailbox) abort
+  return s:request(v:false, 'fulltextIndex', a:account, a:mailbox)
+endfunction
+
+" {mailbox}'s current indexing progress: a dict {indexed, running, error}.
+" {indexed} is how many messages the current (or last) pass has indexed
+" so far; himalaya has no cheap way to report a mailbox's total message
+" count upfront, so there is no "out of N" to show alongside it. {error}
+" is why the last pass stopped early, '' if it did not.
+function! goda_himalaya#fulltext_status(account, mailbox) abort
+  try
+    return goda#request('himalaya', 'fulltextStatus', a:account, a:mailbox)
+  catch
+    call s:print_error(v:exception)
+    return #{indexed: 0, running: v:false, error: v:exception}
+  endtry
+endfunction
+
+" goda_himalaya#fulltext_index()'s own two-way result ("started" or
+" "already running"), worded as a ready-to-echo message -- the exact
+" phrasing a person sees when triggering this is not personal/UI
+" policy (unlike WHERE a message is shown, |:echomsg| vs a popup, say),
+" so it lives here rather than being re-decided by every caller; see
+" autoload/goda_himalaya/envelope.vim's own
+" fulltext_index()/autoload/goda_himalaya/mailbox.vim's own fulltext_index()
+" for the two buffer kinds that call this.
+function! goda_himalaya#fulltext_index_message(account, mailbox) abort
+  if goda_himalaya#fulltext_index(a:account, a:mailbox)
+    return printf('himalaya: full-text indexing started for %s/%s', a:account, a:mailbox)
+  endif
+  return printf('himalaya: full-text indexing already running for %s/%s', a:account, a:mailbox)
+endfunction
+
+" goda_himalaya#fulltext_status()'s own {indexed, running, error},
+" worded as a ready-to-echo message -- see
+" goda_himalaya#fulltext_index_message()'s own doc comment for why
+" this lives here rather than in each caller.
+function! goda_himalaya#fulltext_status_message(account, mailbox) abort
+  let st = goda_himalaya#fulltext_status(a:account, a:mailbox)
+  return printf('himalaya: %s/%s: indexed %d message(s) so far (%s)', a:account, a:mailbox,
+        \ st.indexed, st.running ? 'still running'
+        \ : empty(st.error) ? 'idle' : 'stopped: ' . st.error)
+endfunction
+
+" {account}'s indexed messages matching {query} (bleve's own query-string
+" syntax, e.g. "body:foo subject:bar"), most relevant first. A list of
+" dicts {mailbox, id, subject, from, date, snippet}, {snippet} the plain
+" text of the body around the match.
+function! goda_himalaya#fulltext_search(account, query) abort
+  return s:request([], 'fulltextSearch', a:account, a:query)
+endfunction
