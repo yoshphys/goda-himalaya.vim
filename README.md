@@ -38,11 +38,16 @@ surface should only require editing that one package.
 
 ## Known limitations
 
-- `auto_index` is experimental: the indexing pass it starts briefly
-  blocks the UI the moment it runs (listing each account's own real
-  mailboxes synchronously first), and re-scans every page of a
-  mailbox from the start each time it runs rather than resuming from
-  where an earlier pass left off.
+- `auto_index` is experimental: setting it on any account means
+  calling `goda_himalaya#config()` from your vimrc (not merely loading
+  this plugin) now starts the binary and logs into every configured
+  IMAP account on every single Vim startup, whether that session ever
+  opens mail or not -- without it, `config()` touches no binary or
+  network on its own. The indexing pass itself also briefly blocks the
+  UI the moment it runs (listing each account's own real mailboxes
+  synchronously first), and re-scans every page of a mailbox from the
+  start each time it runs rather than resuming from where an earlier
+  pass left off.
 - The full-text index can only be held open by one Vim process at a
   time; a second one's own searches/indexing against the same account
   wait briefly, then fail with a clear error (never a silent hang)
@@ -59,8 +64,11 @@ window of its own either: it only exposes plain functions
 wherever you like; bind keys and wrap windows around them in your own
 config (see `:help goda-himalaya-switcher` for a worked example). The
 finder's query input is no exception: `<CR>`/`<Esc>`/`<C-c>` need no
-binding (`input()`'s own built-in confirm/cancel, not this plugin's
-doing), but move selection/scroll the preview/toggle search mode are,
+binding of your own (on Neovim, `input()`'s own built-in
+confirm/cancel; on plain Vim, which has no such built-in, the finder
+briefly binds them itself for the duration of the prompt instead --
+either way, nothing for you to wire up), but move selection/scroll the
+preview/toggle search mode are,
 like everywhere else, plain `cnoremap`s onto this plugin's own
 functions, scoped to the prompt's own duration via two `User` events
 this plugin fires; see `:help goda-himalaya-finder`.
@@ -68,7 +76,10 @@ this plugin fires; see `:help goda-himalaya-finder`.
 ## Requirements
 
 - [goda.vim](https://github.com/Shougo/goda.vim) itself, installed via
-  your own plugin manager, loaded before this plugin's own config runs.
+  your own plugin manager, loaded before this plugin's own config runs
+  (v0.18.1, matching `go.mod`'s own pin -- tested end to end: built
+  against it and had it actually start the binary and round-trip a
+  real request).
 - Vim or Neovim recent enough for `#{...}` dict literals and lambda
   closures (developed and tested against Vim 9.1 and Neovim 0.13;
   older versions are untested, not confirmed incompatible).
@@ -342,14 +353,13 @@ own standard `<CR>`/`q` itself (`goda_himalaya#picker#bind_keymaps()`,
 
 ### Finder
 
-`gS` above only opens the finder (`:help goda-himalaya-finder`); `<CR>`/`<Esc>`/`<C-c>`
-there need no binding of their own (`input()`'s own built-in
-confirm/cancel), but moving the selection, scrolling the preview, and
-toggling local/global search are, like everywhere else, left entirely
-to your own `cnoremap`s -- scoped to the prompt's own duration via the
-two `User` events the finder fires around it, not a plain unscoped
-`cnoremap` (which a cmdline-completion plugin's own permanent
-`CmdlineChanged` autocmd could otherwise fight over the same keys
+`gS` above only opens the finder (`:help goda-himalaya-finder`);
+`<CR>`/`<Esc>`/`<C-c>` there need no binding of their own (see above), but
+moving the selection, scrolling the preview, and toggling local/global search
+are, like everywhere else, left entirely to your own `cnoremap`s -- scoped to
+the prompt's own duration via the two `User` events the finder fires around
+it, not a plain unscoped `cnoremap` (which a cmdline-completion plugin's own
+permanent `CmdlineChanged` autocmd could otherwise fight over the same keys
 with):
 
 ```vim
@@ -371,3 +381,9 @@ augroup himalaya-finder-keymaps
   autocmd User GodaHimalaya:FinderLeave cunmap <C-g>
 augroup END
 ```
+
+The `cunmap`s above remove these keys outright, not restore whatever
+they meant before the finder opened -- fine for keys not already
+bound to anything else in cmdline mode, but if you already use e.g.
+`<C-n>` for something there, save/restore it with `maparg()`/`mapset()`
+around the `cnoremap`/`cunmap` pair instead of clobbering it.

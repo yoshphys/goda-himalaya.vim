@@ -179,7 +179,7 @@ func TestFindMatchesEmptyQueryHasNoHighlight(t *testing.T) {
 	}
 }
 
-// The actual bug this guards against (A-4): findMatches silently
+// The actual bug this guards against: findMatches silently
 // swallowing a full-text index error left no way for a caller (the
 // finder UI) to tell "no body matches" apart from "body search did
 // not even run" -- this checks the second return value actually

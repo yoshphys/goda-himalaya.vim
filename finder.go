@@ -72,7 +72,7 @@ func envelopeKey(account, mailbox, id string) string {
 //
 // The second return value is the full-text index's own error, non-empty
 // the moment EITHER pass above first fails to even reach it for one of
-// envelopes' own (account, mailbox) pairs (e.g. A-4: another process
+// envelopes' own (account, mailbox) pairs (e.g. another process
 // holding its lock) -- subject/sender results still come back either
 // way (that pass never touches the index at all), so a caller is free
 // to keep showing them, just aware the body-match/global passes did not

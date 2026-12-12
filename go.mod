@@ -3,7 +3,7 @@ module github.com/yoshphys/goda-himalaya.vim
 go 1.27.3
 
 require (
-	github.com/Shougo/goda.vim v0.9.0
+	github.com/Shougo/goda.vim v0.18.1
 	github.com/blevesearch/bleve/v2 v2.6.3
 	github.com/sahilm/fuzzy v0.1.3
 	go.etcd.io/bbolt v1.4.0

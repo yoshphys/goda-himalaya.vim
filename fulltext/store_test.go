@@ -178,7 +178,7 @@ func TestIndexAcceptsOrdinaryAccountNames(t *testing.T) {
 // The actual bug this guards against: without openFailed, a second
 // Vim's worth of searches against an account some other process is
 // holding the index lock on would pay openTimeout's own wait on every
-// single one of them (A-4) -- these exercise the fast-fail/retry/
+// single one of them -- these exercise the fast-fail/retry/
 // clear-on-success state machine directly (a fake now, never an actual
 // time.Sleep) rather than needing two real processes to fight over a
 // real lock.

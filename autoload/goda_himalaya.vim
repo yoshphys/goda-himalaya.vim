@@ -167,14 +167,14 @@ function! s:fulltext_index_dir() abort
 endfunction
 
 " Only sent while the binary is already running (goda#is_running(),
-" never starting it just to check): s:start() (A-3's own fix) already
-" resends this itself right after the binary actually comes up, so
-" skipping it here when it is not running YET costs nothing -- but
-" NOT skipping it would otherwise make calling this from the user's
-" own vimrc, on its own, start the binary (building it on first use)
-" and warm every account's inbox (newPlugin's own warmInboxes) on
-" every single Vim startup, logging into every configured IMAP
-" account whether this session ever actually opens mail or not (A-6).
+" never starting it just to check): s:start() already resends this
+" itself right after the binary actually comes up, so skipping it
+" here when it is not running YET costs nothing -- but NOT skipping
+" it would otherwise make calling this from the user's own vimrc, on
+" its own, start the binary (building it on first use) and warm every
+" account's inbox (newPlugin's own warmInboxes) on every single Vim
+" startup, logging into every configured IMAP account whether this
+" session ever actually opens mail or not.
 function! goda_himalaya#config(opts) abort
   call extend(s:config, a:opts)
   if exists('*goda#is_running') && goda#is_running('himalaya')
@@ -600,7 +600,7 @@ endfunction
 " s:request_ok()'s own g:goda#request_timeout-less variant
 " (goda#request_wait(), goda.vim), for a method a user is actively
 " waiting on the real-world result of (goda_himalaya#send()/
-" save_draft(): A-7, failing a send/save after the ordinary timeout
+" save_draft(): failing a send/save after the ordinary timeout
 " elapses -- while himalaya itself is still working on it -- would
 " otherwise report failure for something that may still go on to
 " succeed moments later, risking a confused resend). Never meant for
