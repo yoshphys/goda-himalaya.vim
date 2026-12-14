@@ -120,41 +120,41 @@ func (plugin) ScriptVersion() int { return ScriptVersion }
 
 func (p plugin) Handlers() map[string]sdk.Handler {
 	return map[string]sdk.Handler{
-		"accounts":             p.accounts,
-		"mailboxes":            p.mailboxes,
-		"mailboxesAsync":       p.mailboxesAsync,
-		"list":                 p.list,
+		"accounts":             sdk.Func0(p.accounts),
+		"mailboxes":            sdk.Func1(p.mailboxes),
+		"mailboxesAsync":       sdk.Func3(p.mailboxesAsync),
+		"list":                 sdk.Func5(p.list),
 		"listMore":             p.listMore,
 		"searchAsync":          p.searchAsync,
-		"fuzzySearch":          p.fuzzySearch,
-		"read":                 p.read,
-		"readable":             p.readable,
-		"html":                 p.html,
-		"downloadAttachments":  p.downloadAttachments,
+		"fuzzySearch":          sdk.Func4(p.fuzzySearch),
+		"read":                 sdk.Func4(p.read),
+		"readable":             sdk.Func4(p.readable),
+		"html":                 sdk.Func4(p.html),
+		"downloadAttachments":  sdk.Func5(p.downloadAttachments),
 		"mailboxViewMore":      p.mailboxViewMore,
-		"prefetchRead":         p.prefetchRead,
-		"composeDraft":         p.composeDraft,
-		"replyDraft":           p.replyDraft,
-		"forwardDraft":         p.forwardDraft,
-		"formatDraft":          p.formatDraft,
-		"parseDraft":           p.parseDraft,
-		"send":                 p.send,
-		"saveDraft":            p.saveDraft,
-		"flag":                 p.flag,
-		"move":                 p.move,
-		"copy":                 p.copy,
-		"delete":               p.delete,
-		"fulltextIndex":        p.fulltextIndex,
-		"fulltextStatus":       p.fulltextStatus,
-		"fulltextSearch":       p.fulltextSearch,
-		"fulltextRemove":       p.fulltextRemove,
-		"fulltextReindexMoved": p.fulltextReindexMoved,
-		"fulltextIndexDir":     p.fulltextIndexDir,
-		"matchEnvelopes":       p.matchEnvelopes,
+		"prefetchRead":         sdk.Func1(p.prefetchRead),
+		"composeDraft":         sdk.Func1(p.composeDraft),
+		"replyDraft":           sdk.Func3(p.replyDraft),
+		"forwardDraft":         sdk.Func3(p.forwardDraft),
+		"formatDraft":          sdk.Pure1(p.formatDraft),
+		"parseDraft":           sdk.Pure1(p.parseDraft),
+		"send":                 sdk.Func1(p.send),
+		"saveDraft":            sdk.Func1(p.saveDraft),
+		"flag":                 sdk.Func5(p.flag),
+		"move":                 sdk.Func4(p.move),
+		"copy":                 sdk.Func4(p.copy),
+		"delete":               sdk.Func3(p.delete),
+		"fulltextIndex":        sdk.Pure2(p.fulltextIndex),
+		"fulltextStatus":       sdk.Pure2(p.fulltextStatus),
+		"fulltextSearch":       sdk.Pure2(p.fulltextSearch),
+		"fulltextRemove":       sdk.Pure3(p.fulltextRemove),
+		"fulltextReindexMoved": sdk.Pure4(p.fulltextReindexMoved),
+		"fulltextIndexDir":     sdk.Pure1(p.fulltextIndexDir),
+		"matchEnvelopes":       sdk.Pure3(p.matchEnvelopes),
 	}
 }
 
-func (p plugin) accounts(ctx context.Context, h sdk.Host, params []any) (any, error) {
+func (p plugin) accounts(ctx context.Context, h sdk.Host) (any, error) {
 	accounts, err := p.client.Accounts(ctx)
 	if err != nil {
 		return nil, err
@@ -162,11 +162,7 @@ func (p plugin) accounts(ctx context.Context, h sdk.Host, params []any) (any, er
 	return sdk.Generic(accounts)
 }
 
-func (p plugin) mailboxes(ctx context.Context, h sdk.Host, params []any) (any, error) {
-	var account string
-	if err := sdk.DecodeArgs(params, &account); err != nil {
-		return nil, err
-	}
+func (p plugin) mailboxes(ctx context.Context, h sdk.Host, account string) (any, error) {
 	mailboxes, err := p.client.Mailboxes(ctx, account)
 	if err != nil {
 		return nil, err
@@ -199,13 +195,7 @@ type mailboxesAsyncResult struct {
 // own caller never hears back at all (Vim's own pending/spinner state
 // for it would then never clear), so every call here just gets its own
 // independent answer instead.
-func (p plugin) mailboxesAsync(ctx context.Context, h sdk.Host, params []any) (any, error) {
-	var callback string
-	var token any
-	var account string
-	if err := sdk.DecodeArgs(params, &callback, &token, &account); err != nil {
-		return nil, err
-	}
+func (p plugin) mailboxesAsync(ctx context.Context, h sdk.Host, callback string, token any, account string) (any, error) {
 	go func() {
 		mailboxes, err := p.client.Mailboxes(p.bg, account)
 		result := mailboxesAsyncResult{Mailboxes: mailboxes}
@@ -257,14 +247,9 @@ func (p plugin) cachedEnvelopes(ctx context.Context, account, mailbox string, pa
 // page size {pageSize} (optional, default 0: himalaya's own configured
 // default) -- goda_himalaya#list() itself always passes that account's
 // own goda_himalaya#account_page_size().
-func (p plugin) list(ctx context.Context, h sdk.Host, params []any) (any, error) {
-	var account, mailbox string
-	var page int
-	var refresh bool
-	var pageSize int
-	if err := sdk.DecodeArgs(params, &account, &mailbox, &page, sdk.Optional(&refresh), sdk.Optional(&pageSize)); err != nil {
-		return nil, err
-	}
+func (p plugin) list(ctx context.Context, h sdk.Host, account, mailbox string, page int, refreshOpt sdk.Opt[bool], pageSizeOpt sdk.Opt[int]) (any, error) {
+	refresh := refreshOpt.Or(false)
+	pageSize := pageSizeOpt.Or(0)
 	envelopes, err := p.cachedEnvelopes(ctx, account, mailbox, page, pageSize, refresh)
 	if err != nil {
 		return nil, err
@@ -374,12 +359,8 @@ func (p plugin) searchAsync(ctx context.Context, h sdk.Host, params []any) (any,
 // using sahilm/fuzzy. Unlike search, this never shells out to himalaya
 // itself beyond what list() would anyway; empty query returns them in
 // their given order.
-func (p plugin) fuzzySearch(ctx context.Context, h sdk.Host, params []any) (any, error) {
-	var account, mailbox, query string
-	var pageSize int
-	if err := sdk.DecodeArgs(params, &account, &mailbox, &query, sdk.Optional(&pageSize)); err != nil {
-		return nil, err
-	}
+func (p plugin) fuzzySearch(ctx context.Context, h sdk.Host, account, mailbox, query string, pageSizeOpt sdk.Opt[int]) (any, error) {
+	pageSize := pageSizeOpt.Or(0)
 	// {pageSize} must match whatever list() itself used for page 1 (see
 	// this function's own doc comment: "reuses whatever
 	// goda_himalaya#list() already cached"), since it is now part of the
@@ -496,11 +477,7 @@ const prefetchBacklogLimit = 32
 // worth of fetches end up running at once. p.prefetchBacklog (see
 // prefetchBacklogLimit) likewise bounds how many of these can be
 // queued waiting for a prefetchSem slot, on top of that.
-func (p plugin) prefetchRead(ctx context.Context, h sdk.Host, params []any) (any, error) {
-	var items []prefetchReadItem
-	if err := sdk.DecodeArgs(params, &items); err != nil {
-		return nil, err
-	}
+func (p plugin) prefetchRead(ctx context.Context, h sdk.Host, items []prefetchReadItem) (any, error) {
 	go func() {
 		var wg sync.WaitGroup
 		for _, it := range items {
@@ -530,24 +507,14 @@ func (p plugin) prefetchRead(ctx context.Context, h sdk.Host, params []any) (any
 	return true, nil
 }
 
-func (p plugin) read(ctx context.Context, h sdk.Host, params []any) (any, error) {
-	var account, mailbox, id string
-	var markSeen bool
-	if err := sdk.DecodeArgs(params, &account, &mailbox, &id, &markSeen); err != nil {
-		return nil, err
-	}
+func (p plugin) read(ctx context.Context, h sdk.Host, account, mailbox, id string, markSeen bool) (any, error) {
 	return p.readRaw(ctx, account, mailbox, id, markSeen)
 }
 
 // readable is message id rendered for reading (see Readable): the same
 // raw bytes goda_himalaya#read() returns, parsed down to headers/body/
 // attachments a person cares about.
-func (p plugin) readable(ctx context.Context, h sdk.Host, params []any) (any, error) {
-	var account, mailbox, id string
-	var markSeen bool
-	if err := sdk.DecodeArgs(params, &account, &mailbox, &id, &markSeen); err != nil {
-		return nil, err
-	}
+func (p plugin) readable(ctx context.Context, h sdk.Host, account, mailbox, id string, markSeen bool) (any, error) {
 	raw, err := p.readRaw(ctx, account, mailbox, id, markSeen)
 	if err != nil {
 		return nil, err
@@ -566,12 +533,7 @@ func (p plugin) readable(ctx context.Context, h sdk.Host, params []any) (any, er
 // defaults to false Vim-side (see goda_himalaya#html()): viewing an HTML
 // render is not, on its own, "reading" the message the way opening the
 // read buffer is.
-func (p plugin) html(ctx context.Context, h sdk.Host, params []any) (any, error) {
-	var account, mailbox, id string
-	var markSeen bool
-	if err := sdk.DecodeArgs(params, &account, &mailbox, &id, &markSeen); err != nil {
-		return nil, err
-	}
+func (p plugin) html(ctx context.Context, h sdk.Host, account, mailbox, id string, markSeen bool) (any, error) {
 	raw, err := p.readRaw(ctx, account, mailbox, id, markSeen)
 	if err != nil {
 		return nil, err
@@ -586,13 +548,7 @@ func (p plugin) html(ctx context.Context, h sdk.Host, params []any) (any, error)
 // downloadAttachments saves message id's own attachments (all of them
 // when attachmentIDs is empty) to dir (himalaya's own configured
 // downloads-dir when empty), returning how many were saved.
-func (p plugin) downloadAttachments(ctx context.Context, h sdk.Host, params []any) (any, error) {
-	var account, mailbox, id string
-	var attachmentIDs []string
-	var dir string
-	if err := sdk.DecodeArgs(params, &account, &mailbox, &id, &attachmentIDs, &dir); err != nil {
-		return nil, err
-	}
+func (p plugin) downloadAttachments(ctx context.Context, h sdk.Host, account, mailbox, id string, attachmentIDs []string, dir string) (any, error) {
 	n, err := p.client.DownloadAttachments(ctx, account, mailbox, id, attachmentIDs, dir)
 	if err != nil {
 		return nil, err
@@ -613,22 +569,13 @@ type matchEnvelopesResult struct {
 // matchEnvelopes ranks envelopes against query for the finder, each
 // result carrying where a subject/sender match fell (for highlighting);
 // see findMatches. global defaults to false when the caller omits it.
-func (p plugin) matchEnvelopes(ctx context.Context, h sdk.Host, params []any) (any, error) {
-	var envelopes []UnifiedEnvelope
-	var query string
-	var global bool
-	if err := sdk.DecodeArgs(params, &envelopes, &query, sdk.Optional(&global)); err != nil {
-		return nil, err
-	}
+func (p plugin) matchEnvelopes(envelopes []UnifiedEnvelope, query string, globalOpt sdk.Opt[bool]) (any, error) {
+	global := globalOpt.Or(false)
 	matches, indexErr := findMatches(envelopes, query, global, p.fulltext)
 	return sdk.Generic(matchEnvelopesResult{Matches: matches, IndexError: indexErr})
 }
 
-func (p plugin) composeDraft(ctx context.Context, h sdk.Host, params []any) (any, error) {
-	var account string
-	if err := sdk.DecodeArgs(params, &account); err != nil {
-		return nil, err
-	}
+func (p plugin) composeDraft(ctx context.Context, h sdk.Host, account string) (any, error) {
 	draft, err := p.client.ComposeDraft(ctx, account)
 	if err != nil {
 		return nil, err
@@ -636,11 +583,7 @@ func (p plugin) composeDraft(ctx context.Context, h sdk.Host, params []any) (any
 	return sdk.Generic(draft)
 }
 
-func (p plugin) replyDraft(ctx context.Context, h sdk.Host, params []any) (any, error) {
-	var account, mailbox, id string
-	if err := sdk.DecodeArgs(params, &account, &mailbox, &id); err != nil {
-		return nil, err
-	}
+func (p plugin) replyDraft(ctx context.Context, h sdk.Host, account, mailbox, id string) (any, error) {
 	draft, err := p.client.ReplyDraft(ctx, account, mailbox, id)
 	if err != nil {
 		return nil, err
@@ -648,11 +591,7 @@ func (p plugin) replyDraft(ctx context.Context, h sdk.Host, params []any) (any, 
 	return sdk.Generic(draft)
 }
 
-func (p plugin) forwardDraft(ctx context.Context, h sdk.Host, params []any) (any, error) {
-	var account, mailbox, id string
-	if err := sdk.DecodeArgs(params, &account, &mailbox, &id); err != nil {
-		return nil, err
-	}
+func (p plugin) forwardDraft(ctx context.Context, h sdk.Host, account, mailbox, id string) (any, error) {
 	draft, err := p.client.ForwardDraft(ctx, account, mailbox, id)
 	if err != nil {
 		return nil, err
@@ -662,21 +601,13 @@ func (p plugin) forwardDraft(ctx context.Context, h sdk.Host, params []any) (any
 
 // formatDraft renders a draft (as composeDraft/replyDraft/forwardDraft
 // return it) into compose-buffer lines; see draft.go.
-func (p plugin) formatDraft(ctx context.Context, h sdk.Host, params []any) (any, error) {
-	var draft himalayacli.DraftFields
-	if err := sdk.DecodeArgs(params, &draft); err != nil {
-		return nil, err
-	}
+func (p plugin) formatDraft(draft himalayacli.DraftFields) (any, error) {
 	return sdk.Generic(formatDraft(draft))
 }
 
 // parseDraft reads compose-buffer lines back into the fields send takes;
 // see draft.go.
-func (p plugin) parseDraft(ctx context.Context, h sdk.Host, params []any) (any, error) {
-	var lines []string
-	if err := sdk.DecodeArgs(params, &lines); err != nil {
-		return nil, err
-	}
+func (p plugin) parseDraft(lines []string) (any, error) {
 	edit, err := parseDraft(lines)
 	if err != nil {
 		return nil, err
@@ -684,11 +615,7 @@ func (p plugin) parseDraft(ctx context.Context, h sdk.Host, params []any) (any, 
 	return sdk.Generic(edit)
 }
 
-func (p plugin) send(ctx context.Context, h sdk.Host, params []any) (any, error) {
-	var draft himalayacli.DraftSend
-	if err := sdk.DecodeArgs(params, &draft); err != nil {
-		return nil, err
-	}
+func (p plugin) send(ctx context.Context, h sdk.Host, draft himalayacli.DraftSend) (any, error) {
 	if err := p.client.SendDraft(ctx, draft); err != nil {
 		return nil, err
 	}
@@ -699,11 +626,7 @@ func (p plugin) send(ctx context.Context, h sdk.Host, params []any) (any, error)
 	return true, nil
 }
 
-func (p plugin) saveDraft(ctx context.Context, h sdk.Host, params []any) (any, error) {
-	var draft himalayacli.DraftSend
-	if err := sdk.DecodeArgs(params, &draft); err != nil {
-		return nil, err
-	}
+func (p plugin) saveDraft(ctx context.Context, h sdk.Host, draft himalayacli.DraftSend) (any, error) {
 	if err := p.client.SaveDraft(ctx, draft); err != nil {
 		return nil, err
 	}
@@ -713,13 +636,7 @@ func (p plugin) saveDraft(ctx context.Context, h sdk.Host, params []any) (any, e
 	return true, nil
 }
 
-func (p plugin) flag(ctx context.Context, h sdk.Host, params []any) (any, error) {
-	var account, mailbox string
-	var add bool
-	var flags, ids []string
-	if err := sdk.DecodeArgs(params, &account, &mailbox, &add, &flags, &ids); err != nil {
-		return nil, err
-	}
+func (p plugin) flag(ctx context.Context, h sdk.Host, account, mailbox string, add bool, flags, ids []string) (any, error) {
 	if err := p.client.Flag(ctx, account, mailbox, add, flags, ids); err != nil {
 		return nil, err
 	}
@@ -727,12 +644,7 @@ func (p plugin) flag(ctx context.Context, h sdk.Host, params []any) (any, error)
 	return true, nil
 }
 
-func (p plugin) move(ctx context.Context, h sdk.Host, params []any) (any, error) {
-	var account, from, to string
-	var ids []string
-	if err := sdk.DecodeArgs(params, &account, &from, &to, &ids); err != nil {
-		return nil, err
-	}
+func (p plugin) move(ctx context.Context, h sdk.Host, account, from, to string, ids []string) (any, error) {
 	if err := p.client.Move(ctx, account, from, to, ids); err != nil {
 		return nil, err
 	}
@@ -741,12 +653,7 @@ func (p plugin) move(ctx context.Context, h sdk.Host, params []any) (any, error)
 	return true, nil
 }
 
-func (p plugin) copy(ctx context.Context, h sdk.Host, params []any) (any, error) {
-	var account, from, to string
-	var ids []string
-	if err := sdk.DecodeArgs(params, &account, &from, &to, &ids); err != nil {
-		return nil, err
-	}
+func (p plugin) copy(ctx context.Context, h sdk.Host, account, from, to string, ids []string) (any, error) {
 	if err := p.client.Copy(ctx, account, from, to, ids); err != nil {
 		return nil, err
 	}
@@ -754,12 +661,7 @@ func (p plugin) copy(ctx context.Context, h sdk.Host, params []any) (any, error)
 	return true, nil
 }
 
-func (p plugin) delete(ctx context.Context, h sdk.Host, params []any) (any, error) {
-	var account, mailbox string
-	var ids []string
-	if err := sdk.DecodeArgs(params, &account, &mailbox, &ids); err != nil {
-		return nil, err
-	}
+func (p plugin) delete(ctx context.Context, h sdk.Host, account, mailbox string, ids []string) (any, error) {
 	if err := p.client.Delete(ctx, account, mailbox, ids); err != nil {
 		return nil, err
 	}
@@ -772,11 +674,7 @@ func (p plugin) delete(ctx context.Context, h sdk.Host, params []any) (any, erro
 // default is left to the Vim side (its own cache dir), not this one.
 // goda_himalaya#config() sends this synchronously, before scheduling
 // anything that would touch the index, every time it runs.
-func (p plugin) fulltextIndexDir(ctx context.Context, h sdk.Host, params []any) (any, error) {
-	var dir string
-	if err := sdk.DecodeArgs(params, &dir); err != nil {
-		return nil, err
-	}
+func (p plugin) fulltextIndexDir(dir string) (any, error) {
 	p.fulltext.SetBaseDir(dir)
 	return true, nil
 }
@@ -797,11 +695,7 @@ const indexMailboxConcurrency = 2
 // pass (which may run for minutes, longer still queued behind other
 // mailboxes' own passes), since a notification's handler holds up
 // every notification sent after it until it returns.
-func (p plugin) fulltextIndex(ctx context.Context, h sdk.Host, params []any) (any, error) {
-	var account, mailbox string
-	if err := sdk.DecodeArgs(params, &account, &mailbox); err != nil {
-		return nil, err
-	}
+func (p plugin) fulltextIndex(account, mailbox string) (any, error) {
 	if !p.fulltext.TryStart(account, mailbox) {
 		return false, nil
 	}
@@ -813,19 +707,11 @@ func (p plugin) fulltextIndex(ctx context.Context, h sdk.Host, params []any) (an
 	return true, nil
 }
 
-func (p plugin) fulltextStatus(ctx context.Context, h sdk.Host, params []any) (any, error) {
-	var account, mailbox string
-	if err := sdk.DecodeArgs(params, &account, &mailbox); err != nil {
-		return nil, err
-	}
+func (p plugin) fulltextStatus(account, mailbox string) (any, error) {
 	return sdk.Generic(p.fulltext.GetStatus(account, mailbox))
 }
 
-func (p plugin) fulltextSearch(ctx context.Context, h sdk.Host, params []any) (any, error) {
-	var account, query string
-	if err := sdk.DecodeArgs(params, &account, &query); err != nil {
-		return nil, err
-	}
+func (p plugin) fulltextSearch(account, query string) (any, error) {
 	results, err := p.fulltext.Search(account, query, 50)
 	if err != nil {
 		return nil, err
@@ -837,12 +723,7 @@ func (p plugin) fulltextSearch(ctx context.Context, h sdk.Host, params []any) (a
 // auto_index in goda_himalaya#config()), in the background: a handful of
 // bleve deletes should not hold up the delete the caller already
 // completed.
-func (p plugin) fulltextRemove(ctx context.Context, h sdk.Host, params []any) (any, error) {
-	var account, mailbox string
-	var ids []string
-	if err := sdk.DecodeArgs(params, &account, &mailbox, &ids); err != nil {
-		return nil, err
-	}
+func (p plugin) fulltextRemove(account, mailbox string, ids []string) (any, error) {
 	go func() {
 		for _, id := range ids {
 			p.fulltext.Delete(account, mailbox, id)
@@ -854,12 +735,7 @@ func (p plugin) fulltextRemove(ctx context.Context, h sdk.Host, params []any) (a
 // fulltextReindexMoved updates account's full-text index after ids
 // moved from {from} to {to} (see auto_index in goda_himalaya#config(), and
 // reindexMoved), in the background, same as fulltextIndex.
-func (p plugin) fulltextReindexMoved(ctx context.Context, h sdk.Host, params []any) (any, error) {
-	var account, from, to string
-	var ids []string
-	if err := sdk.DecodeArgs(params, &account, &from, &to, &ids); err != nil {
-		return nil, err
-	}
+func (p plugin) fulltextReindexMoved(account, from, to string, ids []string) (any, error) {
 	go reindexMoved(p.bg, p.client, p.fulltext, account, from, to, ids)
 	return true, nil
 }

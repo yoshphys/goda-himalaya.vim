@@ -117,8 +117,8 @@ let s:config = #{
 "   index_dir         Where the full-text index itself is stored (a
 "                     subdirectory per account, below it); '' (the
 "                     default) uses this plugin's own cache directory
-"                     (the same one its binary itself is built into, see
-"                     goda_himalaya#build()), not whatever the Go side's own
+"                     (s:cache_dir(); since v0.2.0 the binary no longer
+"                     lives there, see s:cache_dir()), not whatever the Go side's own
 "                     os.UserCacheDir() would otherwise pick -- the two
 "                     can disagree (e.g. on macOS, Neovim's own
 "                     stdpath('cache') is XDG-style, Go's own
@@ -484,6 +484,11 @@ function! goda_himalaya#open_default() abort
   call goda_himalaya#mailbox#open(name)
 endfunction
 
+" This plugin's own cache directory, {cache}/himalaya. Since v0.2.0 this is
+" the full-text index's home only: goda#configured#new() names the binary
+" after the prefix, so that now lives in {cache}/goda-himalaya instead. The
+" index keeps this path on purpose -- moving it would orphan the bleve
+" index a user has already built.
 function! s:cache_dir() abort
   if has('nvim')
     let base = stdpath('cache')
@@ -497,49 +502,50 @@ function! s:cache_dir() abort
   return base . '/himalaya'
 endfunction
 
-function! s:default_bin() abort
+" Checked when goda#rebuild() runs, not when the plugin is registered, so a
+" g:goda_himalaya#binary set later still counts. Says so rather than
+" throwing: for a user-managed binary "nothing to build" is the right
+" outcome, not an error, and goda#rebuild() with no argument (the installer's
+" own call) would otherwise report a failure after every plugin update.
+function! s:rebuild() abort
   if exists('g:goda_himalaya#binary')
-    return expand(g:goda_himalaya#binary, 1)
+    echomsg 'goda-himalaya: g:goda_himalaya#binary is set; not building over it'
+    return
   endif
-  return s:cache_dir() . '/himalaya' . (has('win32') ? '.exe' : '')
+  call s:goda.build()
 endfunction
 
-function! s:register_opts() abort
-  if exists('g:goda_himalaya#binary')
-    return s:version
-  endif
-  return extend(#{build: function('s:build_binary'), bin: s:default_bin()}, s:version)
-endfunction
-
-function! s:build_binary() abort
-  call goda#build(#{name: 'himalaya', dir: s:repo_root, bin: s:default_bin()})
-endfunction
-
-" Build (or rebuild) the binary and (re-)register the plugin, UNLESS
-" g:goda_himalaya#binary is set (see its own doc comment): registering
-" is still needed for goda.vim to know about this plugin at all, but
-" rebuilding would overwrite a binary the user is managing themselves,
-" exactly what setting that variable is for. The running binary, if
-" any, is stopped either way; the new one starts with the next request.
-function! goda_himalaya#build() abort
-  if !exists('g:goda_himalaya#binary')
-    call s:build_binary()
-  endif
-  call goda#register('himalaya', function('s:start'), s:register_opts())
-endfunction
+" This plugin on goda.vim (see :help goda-plugin-own): where its binary is,
+" how it is built and how it is started. goda.vim builds the binary when
+" there is none, when its sources are newer (goda#outdated(): an update of
+" this plugin) or when it is of another version than this script, and
+" goda#rebuild('himalaya') builds it by hand.
+"
+" No "prefix": the default for the name "himalaya" is already
+" "goda_himalaya", so g:goda_himalaya#binary and g:goda_himalaya#config_dir
+" keep their names (the binary is named after the prefix, hence
+" {cache}/goda-himalaya/goda-himalaya).
+" "dir": main.go lives in this very repository, so the build has no separate
+" user configuration module to look for (a user who sets
+" g:goda_himalaya#config_dir still gets their own module built instead).
+" "status": v:false, because the Go side has no "status" handler.
+" "rebuild": to keep g:goda_himalaya#binary's promise. s:register() of
+" goda/configured.vim guards only "build" with that variable, never
+" "rebuild" ("goda#rebuild() builds the binary of the user too, as asked"),
+" and build() writes to s:binary(), which IS the user's own path when the
+" variable is set -- so the default rebuild would overwrite a binary the
+" user manages themselves, which is exactly what setting it asks us not to
+" do. The installer of goda-pm-ext 0.2.1 makes that reachable without any
+" explicit call: it runs goda#rebuild() with no argument after an update of
+" any plugin, which rebuilds every plugin registered with one.
+let s:goda = goda#configured#new('himalaya', extend(#{
+      \ dir: s:repo_root,
+      \ status: v:false,
+      \ rebuild: function('s:rebuild'),
+      \ }, s:version))
 
 function! s:start() abort
-  let bin = s:default_bin()
-  if !executable(bin)
-    throw 'goda-himalaya: ' . bin . ' does not exist yet; build it with: call goda_himalaya#build()'
-  endif
-  let plugins = goda#start(bin)
-  if index(plugins, 'himalaya') < 0
-    if !empty(plugins)
-      call goda#stop(plugins[0])
-    endif
-    throw 'goda-himalaya: ' . bin . ' does not contain the "himalaya" plugin'
-  endif
+  call s:goda.start()
   " The Go side's own fulltext.Store starts out with no base directory
   " at all (see its own doc comment) until told one -- goda_himalaya#
   " config() sends it, but a fresh binary can start WITHOUT that: a
@@ -548,16 +554,16 @@ function! s:start() abort
   " config() ever running again, and the full-text index should not
   " sit unusable (or, before this, silently write into wherever this
   " process happened to start from) until it does. Safe to send here,
-  " past goda#start() just above: s:route()'s own s:starting guard
+  " past s:goda.start() just above: s:route()'s own s:starting guard
   " (goda.vim, autoload/goda.vim) only blocks a SECOND autostart
-  " attempt for a plugin not yet routed -- by now goda#start() has
+  " attempt for a plugin not yet routed -- by now the start has
   " already registered this one as alive, so this request reaches it
   " directly rather than recursing back into starting it again
   " (confirmed by reading goda.vim's own s:route()/goda#start()).
   call s:request_ok('fulltextIndexDir', s:fulltext_index_dir())
 endfunction
 
-call goda#register('himalaya', function('s:start'), s:register_opts())
+call s:goda.register(function('s:start'))
 
 function! s:print_error(msg) abort
   echohl ErrorMsg

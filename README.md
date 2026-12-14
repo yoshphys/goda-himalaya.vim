@@ -77,9 +77,9 @@ this plugin fires; see `:help goda-himalaya-finder`.
 
 - [goda.vim](https://github.com/Shougo/goda.vim) itself, installed via
   your own plugin manager, loaded before this plugin's own config runs
-  (v0.18.1, matching `go.mod`'s own pin -- tested end to end: built
-  against it and had it actually start the binary and round-trip a
-  real request).
+  (v0.20.0 or later, matching `go.mod`'s own pin: the Vim side needs
+  `goda#configured#new()` and `goda#rebuild()`, the Go side needs
+  `sdk.Func*`/`sdk.Pure*`).
 - Vim or Neovim recent enough for `#{...}` dict literals and lambda
   closures (developed and tested against Vim 9.1 and Neovim 0.13;
   older versions are untested, not confirmed incompatible).
@@ -106,14 +106,22 @@ this plugin or calling `goda_himalaya#config()` on their own, which
 try and configure things but touch no binary yet.
 
 ```vim
-call goda_himalaya#build()
+call goda#rebuild('himalaya')
 ```
 
-(re)builds the binary outright and (re-)registers the plugin,
-skipping goda.vim's own auto-build-on-first-use above. Only needed
-after editing this repository's own Go source -- the running binary,
-if any, is stopped first; the newly-built one starts with the next
-request.
+(re)builds the binary outright, skipping goda.vim's own
+auto-build-on-first-use above. Only needed after editing this
+repository's own Go source -- the running binary, if any, is stopped
+first; the newly-built one starts with the next request. (goda.vim
+0.20.0 or later; before v0.2.0 this plugin had its own
+`goda_himalaya#build()` for it.)
+
+The binary is built into `{cache}/goda-himalaya/goda-himalaya`
+(`{cache}`: `stdpath('cache')` on Neovim; on Vim `$XDG_CACHE_HOME/vim`,
+else `$LOCALAPPDATA/vim` on Windows, else `~/.cache/vim`). It
+moved there in v0.2.0, from `{cache}/himalaya/himalaya`; an old one
+left behind is no longer used and can be deleted. The full-text index
+is unaffected and stays in `{cache}/himalaya`.
 
 ## Configuration example
 

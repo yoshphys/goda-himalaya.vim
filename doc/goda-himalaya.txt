@@ -10,20 +10,41 @@ Events		|goda-himalaya-events|
 ==============================================================================
 SETUP						*goda-himalaya-setup*
 
->
-	call goda_himalaya#build()
-<
-builds the binary (requires `go` on PATH) and registers the plugin with
-goda.vim. Re-run it after editing this repository's Go source.
+Install this plugin with your plugin manager, alongside goda.vim (0.20.0 or
+later), and have `go` on PATH.  Nothing else to call: goda.vim builds the
+binary from this repository on the first request and starts it, and builds it
+again when its sources are newer (an update of this plugin) or when it is of
+another version than the Vim script (|goda-plugin-own|).
 
-Set |g:goda_himalaya#binary| to point at a binary you build and manage yourself
-instead.
+To build it by hand -- after editing this repository's Go source, say: >
+	call goda#rebuild('himalaya')
+<
+NOTE: that is goda.vim's own function, so it only knows this plugin once this
+plugin has been registered, which happens when its autoload script is first
+read -- any goda_himalaya#... call, |goda_himalaya#config()| included, does
+that.  Called in a session that has not touched this plugin at all it reports
+that "himalaya" has no build.  (Before v0.2.0 this plugin had its own
+goda_himalaya#build(), which loaded the script by being an autoload function
+itself.)
+
+The binary is {cache}/goda-himalaya/goda-himalaya ({cache}: stdpath('cache')
+on Neovim; on Vim $XDG_CACHE_HOME/vim, else $LOCALAPPDATA/vim on MS-Windows,
+else ~/.cache/vim).  NOTE: before v0.2.0 it was
+{cache}/himalaya/himalaya; an old one left there is no longer used and can be
+deleted.  The full-text index stays in {cache}/himalaya (see
+|goda_himalaya#config()| "index_dir").
 
 g:goda_himalaya#binary				*g:goda_himalaya#binary*
 	A path to a goda-himalaya.vim binary you build and manage yourself.
-	When set, |goda_himalaya#build()| registers the plugin with that
-	binary outright, skipping its own auto-build step entirely
-	(goda.vim's own build-on-demand mechanism never runs).
+	When set, that binary is started as it is and nothing ever builds
+	over it: not goda.vim's build-on-first-use, and not
+	|goda#rebuild()| either, which this plugin deliberately makes a
+	no-op while the variable is set (goda.vim would otherwise build
+	this repository's own source straight into your path).
+
+g:goda_himalaya#config_dir			*g:goda_himalaya#config_dir*
+	A Go module of your own to build the binary from, instead of this
+	repository.  Rarely needed: this plugin ships its own main.go.
 
 Every synchronous call into the Go side (list/read/move/delete/flag/..., most
 of what this plugin does) is bounded by goda.vim's own g:goda#request_timeout
@@ -33,9 +54,6 @@ are the one deliberate exception (see their own doc comments for why).
 
 ==============================================================================
 FUNCTIONS					*goda-himalaya-functions*
-
-goda_himalaya#build()				*goda_himalaya#build()*
-	(Re)builds the binary and (re-)registers the plugin.
 
 goda_himalaya#config({opts})			*goda_himalaya#config()*
 	(Re-)configures this plugin, merging {opts} into whatever was set
@@ -130,8 +148,9 @@ goda_himalaya#config({opts})			*goda_himalaya#config()*
 		index_dir	Where the full-text index itself is stored (a
 				subdirectory per account, below it); '' (the
 				default) uses this plugin's own cache
-				directory (the same one its binary is built
-				into, see |goda_himalaya#build()|), not
+				directory ({cache}/himalaya; since v0.2.0 the
+				binary itself lives elsewhere, see
+				|goda-himalaya-setup|), not
 				whatever the Go side's own os.UserCacheDir()
 				would otherwise pick -- the two can disagree
 				(e.g. on macOS, Neovim's own stdpath('cache')
