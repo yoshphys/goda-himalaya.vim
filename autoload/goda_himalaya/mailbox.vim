@@ -7,17 +7,17 @@
 " equally just a named entry in goda_himalaya#custom_mailbox_registry(), set
 " in the user's own config, not this plugin: none exists unless
 " configured. A single real account's own mailbox is a
-" separate concept, goda_himalaya#accounts_registry() (see goda-himalaya-switcher
+" separate concept, goda_himalaya#accounts_registry() (see goda-himalaya-account-picker
 " for how one of those expands into that account's own real mailboxes).
 " One buffer per name, filetype goda-himalaya-mailbox, bufname
-" himalaya://mailbox/{name}. Each row carries its own {account}/
+" goda-himalaya://mailbox/{name}. Each row carries its own {account}/
 " {mailbox}, since rows may come from different sources; there is no
 " single buffer-wide account/mailbox the way goda-himalaya-envelope has.
 " Defines no keymaps; bind the functions below to whatever keys you
 " like.
 "
 " goda_himalaya#custom_mailbox_registry(), set via goda_himalaya#config()'s own
-" "custom_mailbox" (see autoload/himalaya.vim), is {name: {display_name,
+" "custom_mailbox" (see autoload/goda_himalaya.vim), is {name: {display_name,
 " sources: [{account, mailbox, query}], pages, default_action, page_size}}.
 " {sources}' own {mailbox}/{query} are goda_himalaya#mailbox_view_more()'s
 " own source shape, and are always written explicitly (e.g. {mailbox:
@@ -38,8 +38,8 @@
 " correct down to that many, never merely "the top N independently
 " sampled from each source" (see goda_himalaya#mailbox_view_more()'s own
 " doc comment for exactly what that means and why it matters).
-" {default_action} (default none, see goda-himalaya-switcher) is
-" what the switcher runs instead of its own default of opening this
+" {default_action} (default none, see goda-himalaya-account-picker) is
+" what the account picker runs instead of its own default of opening this
 " entry's merged view, when selected there.
 "
 " Opening/reloading is asynchronous, same as loading more: a Query'd
@@ -99,8 +99,8 @@
 " mailbox, id) -- independent of what reload()/load-more currently have
 " loaded (never reset by either), cleared only by a successful
 " *_staged() action (see goda_himalaya#mailbox#clear_staged()) or by an
-" explicit, switcher-driven switch to a different mailbox (see
-" goda-himalaya-switcher's own s:open_and_close()) -- deliberately not on
+" explicit, account-picker-driven switch to a different mailbox (see
+" goda-himalaya-account-picker's own s:open_and_close()) -- deliberately not on
 " every BufLeave, which would also fire just from opening a message to
 " read (the same window's own :edit), dropping staging that was never
 " actually abandoned.
@@ -149,7 +149,7 @@ endfunction
 " (see s:maybe_load_more()).
 function! goda_himalaya#mailbox#open(name, pages = 0) abort
   let spec = s:lookup(a:name)
-  let bufname = printf('himalaya://mailbox/%s', a:name)
+  let bufname = printf('goda-himalaya://mailbox/%s', a:name)
   " goda_himalaya#bufnr_exact(), not a plain bufnr(): this plugin's own
   " bufnames are built from user data (a registry name here), one of
   " which could happen to be a substring of another already-open
@@ -436,7 +436,7 @@ endfunction
 
 " goda_himalaya#mailbox_view_more()'s callback, called back (via goda.vim's
 " own Notify mechanism, so asynchronously, on its own timer tick -- see
-" autoload/himalaya.vim's own doc comment) once the background fetch
+" autoload/goda_himalaya.vim's own doc comment) once the background fetch
 " s:maybe_load_more() started finishes. {token} is exactly what that
 " call passed: {bufnr, requestId}. Discarded as stale (not applied) if
 " {bufnr} is no longer a real buffer, or its b:himalaya_mailbox_request_id
@@ -940,7 +940,7 @@ endfunction
 " of it, so there is nothing here that actually needs a fresh network
 " fetch -- reload() would start one anyway (wastefully, and leaving a
 " spinner animation running for no reason) every time this runs, which
-" matters since goda-himalaya-switcher's own s:open_and_close() calls this
+" matters since goda-himalaya-account-picker's own s:open_and_close() calls this
 " right before switching the anchor window away to a different
 " mailbox entirely, by which point that fetch's own answer would have
 " nowhere useful to land anyway. No-op if nothing is staged.
@@ -1019,7 +1019,7 @@ endfunction
 " THIS buffer no longer current, would see none of that correctly).
 " win_execute() against {anchor} (this buffer's own window, still very
 " much alive and showing it) runs it back with this buffer genuinely
-" current again, the same reason e.g. goda_himalaya#switcher#
+" current again, the same reason e.g. goda_himalaya#account_picker#
 " toggle_global_in_context() exists.
 function! s:capture_move_params() abort
   let s:move_params = goda_himalaya#mailbox#move_picker_params()
@@ -1528,10 +1528,10 @@ endfunction
 " Layout: {account} gets its own column, since (unlike goda-himalaya-envelope)
 " rows here may be from different accounts. It shows that account's own
 " goda_himalaya#accounts_registry() display_name (default: the account
-" name itself) -- same fallback goda_himalaya#switcher# uses, see
+" name itself) -- same fallback goda_himalaya#account_picker# uses, see
 " account_spec()'s own doc comment -- not the raw account name, so a
 " nerdfont-prefixed display_name (e.g. " private") shows up here
-" exactly as it does in the switcher. The message id itself is left
+" exactly as it does in the account picker. The message id itself is left
 " out, same as goda-himalaya-envelope's own render_line. The leading
 " 1-character staged column ('»' or ' ', see s:is_staged()) and the
 " 3-character {marks} column butt directly against each other with no

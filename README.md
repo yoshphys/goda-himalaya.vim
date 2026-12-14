@@ -8,10 +8,10 @@ between the Vim and Go sides may still change between releases.
 
 ## Features
 
-- A mailbox switcher (opens on the default mailbox, listing every
+- An account picker (opens on the default mailbox, listing every
   registered account and custom mailbox together; manages no window
   of its own, only a buffer to put in one -- see `:help
-  goda-himalaya-switcher`), and a move-target picker the same way
+  goda-himalaya-account-picker`), and a move-target picker the same way
   (`:help goda-himalaya-move`).
 - An envelope-list buffer (flag/move/delete, loading more envelopes in
   the background as the cursor nears the bottom, without blocking).
@@ -62,7 +62,7 @@ This plugin defines no keymaps of its own choosing, and manages no
 window of its own either: it only exposes plain functions
 (`goda_himalaya#accounts()`, `goda_himalaya#mailboxes()`, ...) and buffers to put
 wherever you like; bind keys and wrap windows around them in your own
-config (see `:help goda-himalaya-switcher` for a worked example). The
+config (see `:help goda-himalaya-account-picker` for a worked example). The
 finder's query input is no exception: `<CR>`/`<Esc>`/`<C-c>` need no
 binding of your own (on Neovim, `input()`'s own built-in
 confirm/cancel; on plain Vim, which has no such built-in, the finder
@@ -135,12 +135,12 @@ supports (`:help goda-himalaya-action`).
 ### Accounts and mailboxes
 
 ```vim
-" goda_himalaya#switcher#expand()/jump_to_child() let an account's own
+" goda_himalaya#account_picker#expand()/jump_to_child() let an account's own
 " default_action land on one mailbox at once, instead of merely
 " expanding it.
 function! s:expand_and_move(mailbox) abort
   let mailbox = a:mailbox
-  return {-> [goda_himalaya#switcher#expand(), goda_himalaya#switcher#jump_to_child(mailbox)]}
+  return {-> [goda_himalaya#account_picker#expand(), goda_himalaya#account_picker#jump_to_child(mailbox)]}
 endfunction
 
 call goda_himalaya#config(#{
@@ -173,18 +173,16 @@ by ordinary text is never ambiguous.
 
 ### One shared popup window
 
-The switcher, the move-target picker, and the action menu all render
+The account picker, the move-target picker, and the action menu all render
 into a buffer (`:help goda-himalaya-popup`) without ever opening a window
 of their own -- `goda_himalaya#popup#open()` provides the policy (at
 most one of them open at a time; opening a second kind replaces the
 first, re-opening the same kind from its own anchor window closes it)
--- but from inside the popup itself, `q` always closes it outright
-(`:help goda_himalaya#picker#bind_keymaps()`), same key regardless of
-which kind is currently showing: the popup takes focus on open, and
-none of `gs`/`ga`/etc. are themselves bound inside it, so `q` (not a
-second press of whichever key opened it) is the one that actually
-works from there -- leaving only how that window gets created up to
-you:
+-- and since the popup takes focus on open while none of `gs`/`ga`/etc.
+are bound inside it, it needs a key of its own to close (a second press
+of whichever key opened it does not reach it): that is the `q` the
+plugin binds in every picker, see [Pickers](#pickers) below. Which
+leaves only how that window gets created up to you:
 
 ```vim
 function! s:create_popup_window(anchor) abort
@@ -204,8 +202,8 @@ function! s:open_himalaya_popup(kind, Render) abort
   call goda_himalaya#popup#open(a:kind, function('s:create_popup_window'), a:Render)
 endfunction
 
-function! s:open_switcher() abort
-  call s:open_himalaya_popup('switcher', {anchor -> goda_himalaya#switcher#render(anchor)})
+function! s:open_account_picker() abort
+  call s:open_himalaya_popup('account-picker', {anchor -> goda_himalaya#account_picker#render(anchor)})
 endfunction
 ```
 
@@ -215,7 +213,7 @@ Five buffer kinds, one `FileType` autocmd each. `<CR>`/`gc`/`gr`/`gf`
 (open/compose/reply/forward), `>>`/`<<` (stage/unstage), `gR` (reload),
 `p`/`<C-d>`/`<C-u>` (preview), `]u`/`[u`/`]r`/`[r` (jump to the next/
 previous unread/read envelope), `gS` (finder) and `gs`
-(switcher)/`ga` (action menu) cover what gets used constantly;
+(account picker)/`ga` (action menu) cover what gets used constantly;
 everything else that targets one item or the whole list
 (move/delete/flag/download/open in browser/send/save/discard/full-text
 indexing/...) lives in the action menu instead -- pure navigation
@@ -278,7 +276,7 @@ function! s:init_envelope() abort
   nnoremap <buffer> p    <Cmd>call goda_himalaya#preview#toggle()<CR>
   nnoremap <buffer> <C-d> <Cmd>call <SID>scroll_or_preview(1)<CR>
   nnoremap <buffer> <C-u> <Cmd>call <SID>scroll_or_preview(-1)<CR>
-  nnoremap <buffer> gs   <Cmd>call <SID>open_switcher()<CR>
+  nnoremap <buffer> gs   <Cmd>call <SID>open_account_picker()<CR>
   nnoremap <buffer> ga   <Cmd>call <SID>open_envelope_action_menu()<CR>
   " ga's own visual-mode equivalent stages the range first (most
   " actions() entries prefer the staged set when non-empty), then
@@ -310,7 +308,7 @@ function! s:init_mailbox() abort
   nnoremap <buffer> p    <Cmd>call goda_himalaya#preview#toggle()<CR>
   nnoremap <buffer> <C-d> <Cmd>call <SID>scroll_or_preview(1)<CR>
   nnoremap <buffer> <C-u> <Cmd>call <SID>scroll_or_preview(-1)<CR>
-  nnoremap <buffer> gs   <Cmd>call <SID>open_switcher()<CR>
+  nnoremap <buffer> gs   <Cmd>call <SID>open_account_picker()<CR>
   nnoremap <buffer> ga   <Cmd>call <SID>open_mailbox_action_menu()<CR>
   xnoremap <buffer> ga   :<C-u>call goda_himalaya#mailbox#stage_visual_range()<Bar>call <SID>open_mailbox_action_menu()<CR>
   nnoremap <buffer> gS   <Cmd>call goda_himalaya#mailbox#open_finder()<CR>
@@ -328,7 +326,7 @@ function! s:init_read() abort
   nnoremap <buffer> gf <Cmd>call goda_himalaya#read#forward()<CR>
   nnoremap <buffer> ]] <Cmd>call goda_himalaya#read#next()<CR>
   nnoremap <buffer> [[ <Cmd>call goda_himalaya#read#prev()<CR>
-  nnoremap <buffer> gs <Cmd>call <SID>open_switcher()<CR>
+  nnoremap <buffer> gs <Cmd>call <SID>open_account_picker()<CR>
   nnoremap <buffer> ga <Cmd>call <SID>open_read_action_menu()<CR>
 endfunction
 
@@ -354,10 +352,34 @@ augroup himalaya-keymaps
 augroup END
 ```
 
-`goda-himalaya-switcher`/`goda-himalaya-move`/`goda-himalaya-action` (the shared popup
-window above) need no entry here: each one's own `render()` binds its
-own standard `<CR>`/`q` itself (`goda_himalaya#picker#bind_keymaps()`,
-`:help goda-himalaya-picker`).
+### Pickers
+
+The account picker, the move-target picker, the flag-color picker and the
+action menu each bind `<CR>` (select) and `q` (close) themselves, so
+they work the moment they open -- including the config-driven
+`default_action` above, which runs from `select()` and nothing else.
+
+Those two are overridable: they are bound from `render()` *before*
+`'filetype'` is set, so an autocmd on these FileTypes runs afterwards
+and wins. Every picker filetype is named `goda-himalaya-*-picker`, so
+one wildcard autocmd covers the family. Anything past `<CR>`/`q` is
+yours to bind -- for the account picker that means
+`goda_himalaya#account_picker#toggle_expand()`:
+
+```vim
+augroup MyHimalayaPickers
+  autocmd!
+  " Override the plugin's own q, in every picker.
+  autocmd FileType goda-himalaya-*-picker
+        \ nnoremap <buffer> q <Cmd>close!<CR>
+  " The account tree is expandable; the flat pickers are not.
+  autocmd FileType goda-himalaya-account-picker
+        \ nnoremap <buffer> <C-o>
+        \   <Cmd>call goda_himalaya#account_picker#toggle_expand()<CR>
+augroup END
+```
+
+`:help goda-himalaya-picker` has the filetype/function table.
 
 ### Finder
 

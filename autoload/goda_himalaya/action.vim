@@ -1,7 +1,7 @@
 " A generic "pick one line, see it close" action menu. Built on
 " autoload/goda_himalaya/picker.vim's own "pick one line from a flat list"
 " framework; see its own file header for what that does and does not
-" cover. Unlike the switcher/move-target pickers (whose own items are
+" cover. Unlike the account picker/move-target pickers (whose own items are
 " account/mailbox NAMES the plugin itself resolves), this module has
 " no opinion at all about which actions exist: {actions} (a list of
 " {label, Action}/{label, Chain}) is entirely the caller's own
@@ -12,11 +12,11 @@
 " Each item is one of:
 "   {label, Action}  a func() with no arguments. select() closes this
 "                     window, returns to its own anchor window (same
-"                     as goda-himalaya-switcher/goda-himalaya-move), THEN calls
+"                     as the account and move-target pickers), THEN calls
 "                     Action() there -- so an Action written the same
 "                     way as any other "runs back in the anchor
 "                     window" callback in this plugin (e.g.
-"                     goda_himalaya#switcher#open_mailbox()'s own) just
+"                     goda_himalaya#account_picker#open_mailbox()'s own) just
 "                     works, and in particular needs no snapshot of
 "                     its own: by the time it runs, the anchor
 "                     window's cursor/staged set is exactly what it
@@ -45,23 +45,24 @@
 "                     goda_himalaya#picker#finish().
 "
 " This plugin opens no window of its own for this either (see
-" goda-himalaya-switcher's own file header); wrap goda_himalaya#action#render()
+" goda-himalaya-account-picker's own file header); wrap goda_himalaya#action#render()
 " in whatever window you like.
 
 " Renders {actions} (see the file header) into the current buffer
-" (bufname himalaya://action; bufhidden=wipe, see
-" ftplugin/goda-himalaya-action.vim, so it starts over every time this is
+" (bufname goda-himalaya://action; bufhidden=wipe, see
+" ftplugin/goda-himalaya-action-picker.vim, so it starts over every time this is
 " called into a fresh window). The cursor starts on the first one.
 function! goda_himalaya#action#render(actions, anchor = 0) abort
-  call goda_himalaya#picker#open('himalaya://action', 'goda-himalaya-action',
-        \ a:anchor, {item -> item.Action()}, 'goda_himalaya#action#select')
+  call goda_himalaya#picker#open('goda-himalaya://action',
+        \ 'goda-himalaya-action-picker', a:anchor, {item -> item.Action()},
+        \ 'goda_himalaya#action#select')
   call goda_himalaya#picker#render('Actions', a:actions, {item -> item.label})
   call goda_himalaya#popup#goto(0)
 endfunction
 
 " The item under the cursor, or {} if none (e.g. {actions} was empty).
 function! goda_himalaya#action#current() abort
-  if &filetype !=# 'goda-himalaya-action'
+  if &filetype !=# 'goda-himalaya-action-picker'
     return {}
   endif
   let item = goda_himalaya#picker#current()

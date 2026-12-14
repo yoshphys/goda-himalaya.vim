@@ -41,8 +41,8 @@
 "     currently have loaded (never reset by any of them, so staging
 "     survives all three); cleared only by a successful *_staged()
 "     action below (see goda_himalaya#envelope#clear_staged()) or by an
-"     explicit, switcher-driven switch to a different mailbox (see
-"     goda-himalaya-switcher's own s:open_and_close()) -- deliberately not
+"     explicit, account-picker-driven switch to a different mailbox (see
+"     goda-himalaya-account-picker's own s:open_and_close()) -- deliberately not
 "     on every BufLeave, which would also fire just from opening a
 "     message to read (the same window's own :edit), dropping staging
 "     that was never actually abandoned.
@@ -57,7 +57,7 @@
 " fetches its first page, and renders it with the cursor on its first
 " line. Returns the buffer number.
 function! goda_himalaya#envelope#open(account, mailbox) abort
-  let name = printf('himalaya://%s/%s', a:account, a:mailbox)
+  let name = printf('goda-himalaya://%s/%s', a:account, a:mailbox)
   " goda_himalaya#bufnr_exact(), not a plain bufnr(): this plugin's own
   " bufnames are built from account/mailbox names, one of which could
   " happen to be a substring of another already-open buffer's name
@@ -240,7 +240,7 @@ function! goda_himalaya#envelope#show_results(envelopes) abort
   " So goda_himalaya#envelope#reload() knows to throw this pseudo-page away
   " and start over, rather than mistake it for real pagination state,
   " the next time it runs (e.g. coming back to this same buffer later
-  " through the switcher) -- without this, b:himalaya_has_more above
+  " through the account picker) -- without this, b:himalaya_has_more above
   " would otherwise stay stuck false forever, this buffer's own load
   " more never working again even long after the search is gone.
   let b:himalaya_search_active = v:true
@@ -891,11 +891,11 @@ endfunction
 " (s:render_all() alone would otherwise leave it on the last line,
 " %delete+append's own default landing spot, inviting an unwanted
 " load-more on the very next CursorMoved). Called after a successful
-" *_staged() action below, and from goda-himalaya-switcher's own
+" *_staged() action below, and from goda-himalaya-account-picker's own
 " s:open_and_close() when switching to a genuinely different mailbox
 " (not on every BufLeave: merely opening a message to read must not
 " drop staging that was never actually abandoned -- see
-" |goda-himalaya-switcher|). Also exposed directly to abandon a staging
+" |goda-himalaya-account-picker|). Also exposed directly to abandon a staging
 " mistake without acting on it. No-op if nothing is staged.
 function! goda_himalaya#envelope#clear_staged() abort
   if &filetype !=# 'goda-himalaya-envelope' || empty(get(b:, 'himalaya_staged', {}))

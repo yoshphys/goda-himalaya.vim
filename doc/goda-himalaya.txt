@@ -62,21 +62,26 @@ goda_himalaya#config({opts})			*goda_himalaya#config()*
 	again replaces that WHOLE list, same as any other key here -- there
 	is no per-entry merging). Holds no keymaps and no window-
 	management policy -- those stay in the user's own config, same as
-	every other part of this plugin (see |goda-himalaya-switcher| for the
+	every other part of this plugin (see |goda-himalaya-account-picker| for the
 	window side of that):
 		accounts	A list of {name, display_name, default_action,
 				auto_index, page_size}, {name} the account's
 				own name (as |goda_himalaya#accounts()| itself
 				names it) -- registering one just makes it
-				show up in the switcher (see
-				|goda-himalaya-switcher|, in this list's own
+				show up in the account picker (see
+				|goda-himalaya-account-picker|, in this list's own
 				order) and lets default_mailbox/
 				|goda_himalaya#open_default()| name it.
 				|goda_himalaya#account_spec()| looks one up by
 				its own name afterward. {display_name}
 				(default: {name} itself) is shown in the
-				switcher in its place. {default_action} is
-				what the switcher runs on selecting it;
+				account picker in its place. NOTE: a
+				{default_action} runs from
+				|goda_himalaya#account_picker#select()| and from
+				nothing else, which <CR> is bound to by
+				default (see |goda-himalaya-picker|).
+				{default_action} is
+				what the account picker runs on selecting it;
 				omitted, selecting it simply expands it (there
 				being no "merged view" to open a bare account
 				by itself). {auto_index} (default false,
@@ -111,12 +116,12 @@ goda_himalaya#config({opts})			*goda_himalaya#config()*
 				{sources}/{pages}/{page_size}; {display_name}
 				as above). [] (the default) is "no
 				custom_mailbox registered". {default_action}
-				is what the switcher runs on selecting it;
+				is what the account picker runs on selecting it;
 				omitted, selecting it opens its own merged
 				view (|goda_himalaya#mailbox#open()|).
 				|goda_himalaya#custom_mailbox_spec()| looks
 				one up by its own name afterward. Shown in the
-				switcher entirely before every "accounts"
+				account picker entirely before every "accounts"
 				entry, in this list's own order.
 		default_mailbox	[{account}, {mailbox}] or [{name}], which
 				entry it names told apart by length alone,
@@ -126,17 +131,17 @@ goda_himalaya#config({opts})			*goda_himalaya#config()*
 				mailboxes, {mailbox} (matched
 				case-insensitively against
 				|goda_himalaya#mailboxes()|, same as
-				|goda-himalaya-switcher|'s own
+				|goda-himalaya-account-picker|'s own
 				jump_to_child()); 1 element always names
 				{name}, an entry of "custom_mailbox" above, by
 				its own name. |goda_himalaya#open_default()|
 				opens whichever this names directly (bypassing
-				the switcher), and the switcher itself starts
+				the account picker), and the account picker itself starts
 				the cursor there too ([{account}, {mailbox}]
 				additionally expanding {account} first). Empty
 				(the default) leaves
 				|goda_himalaya#open_default()| a no-op and the
-				switcher with no particular starting line.
+				account picker with no particular starting line.
 		auto_index_max_ids
 				(default 20) How many ids
 				|goda_himalaya#move()|/
@@ -166,7 +171,7 @@ goda_himalaya#config({opts})			*goda_himalaya#config()*
 		max_concurrent_requests
 				(default 1) At most how many of this plugin's
 				own batched background fetches ever run at
-				once: |goda-himalaya-switcher|'s own
+				once: |goda-himalaya-account-picker|'s own
 				per-account mailbox fetch for its unread
 				badges, queued and drained at this limit as
 				accounts grow; a registered mailbox's own
@@ -301,7 +306,7 @@ goda_himalaya#flag_color_highlight({envelopes})
 
 goda_himalaya#open_default()			*goda_himalaya#open_default()*
 	Opens whichever mailbox goda_himalaya#config()'s own default_mailbox
-	names, directly, bypassing the switcher. No-op (with a message)
+	names, directly, bypassing the account picker. No-op (with a message)
 	if none is configured, or it no longer resolves to anything real.
 
 goda_himalaya#accounts()				*goda_himalaya#accounts()*
@@ -326,7 +331,7 @@ goda_himalaya#mailboxes_async({callback}, {token}, {account})
 	Unlike |goda_himalaya#list_more()|/|goda_himalaya#search_async()|/
 	|goda_himalaya#mailbox_view_more()|, concurrent calls for the same
 	{account} never cancel one another: independent callers
-	(|goda-himalaya-switcher|'s own badge fetch and its own expand(),
+	(|goda-himalaya-account-picker|'s own badge fetch and its own expand(),
 	|goda-himalaya-move|'s own picker) may each want the same account's
 	mailboxes around the same time, each getting its own answer.
 
@@ -721,7 +726,7 @@ Buffer-local: b:himalaya_staged ({key: true}, see
 refresh_current_page()/load-more currently have loaded (none of them
 ever reset it), cleared only by a successful *_staged() action below
 (|goda_himalaya#envelope#clear_staged()|) or by an explicit,
-|goda-himalaya-switcher|-driven switch to a different mailbox -- not simply
+|goda-himalaya-account-picker|-driven switch to a different mailbox -- not simply
 by leaving this buffer, which would also drop it just from opening a
 message to read.
 
@@ -1165,7 +1170,7 @@ outright rather than combining with it. Defines no keymaps; bind
 
 goda_himalaya#search#render({account}, {mailbox}, {target})
 						*goda_himalaya#search#render()*
-	(Re-)opens the search form (bufname himalaya://search/<{target}'s
+	(Re-)opens the search form (bufname goda-himalaya://search/<{target}'s
 	own bufnr>, one per target) for {account}/{mailbox}, pushing
 	|goda_himalaya#search#submit()|'s own results into {target} (a window
 	id, the goda-himalaya-envelope buffer this search belongs to) -- call
@@ -1209,7 +1214,7 @@ goda_himalaya#search#submit()			*goda_himalaya#search#submit()*
 	(|goda_himalaya#spinner#fail()|). No-op, with a message, if {target}
 	is no longer there (e.g. closed while this form stayed open), or no
 	longer shows the same buffer |goda_himalaya#search#render()| last
-	pointed this form at (e.g. a |goda-himalaya-switcher| selection opened
+	pointed this form at (e.g. a |goda-himalaya-account-picker| selection opened
 	something else into it meanwhile) -- the former checked again when the
 	result actually comes back, in case it closed only after this was
 	already in flight. Leaves this form open either way.
@@ -1464,7 +1469,7 @@ goda_himalaya#spinner#glyph({n})			*goda_himalaya#spinner#glyph()*
 	|goda_himalaya#spinner#start_trailing()| themselves animate with, {n}
 	wrapped into it -- for a caller animating several independent lines of
 	its own rather than the single fixed line (or trailing line) this
-	module itself manages, e.g. |goda-himalaya-switcher|'s own
+	module itself manages, e.g. |goda-himalaya-account-picker|'s own
 	per-account/custom_mailbox spinners (one glyph per still-loading row,
 	each advancing independently of when any other one started).
 
@@ -1476,7 +1481,7 @@ goda_himalaya#spinner#interval()			*goda_himalaya#spinner#interval()*
 ------------------------------------------------------------------------------
 Shared popup rendering and window		*goda-himalaya-popup*
 
-|goda-himalaya-switcher|, |goda-himalaya-move| and the action menu (and
+|goda-himalaya-account-picker|, |goda-himalaya-move| and the action menu (and
 anything else built the same way later) share one rendering convention AND one
 window (see |goda_himalaya#popup#open()| below for the latter),
 autoload/goda_himalaya/popup.vim: line 1 of the buffer is always a fixed
@@ -1492,7 +1497,7 @@ lives.
 
 					*GodaHimalayaPopupTitle*
 GodaHimalayaPopupTitle	Highlight group for line 1 of a
-			goda-himalaya-switcher/goda-himalaya-move buffer (see
+			account-picker/move-target-picker buffer (see
 			above). Linked to Pmenu by default.
 
 goda_himalaya#popup#render({title}, {lines} [, {empty_placeholder}])
@@ -1526,7 +1531,7 @@ goda_himalaya#popup#goto({idx})			*goda_himalaya#popup#goto()*
 goda_himalaya#popup#open({kind}, {OpenWindow}, {Render})
 						*goda_himalaya#popup#open()*
 	Every one of this plugin's own "pick one line, see it close"
-	buffers (the switcher, the move-target picker, the action menu,
+	buffers (the account picker, the move-target picker, the action menu,
 	and anything later built the same way) takes turns occupying the
 	exact same ONE shared window: opening a second {kind} while one is
 	already open replaces it rather than stacking a second window, and
@@ -1548,16 +1553,16 @@ goda_himalaya#popup#open({kind}, {OpenWindow}, {Render})
 	configuration example for one way to structure that).
 
 ------------------------------------------------------------------------------
-Mailbox switcher buffer			*goda-himalaya-switcher*
+Account picker buffer			*goda-himalaya-account-picker*
 
-A buffer, filetype |goda-himalaya-switcher|, for picking one of
+A buffer, filetype goda-himalaya-account-picker, for picking one of
 |goda_himalaya#accounts_registry()|' or |goda_himalaya#custom_mailbox_registry()|'
 own names, or (once an account is expanded) one of its real mailboxes,
 to show. Unlike this plugin's other buffers, it manages no window of
 its own: creating (and closing) the window to put it in is entirely the
 caller's job, the same way vim-fern/ddu-ui-filer leave presentation to
 the user and only hand back a buffer to put somewhere. See
-|goda_himalaya#switcher#render()| for the pattern to follow, and the
+|goda_himalaya#account_picker#render()| for the pattern to follow, and the
 README's own configuration example for one way to wrap it in a
 floating window.
 
@@ -1588,85 +1593,87 @@ custom_mailbox's own row shows an animated glyph right after its name
 (|goda_himalaya#spinner#glyph()|) in place of a badge until its own fetch
 lands.
 An account entry can additionally be expanded
-(|goda_himalaya#switcher#toggle_expand()|, like a directory) into that
+(|goda_himalaya#account_picker#toggle_expand()|, like a directory) into that
 account's own real mailboxes, shown indented right below it, collapsed
 again hiding them; a custom_mailbox entry cannot (its own sources
 already name explicit (account, mailbox) pairs). Selecting
-(|goda_himalaya#switcher#select()|) a real mailbox always opens that one
+(|goda_himalaya#account_picker#select()|) a real mailbox always opens that one
 (account, mailbox) pair directly. Selecting a custom_mailbox entry runs
 its own {default_action} (see |goda_himalaya#custom_mailbox_registry()|) if
-it has one, or else |goda_himalaya#switcher#open_entry()| (opens its merged
+it has one, or else |goda_himalaya#account_picker#open_entry()| (opens its merged
 view, see |goda-himalaya-mailbox|) if not. Selecting an account entry
 likewise runs its own {default_action} (see
 |goda_himalaya#accounts_registry()|) if it has one, or else simply expands
 it -- there being no merged view of a bare account to fall back to;
 register one with a {default_action} of your own if you want selecting
 it to also land the cursor on one particular real mailbox right away
-(see |goda_himalaya#switcher#expand()|/|goda_himalaya#switcher#jump_to_child()|
+(see |goda_himalaya#account_picker#expand()|/|goda_himalaya#account_picker#jump_to_child()|
 for the pieces to build one from, and the README's own configuration
 example for a worked one). On open, the cursor starts on
 |goda_himalaya#config()|'s own default_mailbox: 2 elements [{account},
 {mailbox}] expand {account} and move onto that child; 1 element [{name}]
 just moves onto that custom_mailbox entry. No particular line if none
-is configured, or it names something no longer there. render() itself
-binds the standard <CR>/q (|goda_himalaya#picker#bind_keymaps()|, see
-|goda-himalaya-picker|) plus its own <C-o> for
-|goda_himalaya#switcher#toggle_expand()| -- no dotfiles-side wiring needed
-for any of those.
+is configured, or it names something no longer there.
 
-goda_himalaya#switcher#render([{anchor}])		*goda_himalaya#switcher#render()*
-	(Re-)builds and renders the switcher buffer (bufname
-	himalaya://switcher) into the current window -- call this right after
+render() binds <CR>
+(|goda_himalaya#account_picker#select()|) and q, overridably
+(|goda-himalaya-picker|); |goda_himalaya#account_picker#toggle_expand()| is yours to
+bind.  Note that {default_action} above runs from select() alone, so rebinding
+<CR> elsewhere turns it off.
+
+goda_himalaya#account_picker#render([{anchor}])		*goda_himalaya#account_picker#render()*
+	(Re-)builds and renders the account picker buffer (bufname
+	goda-himalaya://account-picker) into the current window -- call this right after
 	creating whatever window you want it in. {anchor} (default the window
 	that was current just before this one, i.e. win_getid(winnr('#'))) is
-	the window |goda_himalaya#switcher#open_entry()|/
-	|goda_himalaya#switcher#open_mailbox()| open the selected mailbox in.
+	the window |goda_himalaya#account_picker#open_entry()|/
+	|goda_himalaya#account_picker#open_mailbox()| open the selected mailbox in.
 	The names themselves render immediately; each account's own
 	real-mailbox listing (used for both the unread badge and, if it gets
 	expanded, its own children) is then fetched in the background and
-	cached for this one switcher session, i.e. until the next render() --
+	cached for this one account-picker session, i.e. until the next render() --
 	expand()/collapse() and jumping to default_mailbox re-render several
 	times within that without re-fetching an account already seen (or
 	still waiting its own turn, see
 	|goda_himalaya#max_concurrent_requests()|).
 
-goda_himalaya#switcher#toggle_expand()	*goda_himalaya#switcher#toggle_expand()*
+goda_himalaya#account_picker#toggle_expand()	*goda_himalaya#account_picker#toggle_expand()*
 	Toggles whether the account entry under the cursor is expanded (its
 	own real mailboxes shown indented right below it, from the same cache
-	|goda_himalaya#switcher#render()| itself already started fetching --
+	|goda_himalaya#account_picker#render()| itself already started fetching --
 	immediate if that fetch already landed, otherwise shown once it does).
 	No-op if the cursor is not on an account entry.
 
-goda_himalaya#switcher#expand()			*goda_himalaya#switcher#expand()*
+goda_himalaya#account_picker#expand()			*goda_himalaya#account_picker#expand()*
 	Expands the account entry under the cursor (a no-op, not an error, if
 	it already is), moving the cursor back onto it. If its own mailbox
 	fetch is still queued (not yet running, see
-	|goda_himalaya#switcher#render()|), moves it to the front of that
+	|goda_himalaya#account_picker#render()|), moves it to the front of that
 	queue so it is not left waiting behind the rest of the initial batch
 	-- never starting more than |goda_himalaya#max_concurrent_requests()|
 	at once even so. No-op if the cursor is not on an account entry.
 
-goda_himalaya#switcher#collapse()			*goda_himalaya#switcher#collapse()*
-	|goda_himalaya#switcher#expand()|'s opposite.
+goda_himalaya#account_picker#collapse()			*goda_himalaya#account_picker#collapse()*
+	|goda_himalaya#account_picker#expand()|'s opposite.
 
-goda_himalaya#switcher#jump_to_child({mailbox})
-						*goda_himalaya#switcher#jump_to_child()*
+goda_himalaya#account_picker#jump_to_child({mailbox})
+						*goda_himalaya#account_picker#jump_to_child()*
 	Moves the cursor onto the account entry under the cursor's (or, if
 	the cursor is already on one of its children, that entry's) own
 	real mailbox named {mailbox} (case-insensitive), among those
 	immediately following it -- it must already be expanded (see
-	|goda_himalaya#switcher#expand()|). No-op if there is no such child.
+	|goda_himalaya#account_picker#expand()|). No-op if there is no such child.
 
-goda_himalaya#switcher#select()			*goda_himalaya#switcher#select()*
+goda_himalaya#account_picker#select()			*goda_himalaya#account_picker#select()*
 	Acts on the item under the cursor: a real mailbox opens that (account,
 	mailbox) pair directly; an account or custom_mailbox entry runs its
 	own {default_action} if it has one, or else expands it (an account
 	entry) or opens its merged view (a custom_mailbox entry, see
-	|goda_himalaya#switcher#open_entry()|).
+	|goda_himalaya#account_picker#open_entry()|).
 
-goda_himalaya#switcher#open_entry({name})	*goda_himalaya#switcher#open_entry()*
-	Closes the switcher window, returns to its own anchor window (see
-	|goda_himalaya#switcher#render()|), and opens custom_mailbox entry
+goda_himalaya#account_picker#open_entry({name})	*goda_himalaya#account_picker#open_entry()*
+	Closes the account picker window, returns to its own anchor window (see
+	|goda_himalaya#account_picker#render()|), and opens custom_mailbox entry
 	{name}'s own merged view there (|goda_himalaya#mailbox#open()|). First
 	drops whatever is staged (see
 	|goda-himalaya-envelope|/|goda-himalaya-mailbox|'s own
@@ -1685,17 +1692,17 @@ goda_himalaya#switcher#open_entry({name})	*goda_himalaya#switcher#open_entry()*
 	window itself is no longer there (its own buffer, and whatever was
 	staged/previewed/searched in it, is left untouched either way).
 
-goda_himalaya#switcher#open_mailbox({account}, {mailbox})
-						*goda_himalaya#switcher#open_mailbox()*
-	Closes the switcher window, returns to its own anchor window, and
+goda_himalaya#account_picker#open_mailbox({account}, {mailbox})
+						*goda_himalaya#account_picker#open_mailbox()*
+	Closes the account picker window, returns to its own anchor window, and
 	opens {account}/{mailbox} there directly (|goda_himalaya#envelope#open()|).
 	Drops whatever was staged, and closes any preview/search attached
 	to the anchor window's own previous buffer first, same as
-	|goda_himalaya#switcher#open_entry()| -- including the same two
+	|goda_himalaya#account_picker#open_entry()| -- including the same two
 	exceptions (already showing this exact (account, mailbox); anchor
 	window gone).
 
-goda_himalaya#switcher#current()			*goda_himalaya#switcher#current()*
+goda_himalaya#account_picker#current()			*goda_himalaya#account_picker#current()*
 	The item under the cursor, or {} if none: a dict tagged {kind:
 	'account', name, depth: 0} (one of
 	|goda_himalaya#accounts_registry()|'s own keys), {kind: 'custom',
@@ -1716,9 +1723,9 @@ of these are equally just a named entry in
 |goda_himalaya#custom_mailbox_registry()|, set via |goda_himalaya#config()| in
 the user's own config, not this plugin: none exists unless configured. A
 single real account's own mailbox is a separate concept,
-|goda_himalaya#accounts_registry()| (see |goda-himalaya-switcher| for how one
+|goda_himalaya#accounts_registry()| (see |goda-himalaya-account-picker| for how one
 of those expands into that account's own real mailboxes). One buffer per name,
-bufname himalaya://mailbox/{name}. Each row carries its own
+bufname goda-himalaya://mailbox/{name}. Each row carries its own
 {account}/{mailbox}, since rows may come from different sources. Defines no
 keymaps. Fires |goda-himalaya-events|' own GodaHimalaya:EnvelopesListed
 whenever its rows are (re)drawn.
@@ -1729,7 +1736,7 @@ as |goda-himalaya-envelope|'s own (including its own '!' coloring, see
 |goda-himalaya-flag-color|). Buffer-local: b:himalaya_staged -- see
 goda-himalaya-envelope's own doc for exactly what it is and when it is
 cleared (|goda_himalaya#mailbox#clear_staged()|, via an explicit,
-|goda-himalaya-switcher|-driven switch to a different mailbox).
+|goda-himalaya-account-picker|-driven switch to a different mailbox).
 
 Each row's own account column (naming which account/mailbox it came
 from, as that account's own |goda_himalaya#account_spec()| display_name,
@@ -2054,31 +2061,78 @@ goda_himalaya#mailbox#actions()			*goda_himalaya#mailbox#actions()*
 Shared picker framework				*goda-himalaya-picker*
 
 Shared mechanics, autoload/goda_himalaya/picker.vim, for this plugin's "open a
-window, pick one line, see it close" family of buffers: |goda-himalaya-move|,
-|goda-himalaya-flagcolor|, |goda-himalaya-action|, and anything else built the
-same way later. goda_himalaya#picker#bind_keymaps() binds the standard <CR>/q
-every one of them shares -- called from each module's own render() itself,
-never a dotfiles-side FileType autocmd, so a brand new picker needs no
-separate wiring anywhere to get working keymaps. The other three functions
-below are the "pick one line from a flat list, hand it back" skeleton
-goda-himalaya-move/goda-himalaya-flagcolor/goda-himalaya-action are themselves
-thin wrappers over. |goda-himalaya-switcher| is NOT built on any of this
-beyond goda_himalaya#picker#bind_keymaps() itself: its own selection semantics
-(an expandable tree, config-driven default_action, select() that often does
-not close the window at all) do not fit "hand back the thing under the cursor,
-then close" in any way.
+window, pick one line, see it close" family of buffers.  Every one of them has
+a filetype named goda-himalaya-{what}-picker, so a single FileType autocmd can
+bind the whole family at once:
+
+	filetype, and the select() <CR> is bound to ~
+	goda-himalaya-account-picker	 (|goda-himalaya-account-picker|)
+		|goda_himalaya#account_picker#select()|
+	goda-himalaya-destination-picker (|goda-himalaya-move|)
+		|goda_himalaya#move#select()|
+	goda-himalaya-flag-picker	 (|goda-himalaya-flagcolor|)
+		|goda_himalaya#flagcolor#select()|
+	goda-himalaya-action-picker	 (|goda-himalaya-action|)
+		|goda_himalaya#action#select()|
+
+<CR> and q are bound for you, from each module's own render() and BEFORE
+'filetype' is set -- so an autocmd on these FileTypes runs afterwards and
+overrides them, while a picker still works the moment it opens with no wiring
+at all.  Setting 'filetype' to the same value fires FileType again, so an
+override survives a reused picker buffer.  Everything past those two is yours
+to bind, as everywhere else in this plugin -- for
+|goda-himalaya-account-picker| that means
+|goda_himalaya#account_picker#toggle_expand()|: >vim
+
+	augroup MyHimalayaPickers
+	  autocmd!
+	  " q closes without asking, in every picker.
+	  autocmd FileType goda-himalaya-*-picker
+	        \ nnoremap <buffer> q <Cmd>close!<CR>
+	  " The account tree is expandable; the flat pickers are not.
+	  autocmd FileType goda-himalaya-account-picker
+	        \ nnoremap <buffer> <C-o>
+	        \   <Cmd>call goda_himalaya#account_picker#toggle_expand()<CR>
+	augroup END
+<
+NOTE: |goda_himalaya#config()|'s own {default_action}, for an account or a
+custom_mailbox entry, runs from select() and from nothing else -- so rebinding
+<CR> to something other than select() turns it off.
+
+|goda_himalaya#picker#open()| sets 'filetype' LAST, after the window-local
+anchor and callback are in place, so that autocmd sees a buffer already set
+up.  (For |goda-himalaya-account-picker| b:himalaya_account_picker_items is still being
+built at that point; |goda_himalaya#account_picker#current()| guards on it.)
+
+The functions below are the "pick one line from a flat list, hand it back"
+skeleton |goda-himalaya-move|/|goda-himalaya-flagcolor|/|goda-himalaya-action|
+are themselves thin wrappers over.  |goda-himalaya-account-picker| is NOT built on
+any of it: its own selection semantics (an expandable tree, config-driven
+default_action, select() that often does not close the window at all) do not
+fit "hand back the thing under the cursor, then close" in any way.  It shares
+only the filetype naming above and
+|goda_himalaya#picker#ftplugin()|.
 
 goda_himalaya#picker#bind_keymaps({select_fn_name})
 					*goda_himalaya#picker#bind_keymaps()*
-	Binds this buffer's own standard picker keymaps: <CR> calls
-	{select_fn_name} (a function name), q just :close.
+	Binds the two keymaps every picker shares: <CR> calls
+	{select_fn_name} (a function name), q just :close.  Called from
+	each module's own render(), before 'filetype' is set, so that a
+	FileType autocmd of the user's can override either (see above).
+
+goda_himalaya#picker#ftplugin()			*goda_himalaya#picker#ftplugin()*
+	Sets the buffer options every goda-himalaya-*-picker shares
+	('buftype', 'bufhidden', 'swapfile', 'modifiable', 'wrap',
+	'number', 'relativenumber', 'cursorline') and the matching
+	b:undo_ftplugin.  Called from each
+	ftplugin/goda-himalaya-*-picker.vim.  Binds no keymaps.
 
 goda_himalaya#picker#open({bufname}, {filetype}, {anchor}, {callback}, {select_fn_name})
 						*goda_himalaya#picker#open()*
-	Opens/reuses {bufname} in the current window, sets {filetype},
-	stores {anchor} (default the previous window)/{callback}
-	window-locally, and binds the standard keymaps
-	(|goda_himalaya#picker#bind_keymaps()|).
+	Opens/reuses {bufname} in the current window, stores {anchor}
+	(default the previous window)/{callback} window-locally, binds the
+	shared keymaps (|goda_himalaya#picker#bind_keymaps()|) and sets
+	{filetype} last of all (see above).
 
 goda_himalaya#picker#render({title}, {items}, {Format} [, {empty_placeholder}])
 						*goda_himalaya#picker#render()*
@@ -2101,13 +2155,13 @@ goda_himalaya#picker#finish({item})			*goda_himalaya#picker#finish()*
 ------------------------------------------------------------------------------
 Mailbox-move target picker			*goda-himalaya-move*
 
-A buffer, filetype |goda-himalaya-move|, for picking one of a given
+A buffer, filetype goda-himalaya-destination-picker, for picking one of a given
 account's own real mailboxes to move into, used by
 |goda_himalaya#envelope#move_current()|/|goda_himalaya#mailbox#move_current()|'s
 own caller rather than typing a name blind. Built on |goda-himalaya-picker|.
-Unlike this plugin's other buffers (except |goda-himalaya-switcher|), it
+Unlike this plugin's other buffers (except |goda-himalaya-account-picker|), it
 manages no window of its own either: creating (and closing) the window
-to put it in is entirely the caller's job -- see |goda-himalaya-switcher|'s
+to put it in is entirely the caller's job -- see |goda-himalaya-account-picker|'s
 own doc for a worked example; ideally the same window both of them get
 wrapped in, so which of the two happens to be open never changes where
 the user's eyes go.
@@ -2141,7 +2195,7 @@ goda_himalaya#move#select()				*goda_himalaya#move#select()*
 ------------------------------------------------------------------------------
 Flag-color picker				*goda-himalaya-flagcolor*
 
-A buffer, filetype |goda-himalaya-flagcolor|, for picking one of
+A buffer, filetype goda-himalaya-flag-picker, for picking one of
 |goda_himalaya#flag_color()|'s own 7 colored-flag names, used by
 |goda_himalaya#envelope#set_flag_color()|/|goda_himalaya#mailbox#set_flag_color()|'s
 own caller. Built on |goda-himalaya-picker|, same as |goda-himalaya-move| (see
@@ -2170,7 +2224,8 @@ goda_himalaya#flagcolor#select()		*goda_himalaya#flagcolor#select()*
 ------------------------------------------------------------------------------
 Action menu					*goda-himalaya-action*
 
-A generic "pick one line, see it close" menu, filetype |goda-himalaya-action|,
+A generic "pick one line, see it close" menu, filetype
+goda-himalaya-action-picker,
 built on |goda-himalaya-picker|, over a list of items, each either
 {label, Action} ({Action} a func() with no arguments) or {label, Chain}
 ({Chain} a func(anchor)). This module itself has no opinion at all
@@ -2179,9 +2234,9 @@ about which actions exist --
 |goda_himalaya#read#actions()|/|goda_himalaya#draft#actions()| build their own
 lists (typically "the same things this buffer's own keymaps already
 do", for discoverability); callers of THIS module only ever decide
-where its window goes (same split as |goda-himalaya-switcher|/
+where its window goes (same split as |goda-himalaya-account-picker|/
 |goda-himalaya-move|: this plugin manages no window of its own here
-either -- see |goda-himalaya-switcher|'s own doc for a worked example).
+either -- see |goda-himalaya-account-picker|'s own doc for a worked example).
 None of those labels carry a keymap hint of their own: the actual
 keys are entirely the user's own dotfiles config to bind, which this
 plugin cannot see, so hardcoding one into a label here could easily
@@ -2223,8 +2278,8 @@ goda_himalaya#action#select()			*goda_himalaya#action#select()*
 Finder						*goda-himalaya-finder*
 
 A full-screen tab (not a floating window): a filtered envelope list on
-top (himalaya-finder://list, filetype goda-himalaya-finder-list), a
-read-buffer-style preview below it (himalaya-finder://preview, filetype
+top (goda-himalaya-finder://list, filetype goda-himalaya-finder-list), a
+read-buffer-style preview below it (goda-himalaya-finder://preview, filetype
 goda-himalaya-finder-preview), for fuzzy/full-text search. A fresh pair of
 buffers each time, unlike goda-himalaya-envelope/goda-himalaya-mailbox's own
 reused-by-name ones. There is no separate window for the query itself: it

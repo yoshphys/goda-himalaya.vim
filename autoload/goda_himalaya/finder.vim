@@ -75,8 +75,8 @@
 " detect or avoid, and the fix is the same either way -- let the window
 " be an ordinary one.
 "
-" Buffer names/filetypes: himalaya-finder://list (goda-himalaya-finder-list)
-" and himalaya-finder://preview (goda-himalaya-finder-preview), same naming
+" Buffer names/filetypes: goda-himalaya-finder://list (goda-himalaya-finder-list)
+" and goda-himalaya-finder://preview (goda-himalaya-finder-preview), same naming
 " convention as this plugin's other buffers; a fresh pair each time the
 " finder opens (bufhidden=wipe, not reused across sessions like
 " goda-himalaya-envelope/goda-himalaya-mailbox are).
@@ -367,7 +367,7 @@ function! s:toggle_global_in_context() abort
 endfunction
 
 function! s:setup_list_buffer() abort
-  silent! file himalaya-finder://list
+  silent! file goda-himalaya-finder://list
   setlocal buftype=nofile bufhidden=wipe noswapfile
   setlocal nomodifiable nowrap cursorline
   setlocal nonumber norelativenumber
@@ -376,7 +376,7 @@ function! s:setup_list_buffer() abort
 endfunction
 
 function! s:setup_preview_buffer() abort
-  silent! file himalaya-finder://preview
+  silent! file goda-himalaya-finder://preview
   setlocal buftype=nofile bufhidden=wipe noswapfile
   setlocal nomodifiable wrap linebreak
   setlocal nonumber norelativenumber

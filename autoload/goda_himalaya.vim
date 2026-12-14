@@ -22,7 +22,7 @@ let s:repo_root = fnamemodify(resolve(expand('<sfile>:p')), ':h:h')
 " in the user's own config" shape plugins usually offer, instead of a
 " growing set of separate g: variables. Deliberately holds no keymaps
 " and no window-management policy: those stay in the user's own config,
-" same as every other part of this plugin (see goda-himalaya-switcher for
+" same as every other part of this plugin (see goda-himalaya-account-picker for
 " the window side of that).
 let s:config = #{
       \ default_mailbox: [],
@@ -45,15 +45,20 @@ let s:config = #{
 "                      auto_index, page_size}, {name} the account's own name (as
 "                      goda_himalaya#accounts() itself names it) -- there is
 "                      no further indirection, registering one just
-"                      makes it show up in the switcher (see
-"                      goda-himalaya-switcher, in this list's own order) and
+"                      makes it show up in the account picker (see
+"                      goda-himalaya-account-picker, in this list's own order) and
 "                      lets default_mailbox/open_default() name it.
 "                      goda_himalaya#account_spec({name}) looks one up by its
 "                      own name afterward.
 "                      {display_name} (default: {name} itself) is
-"                      shown in the switcher in its place. {default_action}
-"                      is what the switcher runs on selecting it (see
-"                      goda-himalaya-switcher); omitted, selecting it simply
+"                      shown in the account picker in its place. NOTE: a
+"                      {default_action} runs from
+"                      goda_himalaya#account_picker#select() and from
+"                      nothing else, which <CR> is bound to by default
+"                      (see goda-himalaya-picker).
+"                      {default_action}
+"                      is what the account picker runs on selecting it (see
+"                      goda-himalaya-account-picker); omitted, selecting it simply
 "                      expands it (there being no "merged view" open an
 "                      account by itself could fall back to the way a
 "                      custom_mailbox entry does). {auto_index} (default
@@ -83,31 +88,31 @@ let s:config = #{
 "                      list of {name, display_name, sources, pages,
 "                      default_action, page_size} (see autoload/goda_himalaya/
 "                      mailbox.vim for {sources}/{pages}/{page_size}).
-"                      {display_name} as above. {default_action} is what the switcher
+"                      {display_name} as above. {default_action} is what the account picker
 "                      runs on selecting it; omitted, selecting it opens
 "                      its own merged view (goda_himalaya#mailbox#open()).
 "                      [] (the default) is "no custom_mailbox
 "                      registered". goda_himalaya#custom_mailbox_spec({name})
 "                      looks one up by its own name afterward. Shown in
-"                      the switcher entirely before every "accounts"
+"                      the account picker entirely before every "accounts"
 "                      entry, in this list's own order (see
-"                      goda-himalaya-switcher).
+"                      goda-himalaya-account-picker).
 "   default_mailbox   [{account}, {mailbox}] or [{name}], which entry
 "                     it names told apart by length alone, never by a
 "                     separate tag: 2 elements always name {account}
 "                     (an entry of "accounts" above, by its own name)
 "                     and one of its own real mailboxes, {mailbox},
 "                     matched case-insensitively against
-"                     goda_himalaya#mailboxes() the same way goda-himalaya-
-"                     switcher's own jump_to_child() does; 1 element
+"                     goda_himalaya#mailboxes() the same way the account
+"                     picker's own jump_to_child() does; 1 element
 "                     always names {name}, an entry of "custom_mailbox"
 "                     above, by its own name.
 "                     goda_himalaya#open_default() opens whichever this
-"                     names directly (bypassing the switcher), and the
-"                     switcher itself starts the cursor there too ([
+"                     names directly (bypassing the account picker), and the
+"                     account picker itself starts the cursor there too ([
 "                     {account}, {mailbox}] additionally expanding
 "                     {account} first). Empty (the default) leaves
-"                     goda_himalaya#open_default() a no-op and the switcher
+"                     goda_himalaya#open_default() a no-op and the account picker
 "                     with no particular starting line.
 "   auto_index_max_ids (default 20) How many ids goda_himalaya#move()/
 "                     goda_himalaya#delete() will still follow into the
@@ -134,7 +139,7 @@ let s:config = #{
 "   max_concurrent_requests (default 1) At most how many of this
 "                     plugin's own batched background fetches ever run
 "                     at once (goda_himalaya#max_concurrent_requests()):
-"                     goda-himalaya-switcher's own per-account mailbox fetch
+"                     goda-himalaya-account-picker's own per-account mailbox fetch
 "                     for its unread badges, queued and drained at this
 "                     limit as accounts grow; a registered mailbox's own
 "                     sources (goda_himalaya#mailbox_view_more(), see
@@ -299,8 +304,8 @@ endfunction
 
 " {name}'s own real mailbox matching {mailbox} case-insensitively (as
 " goda_himalaya#mailboxes({name}) itself names it), or '' if {name} has none
-" by that name. Shared by goda_himalaya#open_default() and goda-himalaya-
-" switcher's own jump_to_child(), so the two always agree on which real
+" by that name. Shared by goda_himalaya#open_default() and the account
+" picker's own jump_to_child(), so the two always agree on which real
 " mailbox a typed name resolves to.
 function! goda_himalaya#resolve_mailbox(account, mailbox) abort
   for m in goda_himalaya#mailboxes(a:account)
@@ -316,7 +321,7 @@ endfunction
 " bufnr({name}), which falls back to a substring match with no exact
 " one (see :help bufname()), the reason goda_himalaya#envelope#/
 " goda_himalaya#mailbox#/goda_himalaya#read#'s own buffers (all named like
-" "himalaya://account/mailbox", each a substring of plenty of others)
+" "goda-himalaya://account/mailbox", each a substring of plenty of others)
 " each need this instead of a plain bufnr() call.
 function! goda_himalaya#bufnr_exact(name) abort
   for b in range(1, bufnr('$'))
@@ -454,7 +459,7 @@ function! goda_himalaya#flag_color_clear() abort
 endfunction
 
 " Opens whichever mailbox goda_himalaya#config()'s own default_mailbox names
-" (see there), directly, bypassing the switcher. No-op (with a message)
+" (see there), directly, bypassing the account picker. No-op (with a message)
 " if none is configured, or it no longer resolves to anything real.
 function! goda_himalaya#open_default() abort
   let default = goda_himalaya#default_mailbox()
@@ -664,8 +669,8 @@ endfunction
 " Unlike goda_himalaya#list_more()/search_async()/mailbox_view_more(),
 " concurrent calls for the same {account} never cancel one another (see
 " mailboxesAsync, main.go): this exists for independent callers
-" (goda-himalaya-switcher's own badge fetch and its own expand(),
-" goda-himalaya-move's own picker) that may each want the same account's
+" (goda-himalaya-account-picker's own badge fetch and its own expand(),
+" the move-target picker) that may each want the same account's
 " mailboxes around the same time, each getting its own answer rather than one
 " cancelling the other's.
 function! goda_himalaya#mailboxes_async(callback, token, account) abort
@@ -828,7 +833,7 @@ endfunction
 " the call stack.
 " At most goda_himalaya#max_concurrent_requests() of {sources} are ever
 " fetched concurrently on the Go side -- the same knob
-" goda-himalaya-switcher's own badge fetch queue obeys, applied here too so
+" goda-himalaya-account-picker's own badge fetch queue obeys, applied here too so
 " a registered mailbox merging many sources is not stuck fetching them
 " one at a time by default either (the same limit also caps the second,
 " verification round above, independently of the first).

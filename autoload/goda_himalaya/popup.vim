@@ -1,5 +1,5 @@
 " Shared rendering for this plugin's "pick one line, see it close"
-" family of buffers (the switcher, the move-target picker, and anything
+" family of buffers (the account picker, the move-target picker, and anything
 " later built the same way): a fixed line 1, {title}, that is never
 " itself an item -- highlighted distinctly (GodaHimalayaPopupTitle, linked
 " by default to Pmenu, the completion popup menu's own background;
@@ -19,7 +19,7 @@
 "
 " goda_himalaya#popup#render()/index()/item()/goto() below render into
 " whatever buffer is current; they manage no window of their own, same
-" as everything else in this plugin (see goda-himalaya-switcher's own file
+" as everything else in this plugin (see goda-himalaya-account-picker's own file
 " header). goda_himalaya#popup#open() below is the one exception: the
 " shared singleton window THIS family of buffers takes turns occupying
 " (see its own doc comment).
@@ -27,7 +27,7 @@
 " (Re-)draws the current buffer: {title} on line 1, then {lines} (or
 " [{empty_placeholder}] if empty, default '(none)' -- a caller
 " deliberately rendering a still-loading, not-really-empty list (e.g.
-" goda-himalaya-move's own picker before its background fetch lands) passes
+" the move-target picker before its background fetch lands) passes
 " '' here instead, to leave {title} as the last line rather than assert
 " "there is nothing to pick" while that is still unknown; a trailing
 " spinner (goda_himalaya#spinner#start_trailing()) right after it then reads
@@ -74,7 +74,7 @@ function! goda_himalaya#popup#goto(idx) abort
 endfunction
 
 " All of this plugin's own "pick one line, see it close" buffers (the
-" switcher, the move-target picker, the action menu, and anything
+" account picker, the move-target picker, the action menu, and anything
 " later built the same way -- NOT the search window, a horizontal
 " split rather than this shared singleton, see goda-himalaya-search's own
 " file header) take turns occupying the exact same ONE window: opening
@@ -95,7 +95,7 @@ endfunction
 " return value). {Render} (a func(anchor)) then draws into it via
 " goda_himalaya#popup#render() above, the same {anchor} in hand to
 " reach back into whatever window this was opened from (e.g.
-" goda-himalaya-switcher's own expand()/jump_to_child(), or an action
+" goda-himalaya-account-picker's own expand()/jump_to_child(), or an action
 " menu's own Action() running back in it).
 let s:popup = #{winid: -1, kind: ''}
 

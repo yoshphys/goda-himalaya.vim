@@ -1,4 +1,4 @@
-" The mailbox switcher: pick one of goda_himalaya#accounts_registry()' or
+" The account picker: pick one of goda_himalaya#accounts_registry()' or
 " goda_himalaya#custom_mailbox_registry()' own names, both shown together in
 " one flat list, and open it. Unlike every other buffer this plugin
 " renders, this one manages no window of its own: creating (and
@@ -14,31 +14,31 @@
 " each group in its own goda_himalaya#config() registration order -- never
 " alphabetical, and the two groups never interleaved (see s:rebuild()).
 " An account entry can additionally be
-" expanded (goda_himalaya#switcher#toggle_expand(), like a directory) into
+" expanded (goda_himalaya#account_picker#toggle_expand(), like a directory) into
 " that account's own real mailboxes, shown indented right below it,
 " collapsed again hiding them; a custom_mailbox entry cannot (its own
 " sources already name explicit (account, mailbox) pairs -- there is no
 " single account to list the real mailboxes of).
 "
-" Selecting (goda_himalaya#switcher#select()) a real-mailbox child always
+" Selecting (goda_himalaya#account_picker#select()) a real-mailbox child always
 " opens that one (account, mailbox) pair directly. Selecting a
 " custom_mailbox entry runs its own {default_action} if it has one
-" (see goda_himalaya#custom_mailbox_registry(), autoload/himalaya.vim), or
-" else goda_himalaya#switcher#open_entry({name}) (opens its merged view, see
+" (see goda_himalaya#custom_mailbox_registry(), autoload/goda_himalaya.vim), or
+" else goda_himalaya#account_picker#open_entry({name}) (opens its merged view, see
 " goda-himalaya-mailbox) if not. Selecting an account entry likewise runs
 " its own {default_action} if it has one, or else simply expands it (there
 " being no merged view of a single bare account to fall back to the
 " way a custom_mailbox entry's own default does). A {default_action}
-" that wants the same "open and close the switcher" behavior can call
-" goda_himalaya#switcher#open_entry()/open_mailbox() itself; one that
+" that wants the same "open and close the account picker" behavior can call
+" goda_himalaya#account_picker#open_entry()/open_mailbox() itself; one that
 " instead wants to act like a directory's own default action --
 " expand, then move the cursor onto one particular child, without
 " opening or closing anything yet -- can be written directly out of
-" goda_himalaya#switcher#expand()/jump_to_child(), e.g.:
+" goda_himalaya#account_picker#expand()/jump_to_child(), e.g.:
 "
 "   function! s:expand_and_move(mailbox) abort
 "     let mailbox = a:mailbox
-"     return {-> [goda_himalaya#switcher#expand(), goda_himalaya#switcher#jump_to_child(mailbox)]}
+"     return {-> [goda_himalaya#account_picker#expand(), goda_himalaya#account_picker#jump_to_child(mailbox)]}
 "   endfunction
 "   ...
 "   call goda_himalaya#config(#{accounts: [
@@ -52,19 +52,23 @@
 " {default_action} here is only for landing the cursor on Inbox right
 " away, not for making it expandable at all.)
 "
-" This plugin opens no window of its own (render() itself binds its own
-" standard <CR>/q plus its own <C-o>, see autoload/goda_himalaya/picker.vim's
-" own goda_himalaya#picker#bind_keymaps());
-" wrap goda_himalaya#switcher#render() via goda_himalaya#popup#open() in
-" whatever window you like (see the README's own configuration example).
+" This plugin opens no window of its own: wrap goda_himalaya#account_picker#render()
+" via goda_himalaya#popup#open() in whatever window you like (see the README's
+" own configuration example). <CR> (select()) and q are bound for you, and
+" overridable from a FileType goda-himalaya-account-picker autocmd (see
+" |goda-himalaya-picker|); goda_himalaya#account_picker#toggle_expand() is yours to
+" bind.
+"
+" NOTE: {default_action} above runs from select() and from nothing else -- so
+" rebinding <CR> to something other than select() turns it off.
 "
 " On open, the cursor starts on goda_himalaya#config()'s own default_mailbox
-" (see autoload/himalaya.vim): 2 elements [{account}, {mailbox}] expand
+" (see autoload/goda_himalaya.vim): 2 elements [{account}, {mailbox}] expand
 " {account} and move onto its own real mailbox {mailbox}; 1 element
 " [{name}] just moves onto that custom_mailbox entry. No particular
 " line if none is configured, or it names something no longer there.
 "
-" Buffer-local state: b:himalaya_switcher_items (0-indexed; see
+" Buffer-local state: b:himalaya_account_picker_items (0-indexed; see
 " autoload/goda_himalaya/popup.vim for how that maps onto actual buffer
 " lines, line 1 here being a fixed title rather than an item); an item
 " is tagged {kind: 'account', name, depth: 0} (an entry's own name, in
@@ -73,28 +77,28 @@
 " account, name, depth: 1} (goda_himalaya#mailboxes()'s own fields plus
 " which account it is from, a child of an expanded 'account' item,
 " shown right below it).
-" b:himalaya_switcher_expanded: {account name: true}, which account
+" b:himalaya_account_picker_expanded: {account name: true}, which account
 " entries are currently expanded; persists across re-renders within
-" the same switcher buffer (toggling one, or jumping to
+" the same account-picker buffer (toggling one, or jumping to
 " default_mailbox, only ever changes this and re-renders, never
 " starting over).
-" b:himalaya_switcher_pending/b:himalaya_switcher_queue: this buffer's
+" b:himalaya_account_picker_pending/b:himalaya_account_picker_queue: this buffer's
 " own bookkeeping for its unread-badge fetches (see s:drain_queue()
 " below) -- {account: true} currently in flight, and the list of
 " accounts still waiting their turn, respectively. goda_himalaya#config()'s
 " own max_concurrent_requests (goda_himalaya#max_concurrent_requests())
 " caps how many of the former there ever are at once.
-" Window-local state: w:himalaya_switcher_anchor, the window to open the
-" selected mailbox's buffer in (see goda_himalaya#switcher#open_entry()/
+" Window-local state: w:himalaya_account_picker_anchor, the window to open the
+" selected mailbox's buffer in (see goda_himalaya#account_picker#open_entry()/
 " open_mailbox()).
 
-" (Re-)builds b:himalaya_switcher_items from scratch
+" (Re-)builds b:himalaya_account_picker_items from scratch
 " (goda_himalaya#custom_mailbox_registry()'s own names, then
 " goda_himalaya#accounts_registry()'s, each group in its own registration
 " order -- see s:rebuild() -- each account entry with its own real mailboxes
-" right below it if b:himalaya_switcher_expanded says it is expanded) and
-" renders it into the current buffer (bufname himalaya://switcher;
-" bufhidden=wipe, see ftplugin/goda-himalaya-switcher.vim, so it starts over
+" right below it if b:himalaya_account_picker_expanded says it is expanded) and
+" renders it into the current buffer (bufname goda-himalaya://account-picker;
+" bufhidden=wipe, see ftplugin/goda-himalaya-account-picker.vim, so it starts over
 " -- nothing expanded -- every time this is called into a fresh window, same
 " as this plugin's other short-lived buffers). Always positions the cursor on
 " goda_himalaya#config()'s own default_mailbox afterward (see the file
@@ -106,12 +110,12 @@
 " below starts fetching those in the background right after, so this
 " never blocks on them the way it once did (see s:ensure_mailboxes_async()'s
 " own comment for the queueing/spinner side of that).
-function! goda_himalaya#switcher#render(anchor = 0) abort
-  let bufname = 'himalaya://switcher'
+function! goda_himalaya#account_picker#render(anchor = 0) abort
+  let bufname = 'goda-himalaya://account-picker'
   " Anchored (^...$): bufnr() falls back to a substring match with no
   " exact one (see :help bufname()), and this literal bufname is itself
-  " a substring of e.g. "himalaya://switcher/INBOX" -- the envelope-
-  " list buffer of an account actually named "switcher" -- which would
+  " a substring of e.g. "goda-himalaya://account-picker/INBOX" -- the envelope-
+  " list buffer of an account actually named "account-picker" -- which would
   " otherwise get mistaken for this one.
   let bufnr = bufnr('^' . bufname . '$')
   if bufnr ==# -1
@@ -119,19 +123,21 @@ function! goda_himalaya#switcher#render(anchor = 0) abort
   else
     execute 'buffer' bufnr
   endif
-  setlocal filetype=goda-himalaya-switcher
-  let w:himalaya_switcher_anchor = a:anchor isnot# 0 ? a:anchor : win_getid(winnr('#'))
-  " goda_himalaya#picker#bind_keymaps() (autoload/goda_himalaya/picker.vim)
-  " binds the standard <CR>/q every picker shares; this one is not otherwise
-  " built on that module (see its own file header for why), but still
-  " needs no separate dotfiles-side keymap wiring for them. <C-o> is
-  " its own, on top of that shared pair.
-  call goda_himalaya#picker#bind_keymaps('goda_himalaya#switcher#select')
-  nnoremap <buffer> <C-o> <Cmd>call goda_himalaya#switcher#toggle_expand()<CR>
-  let b:himalaya_switcher_expanded = get(b:, 'himalaya_switcher_expanded', {})
-  let b:himalaya_switcher_pending = {}
-  let b:himalaya_switcher_queue = []
-  " Reset once per render(), i.e. once per fresh switcher open -- not
+  let w:himalaya_account_picker_anchor = a:anchor isnot# 0 ? a:anchor : win_getid(winnr('#'))
+  " <CR>/q only: this one is not otherwise built on that module (see its own
+  " file header for why), but shares the two keymaps every picker has.
+  " goda_himalaya#account_picker#toggle_expand() has no counterpart in the flat
+  " pickers, so it is left to the user, as everything past <CR>/q is.
+  call goda_himalaya#picker#bind_keymaps('goda_himalaya#account_picker#select')
+  " After the keymaps, so a FileType autocmd overriding them runs last and
+  " wins, and with the anchor already in place (same ordering as
+  " goda_himalaya#picker#open()). b:himalaya_account_picker_items is NOT ready yet
+  " at that point, which is why current() below guards on it as well.
+  setlocal filetype=goda-himalaya-account-picker
+  let b:himalaya_account_picker_expanded = get(b:, 'himalaya_account_picker_expanded', {})
+  let b:himalaya_account_picker_pending = {}
+  let b:himalaya_account_picker_queue = []
+  " Reset once per render(), i.e. once per fresh account-picker open -- not
   " inside s:rebuild() (see s:account_mailboxes()'s own comment), which
   " runs again on its own within the SAME open for expand()/collapse()/
   " a 2-element default_mailbox (that one calls s:rebuild() twice by
@@ -144,18 +150,18 @@ function! goda_himalaya#switcher#render(anchor = 0) abort
 endfunction
 
 " s:format_item()'s own per-render cache of each account's own
-" mailboxes, reset once per goda_himalaya#switcher#render() (a fresh
-" switcher open): several entries/sources can share the same account,
+" mailboxes, reset once per goda_himalaya#account_picker#render() (a fresh
+" account-picker open): several entries/sources can share the same account,
 " and account mailboxes rarely change moment to moment, so there is
 " little reason to repeat that fetch once per entry, or once per
-" expand()/collapse()/s:rebuild() call, within the same switcher
+" expand()/collapse()/s:rebuild() call, within the same account-picker
 " session.
 "
 " A pure read: populating a missing entry is s:ensure_mailboxes_async()'s
-" own job now (see goda_himalaya#switcher#_mailboxes_loaded()), not this
-" function's -- this plugin no longer blocks switcher rendering on a
+" own job now (see goda_himalaya#account_picker#_mailboxes_loaded()), not this
+" function's -- this plugin no longer blocks account-picker rendering on a
 " synchronous goda_himalaya#mailboxes() call per account (see
-" goda_himalaya#switcher#render()'s own comment). An account not yet
+" goda_himalaya#account_picker#render()'s own comment). An account not yet
 " fetched (or that failed, see _mailboxes_loaded()) simply reads back
 " as [], the same "nothing to show a badge for yet" s:account_unread()/
 " s:custom_unread() already treat an account with no real mailboxes as.
@@ -251,7 +257,7 @@ function! s:custom_unread(spec) abort
   return any ? total : v:null
 endfunction
 
-" Rebuilds b:himalaya_switcher_items and redraws, without touching the
+" Rebuilds b:himalaya_account_picker_items and redraws, without touching the
 " cursor (callers reposition it themselves afterward). Order: every
 " custom_mailbox entry first, then every account entry, each group in
 " its own goda_himalaya#config() registration order (goda_himalaya#custom_mailbox_registry()/
@@ -268,15 +274,15 @@ function! s:rebuild() abort
   for spec in goda_himalaya#accounts_registry()
     call add(entries, [spec.name, 'account'])
   endfor
-  let b:himalaya_switcher_items = []
+  let b:himalaya_account_picker_items = []
   for [name, kind] in entries
-    call add(b:himalaya_switcher_items, #{kind: kind, name: name, depth: 0})
-    if kind ==# 'account' && get(b:himalaya_switcher_expanded, name, v:false)
-      call extend(b:himalaya_switcher_items, s:realmailbox_items(name))
+    call add(b:himalaya_account_picker_items, #{kind: kind, name: name, depth: 0})
+    if kind ==# 'account' && get(b:himalaya_account_picker_expanded, name, v:false)
+      call extend(b:himalaya_account_picker_items, s:realmailbox_items(name))
     endif
   endfor
-  call goda_himalaya#popup#render('Mailbox switcher',
-        \ map(copy(b:himalaya_switcher_items), {_, i -> s:format_item(i)}))
+  call goda_himalaya#popup#render('Account picker',
+        \ map(copy(b:himalaya_account_picker_items), {_, i -> s:format_item(i)}))
 endfunction
 
 " {account}'s own real mailboxes, tagged {kind: 'realmailbox', account,
@@ -285,9 +291,9 @@ endfunction
 " the time an account is actually expanded, its own badge fetch (see
 " s:kick_off_badge_fetches()) has very likely already landed, since
 " every registered account is queued for one from the moment the
-" switcher opens -- expanding one just shows what is already there
+" account-picker opens -- expanding one just shows what is already there
 " (or, that account's own fetch still pending, nothing yet: see
-" goda_himalaya#switcher#expand()'s own comment).
+" goda_himalaya#account_picker#expand()'s own comment).
 function! s:realmailbox_items(account) abort
   return map(copy(s:account_mailboxes(a:account)),
         \ {_, m -> extend(copy(m), #{kind: 'realmailbox', account: a:account, depth: 1})})
@@ -343,7 +349,7 @@ endfunction
 " s:start_anim()'s own per-bufnr timer/frame index, for the animated
 " glyph s:format_item() appends to a still-pending item's own label
 " (see s:item_pending()). Script-local like s:mailboxes_cache, keyed by
-" bufnr rather than assuming a single switcher instance for the same
+" bufnr rather than assuming a single account-picker instance for the same
 " reason (see s:stop_anim()).
 let s:anim_timer = {} " bufnr -> timer id
 let s:anim_frame = {} " bufnr -> current frame index
@@ -351,7 +357,7 @@ let s:anim_frame = {} " bufnr -> current frame index
 " Starts (if not already running) {bufnr}'s own animation, ticking
 " every goda_himalaya#spinner#interval() ms and re-rendering every window
 " still showing it for as long as anything in it is still pending (see
-" s:ensure_mailboxes_async()/goda_himalaya#switcher#_mailboxes_loaded(),
+" s:ensure_mailboxes_async()/goda_himalaya#account_picker#_mailboxes_loaded(),
 " which start/stop this).
 function! s:start_anim(bufnr) abort
   if has_key(s:anim_timer, a:bufnr)
@@ -389,9 +395,9 @@ endfunction
 " Re-fetches the accounts registered as either a 'custom' entry's own
 " source account or an 'account' entry's own name (deduplicated),
 " skipping anything already in s:mailboxes_cache, and queues the rest
-" (b:himalaya_switcher_queue) for s:drain_queue() to start as this
+" (b:himalaya_account_picker_queue) for s:drain_queue() to start as this
 " buffer's own concurrency limit (goda_himalaya#max_concurrent_requests())
-" allows. Called once per goda_himalaya#switcher#render().
+" allows. Called once per goda_himalaya#account_picker#render().
 "
 " Built as a List, in s:rebuild()'s own display order (custom_mailbox
 " entries' own accounts first, then plain account entries), not a
@@ -418,21 +424,21 @@ function! s:kick_off_badge_fetches(bufnr) abort
       call add(queue, spec.name)
     endif
   endfor
-  call setbufvar(a:bufnr, 'himalaya_switcher_queue',
+  call setbufvar(a:bufnr, 'himalaya_account_picker_queue',
         \ filter(queue, {_, a -> !has_key(s:mailboxes_cache, a)}))
   call s:drain_queue(a:bufnr)
 endfunction
 
-" Starts as many of {bufnr}'s own b:himalaya_switcher_queue (FIFO) as
-" goda_himalaya#max_concurrent_requests() still allows -- b:himalaya_switcher_pending's
+" Starts as many of {bufnr}'s own b:himalaya_account_picker_queue (FIFO) as
+" goda_himalaya#max_concurrent_requests() still allows -- b:himalaya_account_picker_pending's
 " own size counts against that limit -- leaving the rest queued.
-" goda_himalaya#switcher#_mailboxes_loaded() calls this again every time one
+" goda_himalaya#account_picker#_mailboxes_loaded() calls this again every time one
 " finishes, to pull the next one in; s:prioritize() calls it after
 " moving one to the front, in case a slot happens to already be free.
 "
 " The setbufvar()s below are NOT redundant with the getbufvar()s right
 " above them. List/Dict values are reference types in Vim, so with
-" b:himalaya_switcher_queue already set to a real List, mutating
+" b:himalaya_account_picker_queue already set to a real List, mutating
 " {queue} in place would in fact already commit back to it with no
 " setbufvar() at all (confirmed directly) -- but that is beside the
 " point here: getbufvar(bufnr, name, default) returns {default}
@@ -440,9 +446,9 @@ endfunction
 " whenever {name} does not already exist on {bufnr} (confirmed
 " empirically too -- mutate what a defaulting getbufvar() returned,
 " then getbufvar() again: the mutation is gone), and THAT is what the
-" explicit setbufvar() guards against. b:himalaya_switcher_queue
+" explicit setbufvar() guards against. b:himalaya_account_picker_queue
 " happens to always already exist by the time this runs (render()'s
-" own `let b:himalaya_switcher_queue = []`, unconditionally, before
+" own `let b:himalaya_account_picker_queue = []`, unconditionally, before
 " anything ever queues into it), so today the default branch here is
 " actually unreachable -- but that is an invariant of the surrounding
 " code, not of getbufvar() itself, and not something this function can
@@ -450,17 +456,17 @@ endfunction
 " only thing that would still work correctly if that invariant ever
 " stopped holding.
 function! s:drain_queue(bufnr) abort
-  let pending = getbufvar(a:bufnr, 'himalaya_switcher_pending', {})
-  let queue = getbufvar(a:bufnr, 'himalaya_switcher_queue', [])
+  let pending = getbufvar(a:bufnr, 'himalaya_account_picker_pending', {})
+  let queue = getbufvar(a:bufnr, 'himalaya_account_picker_queue', [])
   let limit = goda_himalaya#max_concurrent_requests()
   while len(pending) < limit && !empty(queue)
     let account = remove(queue, 0)
-    call setbufvar(a:bufnr, 'himalaya_switcher_queue', queue)
+    call setbufvar(a:bufnr, 'himalaya_account_picker_queue', queue)
     call s:ensure_mailboxes_async(a:bufnr, account)
-    let pending = getbufvar(a:bufnr, 'himalaya_switcher_pending', {})
-    let queue = getbufvar(a:bufnr, 'himalaya_switcher_queue', [])
+    let pending = getbufvar(a:bufnr, 'himalaya_account_picker_pending', {})
+    let queue = getbufvar(a:bufnr, 'himalaya_account_picker_queue', [])
   endwhile
-  call setbufvar(a:bufnr, 'himalaya_switcher_queue', queue)
+  call setbufvar(a:bufnr, 'himalaya_account_picker_queue', queue)
 endfunction
 
 " Starts {account}'s own background mailbox fetch for {bufnr}, unless
@@ -476,14 +482,14 @@ function! s:ensure_mailboxes_async(bufnr, account) abort
   if has_key(s:mailboxes_cache, a:account)
     return
   endif
-  let pending = getbufvar(a:bufnr, 'himalaya_switcher_pending', {})
+  let pending = getbufvar(a:bufnr, 'himalaya_account_picker_pending', {})
   if has_key(pending, a:account)
     return
   endif
   let pending[a:account] = v:true
-  call setbufvar(a:bufnr, 'himalaya_switcher_pending', pending)
+  call setbufvar(a:bufnr, 'himalaya_account_picker_pending', pending)
   call s:start_anim(a:bufnr)
-  if !goda_himalaya#mailboxes_async('goda_himalaya#switcher#_mailboxes_loaded',
+  if !goda_himalaya#mailboxes_async('goda_himalaya#account_picker#_mailboxes_loaded',
         \ #{bufnr: a:bufnr, account: a:account}, a:account)
     echomsg 'himalaya: could not start loading ' . a:account . '''s mailboxes'
     call s:settle(a:bufnr, a:account, [])
@@ -492,17 +498,17 @@ endfunction
 
 " goda_himalaya#mailboxes_async()'s own callback for s:ensure_mailboxes_async()
 " above. {token} is exactly what that call passed: {bufnr, account}.
-" Dropped outright if {bufnr} no longer exists (switcher is
+" Dropped outright if {bufnr} no longer exists (the account picker is
 " bufhidden=wipe, see the file header -- closing and reopening it gets
 " a genuinely new bufnr, which naturally makes any answer still owed to
 " the old one moot) or, defensively, if {account} is not (any longer)
 " actually marked pending for it.
-function! goda_himalaya#switcher#_mailboxes_loaded(token, result) abort
+function! goda_himalaya#account_picker#_mailboxes_loaded(token, result) abort
   let bufnr = a:token.bufnr
   if !bufexists(bufnr)
     return
   endif
-  let pending = getbufvar(bufnr, 'himalaya_switcher_pending', {})
+  let pending = getbufvar(bufnr, 'himalaya_account_picker_pending', {})
   if !has_key(pending, a:token.account)
     return
   endif
@@ -516,7 +522,7 @@ endfunction
 " {account}'s own fetch is done, one way or another (landed, failed to
 " land, or -- s:ensure_mailboxes_async()'s own call -- never even
 " started): shared tail for that function's own failure path and
-" goda_himalaya#switcher#_mailboxes_loaded() above, which otherwise had to
+" goda_himalaya#account_picker#_mailboxes_loaded() above, which otherwise had to
 " keep two copies of "cache it, clear pending, drain the next one in,
 " stop the animation once nothing is left pending/queued, re-render
 " every window" in sync by hand (exactly the kind of drift that once
@@ -526,15 +532,15 @@ endfunction
 " jump_to_child(), nothing to jump to) for" meaning s:account_mailboxes()
 " already gives an account nothing is cached for.
 function! s:settle(bufnr, account, mailboxes) abort
-  let pending = getbufvar(a:bufnr, 'himalaya_switcher_pending', {})
+  let pending = getbufvar(a:bufnr, 'himalaya_account_picker_pending', {})
   if has_key(pending, a:account)
     call remove(pending, a:account)
   endif
-  call setbufvar(a:bufnr, 'himalaya_switcher_pending', pending)
+  call setbufvar(a:bufnr, 'himalaya_account_picker_pending', pending)
   let s:mailboxes_cache[a:account] = a:mailboxes
   call s:drain_queue(a:bufnr)
-  let pending = getbufvar(a:bufnr, 'himalaya_switcher_pending', {})
-  let queue = getbufvar(a:bufnr, 'himalaya_switcher_queue', [])
+  let pending = getbufvar(a:bufnr, 'himalaya_account_picker_pending', {})
+  let queue = getbufvar(a:bufnr, 'himalaya_account_picker_queue', [])
   if empty(pending) && empty(queue)
     call s:stop_anim(a:bufnr)
   endif
@@ -544,21 +550,21 @@ function! s:settle(bufnr, account, mailboxes) abort
   endfor
 endfunction
 
-" goda_himalaya#switcher#jump_to_child()'s own completion half: if a jump
+" goda_himalaya#account_picker#jump_to_child()'s own completion half: if a jump
 " onto {account}'s own child was deferred because {account}'s own
 " fetch had not landed yet, and this is that very account, finishes
 " it now (s:rebuild_preserving_cursor() right before this, in
-" goda_himalaya#switcher#_mailboxes_loaded() above, already put the real
-" children in place). No-op (leaving b:himalaya_switcher_pending_jump
+" goda_himalaya#account_picker#_mailboxes_loaded() above, already put the real
+" children in place). No-op (leaving b:himalaya_account_picker_pending_jump
 " as is, e.g. {account} got collapsed again in the meantime) if the
 " child still cannot be found even now.
 function! s:apply_pending_jump(account) abort
-  let pending = get(b:, 'himalaya_switcher_pending_jump', {})
+  let pending = get(b:, 'himalaya_account_picker_pending_jump', {})
   if get(pending, 'account', '') !=# a:account
     return
   endif
   if s:try_jump_to_child(a:account, pending.mailbox)
-    unlet b:himalaya_switcher_pending_jump
+    unlet b:himalaya_account_picker_pending_jump
   endif
 endfunction
 
@@ -569,7 +575,7 @@ endfunction
 " uses via win_execute (mailbox.vim) to re-render into a window that
 " may not be the current one by the time an async answer arrives.
 function! s:rebuild_preserving_cursor() abort
-  let cur = goda_himalaya#switcher#current()
+  let cur = goda_himalaya#account_picker#current()
   let parent = !empty(cur) && cur.kind ==# 'realmailbox' ? s:parent_account_name_at_cursor() : ''
   call s:rebuild()
   if empty(cur)
@@ -577,9 +583,9 @@ function! s:rebuild_preserving_cursor() abort
   endif
   if cur.kind ==# 'realmailbox'
     call s:go_to_entry(parent, 'account')
-    " s:try_jump_to_child(), not the public goda_himalaya#switcher#jump_to_child():
+    " s:try_jump_to_child(), not the public goda_himalaya#account_picker#jump_to_child():
     " that one's own "not found yet" fallback OVERWRITES
-    " b:himalaya_switcher_pending_jump, which is exactly wrong here --
+    " b:himalaya_account_picker_pending_jump, which is exactly wrong here --
     " this call just wants to put the cursor back where it logically
     " was, not register a new deferred jump every single animation
     " tick (s:tick_anim()) or fetch completion (s:settle()) this runs
@@ -594,7 +600,7 @@ function! s:rebuild_preserving_cursor() abort
   endif
 endfunction
 
-" Moves {account} to the front of {bufnr}'s own b:himalaya_switcher_queue
+" Moves {account} to the front of {bufnr}'s own b:himalaya_account_picker_queue
 " (a no-op if it is not queued at all -- already cached, or already
 " running) and drains the queue, so an account the user just asked to
 " expand jumps ahead of the rest of the initial badge batch instead of
@@ -602,46 +608,46 @@ endfunction
 " goda_himalaya#max_concurrent_requests() at once itself -- it only
 " reorders the queue, same as every other entry in it.
 function! s:prioritize(bufnr, account) abort
-  let queue = getbufvar(a:bufnr, 'himalaya_switcher_queue', [])
+  let queue = getbufvar(a:bufnr, 'himalaya_account_picker_queue', [])
   let idx = index(queue, a:account)
   if idx > 0
     call remove(queue, idx)
     call insert(queue, a:account)
   endif
-  call setbufvar(a:bufnr, 'himalaya_switcher_queue', queue)
+  call setbufvar(a:bufnr, 'himalaya_account_picker_queue', queue)
   call s:drain_queue(a:bufnr)
 endfunction
 
 " Toggles whether the account entry under the cursor is expanded (its
 " own real mailboxes shown indented right below it). No-op if the
 " cursor is not on an account entry.
-function! goda_himalaya#switcher#toggle_expand() abort
-  let item = goda_himalaya#switcher#current()
+function! goda_himalaya#account_picker#toggle_expand() abort
+  let item = goda_himalaya#account_picker#current()
   if empty(item) || item.kind !=# 'account'
     return
   endif
-  if get(b:himalaya_switcher_expanded, item.name, v:false)
-    call goda_himalaya#switcher#collapse()
+  if get(b:himalaya_account_picker_expanded, item.name, v:false)
+    call goda_himalaya#account_picker#collapse()
   else
-    call goda_himalaya#switcher#expand()
+    call goda_himalaya#account_picker#expand()
   endif
 endfunction
 
 " Expands the account entry under the cursor (a no-op, not an error, if
 " it already is). No-op if the cursor is not on an account entry.
 " Already cached (the common case: every registered account is queued
-" for its own badge fetch from the moment the switcher opens, see
+" for its own badge fetch from the moment the account picker opens, see
 " s:kick_off_badge_fetches()), its real mailboxes show immediately;
 " still queued/in flight, s:prioritize() below just moves it ahead of
 " the rest of that same batch (never past
 " goda_himalaya#max_concurrent_requests() itself) and s:rebuild_preserving_cursor()
 " fills them in once it lands.
-function! goda_himalaya#switcher#expand() abort
-  let item = goda_himalaya#switcher#current()
+function! goda_himalaya#account_picker#expand() abort
+  let item = goda_himalaya#account_picker#current()
   if empty(item) || item.kind !=# 'account'
     return
   endif
-  let b:himalaya_switcher_expanded[item.name] = v:true
+  let b:himalaya_account_picker_expanded[item.name] = v:true
   call s:prioritize(bufnr('%'), item.name)
   call s:rebuild()
   call s:go_to_entry(item.name, 'account')
@@ -649,13 +655,13 @@ endfunction
 
 " Collapses the account entry under the cursor. No-op if the cursor is
 " not on an account entry.
-function! goda_himalaya#switcher#collapse() abort
-  let item = goda_himalaya#switcher#current()
+function! goda_himalaya#account_picker#collapse() abort
+  let item = goda_himalaya#account_picker#current()
   if empty(item) || item.kind !=# 'account'
     return
   endif
-  if has_key(b:himalaya_switcher_expanded, item.name)
-    call remove(b:himalaya_switcher_expanded, item.name)
+  if has_key(b:himalaya_account_picker_expanded, item.name)
+    call remove(b:himalaya_account_picker_expanded, item.name)
   endif
   call s:rebuild()
   call s:go_to_entry(item.name, 'account')
@@ -663,9 +669,9 @@ endfunction
 
 " Moves the cursor onto {account}'s own real-mailbox child named
 " {mailbox} (case-insensitive) if {account} is both expanded and
-" already has it among b:himalaya_switcher_items right now. False
+" already has it among b:himalaya_account_picker_items right now. False
 " otherwise -- {account} not expanded at all, no such child, or
-" (see goda_himalaya#switcher#jump_to_child()'s own comment) {account}'s
+" (see goda_himalaya#account_picker#jump_to_child()'s own comment) {account}'s
 " own mailbox fetch simply has not landed yet, so there is nothing
 " to find there yet either.
 function! s:try_jump_to_child(account, mailbox) abort
@@ -673,8 +679,8 @@ function! s:try_jump_to_child(account, mailbox) abort
   if entry_idx ==# -1
     return v:false
   endif
-  for idx in range(entry_idx + 1, len(b:himalaya_switcher_items) - 1)
-    let it = b:himalaya_switcher_items[idx]
+  for idx in range(entry_idx + 1, len(b:himalaya_account_picker_items) - 1)
+    let it = b:himalaya_account_picker_items[idx]
     if it.depth <=# 0
       break
     endif
@@ -690,19 +696,19 @@ endfunction
 " the cursor is already on one of its children, that entry's) own
 " real mailbox named {mailbox} (case-insensitive), among those
 " immediately following it -- it must already be expanded (see
-" goda_himalaya#switcher#expand()). If that account's own mailbox fetch
-" has not landed yet (goda_himalaya#switcher#render() queues every
+" goda_himalaya#account_picker#expand()). If that account's own mailbox fetch
+" has not landed yet (goda_himalaya#account_picker#render() queues every
 " registered account's own fetch, but goda_himalaya#max_concurrent_requests()
 " caps how many run at once, so an account can still be waiting its
 " turn when this runs -- e.g. right after expand(), or
-" goda_himalaya#switcher#render()'s own default_mailbox handling, both of
+" goda_himalaya#account_picker#render()'s own default_mailbox handling, both of
 " which call this immediately, with no wait of their own), there is
 " nothing to find YET: remembers {account}/{mailbox} instead
-" (b:himalaya_switcher_pending_jump), and goda_himalaya#switcher#_mailboxes_loaded()
+" (b:himalaya_account_picker_pending_jump), and goda_himalaya#account_picker#_mailboxes_loaded()
 " finishes the jump once that account's own fetch actually lands. No-op
 " if there is no account to resolve from the cursor at all.
-function! goda_himalaya#switcher#jump_to_child(mailbox) abort
-  let item = goda_himalaya#switcher#current()
+function! goda_himalaya#account_picker#jump_to_child(mailbox) abort
+  let item = goda_himalaya#account_picker#current()
   let account = !empty(item) && item.kind ==# 'account' ? item.name
         \ : !empty(item) && item.kind ==# 'realmailbox' ? s:parent_account_name_at_cursor()
         \ : ''
@@ -712,14 +718,14 @@ function! goda_himalaya#switcher#jump_to_child(mailbox) abort
   if s:try_jump_to_child(account, a:mailbox)
     return
   endif
-  let b:himalaya_switcher_pending_jump = #{account: account, mailbox: a:mailbox}
+  let b:himalaya_account_picker_pending_jump = #{account: account, mailbox: a:mailbox}
 endfunction
 
 " The cursor's own parent account entry's name, walking back from its
 " own index while depth stays > 0.
 function! s:parent_account_name_at_cursor() abort
   for idx in range(goda_himalaya#popup#index(), 0, -1)
-    let it = b:himalaya_switcher_items[idx]
+    let it = b:himalaya_account_picker_items[idx]
     if it.depth <=# 0
       return it.kind ==# 'account' ? it.name : ''
     endif
@@ -754,22 +760,22 @@ function! s:go_to_default() abort
   if len(default) >= 2
     let account = default[0]
     call s:go_to_entry(account, 'account')
-    if !get(b:himalaya_switcher_expanded, account, v:false)
-      let b:himalaya_switcher_expanded[account] = v:true
+    if !get(b:himalaya_account_picker_expanded, account, v:false)
+      let b:himalaya_account_picker_expanded[account] = v:true
       call s:rebuild()
       call s:go_to_entry(account, 'account')
     endif
-    call goda_himalaya#switcher#jump_to_child(default[1])
+    call goda_himalaya#account_picker#jump_to_child(default[1])
     return
   endif
   call s:go_to_entry(default[0], 'custom')
 endfunction
 
-" The 0-based index of the first b:himalaya_switcher_items entry {pred}
+" The 0-based index of the first b:himalaya_account_picker_items entry {pred}
 " (a func(item) -> bool) matches, or -1 if none does.
 function! s:find_index(pred) abort
-  for i in range(len(b:himalaya_switcher_items))
-    if a:pred(b:himalaya_switcher_items[i])
+  for i in range(len(b:himalaya_account_picker_items))
+    if a:pred(b:himalaya_account_picker_items[i])
       return i
     endif
   endfor
@@ -778,27 +784,27 @@ endfunction
 
 " The item under the cursor, or {} if none (see the file header for its
 " shape).
-function! goda_himalaya#switcher#current() abort
-  if &filetype !=# 'goda-himalaya-switcher' || !exists('b:himalaya_switcher_items')
+function! goda_himalaya#account_picker#current() abort
+  if &filetype !=# 'goda-himalaya-account-picker' || !exists('b:himalaya_account_picker_items')
     return {}
   endif
-  return goda_himalaya#popup#item(b:himalaya_switcher_items)
+  return goda_himalaya#popup#item(b:himalaya_account_picker_items)
 endfunction
 
 " Acts on the item under the cursor: a real-mailbox child opens that
-" (account, mailbox) pair directly (see goda_himalaya#switcher#open_mailbox());
+" (account, mailbox) pair directly (see goda_himalaya#account_picker#open_mailbox());
 " an account or custom_mailbox entry runs its own {default_action} if
 " it has one (see goda_himalaya#accounts_registry()/
 " goda_himalaya#custom_mailbox_registry()), or else expands it (an account
 " entry) or opens its merged view (a custom_mailbox entry, see
-" goda_himalaya#switcher#open_entry()).
-function! goda_himalaya#switcher#select() abort
-  let item = goda_himalaya#switcher#current()
+" goda_himalaya#account_picker#open_entry()).
+function! goda_himalaya#account_picker#select() abort
+  let item = goda_himalaya#account_picker#current()
   if empty(item)
     return
   endif
   if item.kind ==# 'realmailbox'
-    call goda_himalaya#switcher#open_mailbox(item.account, item.name)
+    call goda_himalaya#account_picker#open_mailbox(item.account, item.name)
     return
   endif
   if item.kind ==# 'account'
@@ -806,7 +812,7 @@ function! goda_himalaya#switcher#select() abort
     if has_key(spec, 'default_action')
       call spec.default_action()
     else
-      call goda_himalaya#switcher#expand()
+      call goda_himalaya#account_picker#expand()
     endif
     return
   endif
@@ -814,28 +820,28 @@ function! goda_himalaya#switcher#select() abort
   if has_key(spec, 'default_action')
     call spec.default_action()
   else
-    call goda_himalaya#switcher#open_entry(item.name)
+    call goda_himalaya#account_picker#open_entry(item.name)
   endif
 endfunction
 
-" Closes the switcher window, returns to its own anchor window (see the
+" Closes the account picker window, returns to its own anchor window (see the
 " file header), and opens custom_mailbox entry {name}'s own merged view
 " there (see goda-himalaya-mailbox).
-function! goda_himalaya#switcher#open_entry(name) abort
+function! goda_himalaya#account_picker#open_entry(name) abort
   let name = a:name
   call s:open_and_close('goda-himalaya-mailbox' . "\x01" . name, {-> goda_himalaya#mailbox#open(name)})
 endfunction
 
-" Closes the switcher window, returns to its own anchor window, and
+" Closes the account picker window, returns to its own anchor window, and
 " opens {account}/{mailbox} there directly (see goda-himalaya-envelope).
-function! goda_himalaya#switcher#open_mailbox(account, mailbox) abort
+function! goda_himalaya#account_picker#open_mailbox(account, mailbox) abort
   let account = a:account
   let mailbox = a:mailbox
   call s:open_and_close('goda-himalaya-envelope' . "\x01" . account . "\x01" . mailbox,
         \ {-> goda_himalaya#envelope#open(account, mailbox)})
 endfunction
 
-" Closes the switcher window, returns to the anchor window, and calls
+" Closes the account picker window, returns to the anchor window, and calls
 " {opener} (a func() with no arguments) there. First drops whatever is
 " staged (see goda-himalaya-envelope/goda-himalaya-mailbox's own b:himalaya_staged)
 " in whichever goda-himalaya-envelope/goda-himalaya-mailbox buffer the anchor
@@ -843,7 +849,7 @@ endfunction
 " selected here -- UNLESS {target_key} (s:anchor_key()'s own shape)
 " already matches what the anchor is currently showing: re-selecting
 " the very same mailbox nothing is actually about to change for, and
-" dropping its own staging just because the switcher happened to be
+" dropping its own staging just because the account picker happened to be
 " used to pick it again would not match "switching to a different
 " mailbox" at all. No-op entirely (the anchor's own buffer untouched)
 " if the anchor window itself is no longer there by the time this
@@ -851,10 +857,10 @@ endfunction
 " become current after close() instead, which win_gotoid() failing
 " would otherwise silently fall through to.
 function! s:open_and_close(target_key, opener) abort
-  let anchor = exists('w:himalaya_switcher_anchor') ? w:himalaya_switcher_anchor : win_getid()
+  let anchor = exists('w:himalaya_account_picker_anchor') ? w:himalaya_account_picker_anchor : win_getid()
   close
   if win_gotoid(anchor) ==# 0
-    echomsg 'himalaya: the window this switcher was opened from is gone'
+    echomsg 'himalaya: the window this account picker was opened from is gone'
     return
   endif
   if s:anchor_key() !=# a:target_key
@@ -876,7 +882,7 @@ function! s:open_and_close(target_key, opener) abort
 endfunction
 
 " The anchor window's own current goda-himalaya-envelope/goda-himalaya-mailbox
-" identity, in the same shape goda_himalaya#switcher#open_entry()/
+" identity, in the same shape goda_himalaya#account_picker#open_entry()/
 " open_mailbox() build {target_key} in -- '' if it is showing neither.
 function! s:anchor_key() abort
   if &filetype ==# 'goda-himalaya-mailbox'

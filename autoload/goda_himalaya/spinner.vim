@@ -35,7 +35,7 @@ let s:trailing_lines = {} " bufnr -> the 1-based line number it occupies
 " The same glyph sequence start()/start_trailing() themselves animate
 " with, {n} wrapped into it -- for a caller animating several
 " independent lines of its own rather than the single fixed line (or
-" trailing line) this module itself manages, e.g. goda-himalaya-switcher's
+" trailing line) this module itself manages, e.g. goda-himalaya-account-picker's
 " own per-account/custom_mailbox spinners (one glyph per still-loading
 " row, each advancing independently of when any other one started).
 function! goda_himalaya#spinner#glyph(n) abort

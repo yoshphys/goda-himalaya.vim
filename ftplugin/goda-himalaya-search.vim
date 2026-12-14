@@ -1,6 +1,6 @@
 " Buffer options for the search query-builder form (see autoload/
 " himalaya/search.vim). A directly-editable buffer, but buftype=nofile
-" (not left at its default): its own bufname (himalaya://search) is
+" (not left at its default): its own bufname (goda-himalaya://search) is
 " not a real path, so :w/:wa always fail on it (E212) and a plain :qa
 " with it still modified fails too (E162) -- nofile is this plugin's
 " own usual way of saying "there is nothing here :w could ever mean"

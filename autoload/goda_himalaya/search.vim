@@ -13,7 +13,7 @@
 " normal way to refine a search, not a thing to reopen for.
 "
 " This plugin opens no window of its own for this either (see
-" goda-himalaya-switcher's own file header); wrap goda_himalaya#search#render()
+" goda-himalaya-account-picker's own file header); wrap goda_himalaya#search#render()
 " in whatever split you like, e.g.:
 "
 "   function! s:open_search_window() abort
@@ -135,7 +135,7 @@ function! s:refresh_ghost_text() abort
   endfor
 endfunction
 
-" (Re-)opens the search form (bufname himalaya://search/<target's own
+" (Re-)opens the search form (bufname goda-himalaya://search/<target's own
 " bufnr>; bufhidden=wipe, see ftplugin/goda-himalaya-search.vim) for
 " {account}/{mailbox}, pushing goda_himalaya#search#submit()'s own results
 " into {target} (a window id, the goda-himalaya-envelope buffer this search
@@ -153,10 +153,10 @@ endfunction
 " time) and for its own BufWipeout/BufDelete-driven cleanup.
 function! goda_himalaya#search#render(account, mailbox, target) abort
   let target_bufnr = winbufnr(a:target)
-  let bufname = printf('himalaya://search/%d', target_bufnr)
+  let bufname = printf('goda-himalaya://search/%d', target_bufnr)
   " Anchored (^...$): bufnr() falls back to a substring match with no
-  " exact one (see :help bufname()), and e.g. "himalaya://search/4" is
-  " itself a substring of "himalaya://search/42" -- two different
+  " exact one (see :help bufname()), and e.g. "goda-himalaya://search/4" is
+  " itself a substring of "goda-himalaya://search/42" -- two different
   " target buffers' own search forms, now that each target gets its
   " own by bufnr -- which would otherwise get mistaken for each other.
   let bufnr = bufnr('^' . bufname . '$')
@@ -164,7 +164,7 @@ function! goda_himalaya#search#render(account, mailbox, target) abort
   " Blanking the fields on a plain re-render (e.g. this same target's
   " own search window reused for a different mailbox -- its own
   " account/mailbox can change independently of its target bufnr, e.g.
-  " the switcher swapped a different mailbox into the very same window
+  " the account picker swapped a different mailbox into the very same window
   " and buffer object) too, not only a truly fresh buffer: a query
   " typed for one mailbox is unlikely to make sense carried over to
   " another, unlike re-rendering for the *same* one, which is the
@@ -182,7 +182,7 @@ function! goda_himalaya#search#render(account, mailbox, target) abort
   let b:himalaya_search_target = a:target
   " goda_himalaya#search#submit() re-checks this against winbufnr(target) at
   " submit time, to notice the target window having since been reused
-  " for a wholly different buffer (e.g. the switcher opened something
+  " for a wholly different buffer (e.g. the account picker opened something
   " else into it) rather than blindly writing a search result (and
   " b:himalaya_load_more_request_id) into whatever buffer happens to be
   " there by then.
@@ -337,7 +337,7 @@ function! goda_himalaya#search#submit() abort
   if winbufnr(target) !=# get(b:, 'himalaya_search_target_bufnr', -1)
     " The window is still there, but no longer showing the same buffer
     " goda_himalaya#search#render() last pointed this form at (e.g. the
-    " switcher opened a different mailbox into it meanwhile): writing a
+    " account-picker opened a different mailbox into it meanwhile): writing a
     " search result into whatever happens to be there now would apply
     " this account/mailbox's own ids against an unrelated buffer's own.
     echomsg 'himalaya: search target window no longer shows the mailbox this search is for'
@@ -393,7 +393,7 @@ function! goda_himalaya#search#_result_loaded(token, result) abort
   " it -- a search's own result count has no bound, and that would
   " re-serialize/re-parse the whole thing for nothing): it needs no
   " window to apply correctly, so this works the same whether {bufnr}
-  " currently has one or not (e.g. the switcher opened something else
+  " currently has one or not (e.g. the account picker opened something else
   " into the window this search was for while it was in flight).
   " Leaving it unapplied in that case would be worse than this, not
   " merely no better: b:himalaya_spinner_active alone going false

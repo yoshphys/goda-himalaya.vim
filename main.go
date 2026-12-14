@@ -187,9 +187,9 @@ type mailboxesAsyncResult struct {
 // superseding fetch, where a second call for the same key is always a
 // deliberate "the first answer is now stale, drop it." Here, independent
 // callers can legitimately want the same account's mailboxes around the
-// same time -- goda-himalaya-switcher's own batched badge fetch (one call per
+// same time -- goda-himalaya-account-picker's own batched badge fetch (one call per
 // registered account), its own expand() (reusing whichever of those is
-// still in flight for the account just expanded), and goda-himalaya-move's
+// still in flight for the account just expanded), and the move-target picker's
 // picker each may ask for the same account without the others even being
 // aware of it. Cancelling the earlier one in that case would mean its
 // own caller never hears back at all (Vim's own pending/spinner state
