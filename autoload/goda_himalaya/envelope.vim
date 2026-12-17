@@ -213,7 +213,7 @@ endfunction
 
 " How many whole server pages {bufnr}'s list spans, rounded UP: the page a
 " partial last page sits in is one this buffer covers, and
-" goda_himalaya#envelope#refresh_all() has to re-fetch it or the list would
+" s:refresh_all() without {reset} has to re-fetch it or the list would
 " come back shorter than it went in (s:remove_locally() and
 " fetch_new_mail() both leave a partial page behind, so that is the normal
 " case, not the exception).
@@ -401,7 +401,7 @@ function! s:new_mail_page(st, rows, error) abort
   if !found
     echomsg 'himalaya: nothing this list holds is in the first '
           \ . a:st.cap . ' pages any more; refreshing all of it'
-    call s:refresh_all(bufnr)
+    call s:refresh_all(bufnr, v:false)
     return
   endif
   let prepend = []
@@ -414,13 +414,16 @@ function! s:new_mail_page(st, rows, error) abort
   echomsg printf('himalaya: %d new', len(prepend))
 endfunction
 
-" Re-fetches every page this buffer currently covers, in the background,
-" bypassing the cache, then redraws with every window's cursor back on the
-" envelope it was on (by id) if that is still there. Unlike
+" Re-fetches the first page in the background, bypassing the cache, and
+" replaces the list with it -- back to the size a fresh open has, however
+" far load-more and fetch_new_mail() had grown it, so a list left open for
+" days costs no more to refresh than a new one. Load-more fills the rest
+" back in as the cursor nears the end. Every window's cursor goes back
+" on the envelope it was on (by id) if that is still in the list. Unlike
 " goda_himalaya#envelope#fetch_new_mail() this also picks up what changed
 " in rows already loaded -- flags set from another client, messages that
-" left the mailbox -- at the cost of re-fetching all of them. The rows
-" already drawn stay until the answer replaces them.
+" left the mailbox. The rows already drawn stay until the answer replaces
+" them.
 "
 " On a goda_himalaya#envelope#show_results() view this re-runs that search
 " instead, for the same reason fetch_new_mail() does.
@@ -432,14 +435,18 @@ function! goda_himalaya#envelope#refresh_all() abort
 endfunction
 
 " goda_himalaya#envelope#refresh_all() for {bufnr}, which needs neither to
-" be current nor to be in a window.
-function! s:refresh_all(bufnr) abort
+" be current nor to be in a window. With {reset} false it re-fetches every
+" page the list currently covers instead (s:covered_pages()): for
+" recovering from a list that drifted from the mailbox, where shrinking it
+" would throw the cursor off whatever the user had scrolled to.
+function! s:refresh_all(bufnr, reset = v:true) abort
   if getbufvar(a:bufnr, 'himalaya_search_active', v:false)
     call s:refresh_search(a:bufnr)
     return
   endif
   let loaded = getbufvar(a:bufnr, 'himalaya_loaded', v:false)
-  let st = #{bufnr: a:bufnr, page: 1, depth: s:covered_pages(a:bufnr), rows: [], seen: {},
+  let depth = a:reset ? 1 : s:covered_pages(a:bufnr)
+  let st = #{bufnr: a:bufnr, page: 1, depth: depth, rows: [], seen: {},
         \ requestId: s:begin_list_request(a:bufnr, loaded ? 'refreshing...' : 'loading...')}
   call s:list_page(st, function('s:refresh_page'))
 endfunction
@@ -742,7 +749,7 @@ endfunction
 " drifted too far apart for a load-more to bridge.
 function! s:needs_refresh(bufnr, why) abort
   echomsg 'himalaya: ' . a:why . '; refreshing'
-  call s:refresh_all(a:bufnr)
+  call s:refresh_all(a:bufnr, v:false)
 endfunction
 
 " Fires `User GodaHimalaya:EnvelopesListed` in {bufnr}'s own context, via

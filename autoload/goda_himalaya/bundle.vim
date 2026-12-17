@@ -134,9 +134,9 @@ endfunction
 " {pages} pages worth of its own page_size in the background (the entry's
 " own "pages", default 1, unless {pages} overrides it -- see the file header
 " for what {pages}*page_size actually targets): a fresh buffer shows only
-" its header, busy, until the rows land. {pages} only takes effect on a
-" fresh open; an already-open buffer keeps however many pages it has
-" already grown to (see s:maybe_load_more()).
+" its header, busy, until the rows land. An already-open buffer is
+" refreshed (goda_himalaya#bundle#refresh_all()), back to {pages} pages if
+" given, else to as many as it was first opened with.
 function! goda_himalaya#bundle#open(name, pages = 0) abort
   let spec = s:lookup(a:name)
   let bufname = printf('goda-himalaya://bundle/%s', a:name)
@@ -159,7 +159,8 @@ function! goda_himalaya#bundle#open(name, pages = 0) abort
     let b:himalaya_bundle_name = a:name
     let b:himalaya_bundle_sources = s:resolve_sources(get(spec, 'sources', []))
     let b:himalaya_bundle_page_size = get(spec, 'page_size', 0)
-    let b:himalaya_page_count = a:pages > 0 ? a:pages : get(spec, 'pages', 1)
+    let b:himalaya_bundle_pages = a:pages > 0 ? a:pages : get(spec, 'pages', 1)
+    let b:himalaya_page_count = b:himalaya_bundle_pages
     let b:himalaya_bundle_loading = v:false
     let b:himalaya_bundle_loading_more = v:false
     let b:himalaya_bundle_exhausted = v:false
@@ -187,6 +188,8 @@ function! goda_himalaya#bundle#open(name, pages = 0) abort
       " envelope-only), so there is nothing else to close here.
       autocmd BufWipeout,BufDelete <buffer> call goda_himalaya#preview#close_for(str2nr(expand('<abuf>')))
     augroup END
+  elseif a:pages > 0
+    let b:himalaya_bundle_pages = a:pages
   endif
   if fresh || line('$') < s:first_lnum() || !goda_himalaya#header#shows(bufnr('%'), s:tag(bufnr('%')))
     call s:draw(bufnr('%'))
@@ -273,8 +276,11 @@ function! s:without_gone(bufnr, rows) abort
   return empty(gone) ? a:rows : filter(copy(a:rows), '!has_key(gone, s:staged_key(v:val))')
 endfunction
 
-" Re-fetches (bypassing the cache) every page this view covers, in the
-" background, returning immediately: a Query'd source's own search can run
+" Re-fetches (bypassing the cache) the view's first pages -- as many as it
+" was opened with, however far load-more had grown it, so a view left open
+" for days costs no more to refresh than a new one; load-more fills the
+" rest back in as the cursor nears the end -- in the background,
+" returning immediately: a Query'd source's own search can run
 " as long as a slow backend's own IMAP SEARCH takes, so this never blocks
 " waiting for it (see the file header). The rows already drawn stay until
 " the answer replaces them, every window's cursor then going back onto the
@@ -289,10 +295,17 @@ function! goda_himalaya#bundle#refresh_all() abort
 endfunction
 
 " goda_himalaya#bundle#refresh_all() for {bufnr}, which needs neither to
-" be current nor to be in a window.
-function! s:refresh_all(bufnr) abort
+" be current nor to be in a window. With {reset} false it keeps the page
+" count the view has grown to instead: for recovering from a fetch of new
+" mail that could not be merged, where shrinking the view would throw the
+" cursor off whatever the user had scrolled to.
+function! s:refresh_all(bufnr, reset = v:true) abort
   let loaded = getbufvar(a:bufnr, 'himalaya_bundle_loaded', v:false)
   let request_id = s:begin_list_request(a:bufnr, loaded ? 'refreshing...' : 'loading...')
+  if a:reset
+    call setbufvar(a:bufnr, 'himalaya_page_count',
+          \ getbufvar(a:bufnr, 'himalaya_bundle_pages', 1))
+  endif
   call setbufvar(a:bufnr, 'himalaya_bundle_exhausted', v:false)
   let token = #{bufnr: a:bufnr, requestId: request_id}
   if !goda_himalaya#bundle_more('goda_himalaya#bundle#_reload_loaded', token,
@@ -381,7 +394,7 @@ endfunction
 " belonging anywhere in the list) -- leaving every row already merged
 " where it is and every window's cursor on the envelope it was on. The
 " cheap half of refreshing: goda_himalaya#bundle#refresh_all() re-merges
-" every page this view covers across every source, whereas this reads
+" the view's first pages across every source, whereas this reads
 " only as far down each source as its own boundary (see
 " goda_himalaya#bundle_new()).
 "
@@ -457,7 +470,7 @@ function! goda_himalaya#bundle#_new_loaded(token, result) abort
     " merging what did come back would leave a gap under it. Re-merge
     " everything instead -- once, by bufnr, however many windows show it.
     echomsg 'himalaya: cannot bound what arrived; refreshing all of it'
-    call s:refresh_all(bufnr)
+    call s:refresh_all(bufnr, v:false)
     return
   endif
   let envelopes = getbufvar(bufnr, 'himalaya_envelopes')

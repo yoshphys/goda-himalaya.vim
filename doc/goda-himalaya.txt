@@ -980,19 +980,24 @@ goda_himalaya#envelope#fetch_new_mail()
 	has gone.  Reports how many arrived, or that none did. If that row is
 	not in the first |goda-himalaya-config-fetch_new_mail_max_pages| pages --
 	moved, deleted or expunged from another client, so there is no
-	boundary to stop at -- |goda_himalaya#envelope#refresh_all()| takes
-	over instead.  On a |goda-himalaya-search| result it re-runs that
+	boundary to stop at -- every page the list covers is re-fetched
+	instead (keeping its length, unlike
+	|goda_himalaya#envelope#refresh_all()|).  On a |goda-himalaya-search| result it re-runs that
 	search, whose rows are not a prefix of the mailbox at all.
 
 goda_himalaya#envelope#refresh_all()	*goda_himalaya#envelope#refresh_all()*
-	Re-fetches every page this buffer currently covers, in the
-	background, bypassing the cache, and re-renders with every window's
-	cursor back on the envelope it was on if that is still there; the
-	rows already drawn stay until then.  Unlike
+	Re-fetches the first page in the background, bypassing the cache,
+	and replaces the list with it: back to the size a fresh open has,
+	however far load-more and fetch_new_mail() had grown it, so a list
+	left open for days costs no more to refresh than a new one.
+	Load-more fills the rest back in as the cursor nears the end.  Every
+	window's cursor goes back on the envelope it was on if that is still
+	in the list; the rows already drawn stay until then.  Unlike
 	|goda_himalaya#envelope#fetch_new_mail()| this also picks up what
 	changed in rows already loaded -- flags set from another client,
-	messages that left the mailbox -- at the cost of re-fetching all of
-	them.  On a |goda-himalaya-search| result it re-runs that search.
+	messages that left the mailbox.  On a |goda-himalaya-search| result
+	it re-runs that search.  Re-opening the buffer
+	(|goda_himalaya#envelope#open()|) refreshes it the same way.
 
 							*goda-himalaya-prefix*
 NOTE: |goda_himalaya#envelope#fetch_new_mail()|, and a merged view's own
@@ -2286,9 +2291,9 @@ goda_himalaya#bundle#open({name} [, {pages}])	*goda_himalaya#bundle#open()*
 	first {pages} pages worth of its own page_size (the entry's own
 	"pages" unless {pages} overrides it -- see this entry's own
 	"page_size" above for what {pages}*page_size actually targets, and
-	|goda_himalaya#bundle#refresh_all()| for how, asynchronously). {pages}
-	only takes effect on a fresh open; an already-open buffer keeps
-	however many pages it has already grown to (see below).
+	|goda_himalaya#bundle#refresh_all()| for how, asynchronously).  An
+	already-open buffer is refreshed, back to {pages} pages if given,
+	else to as many as it was first opened with.
 
 	Once the cursor comes within |goda-himalaya-config-bundle_load_more_lines|
 	rows of the last loaded one, one more page per source is fetched
@@ -2320,15 +2325,21 @@ goda_himalaya#bundle#fetch_new_mail()
 	immediately (see above), "fetching new mail..." in the header
 	meanwhile. The cheap half: it reads only as far down each source as
 	that source's own boundary, where
-	|goda_himalaya#bundle#refresh_all()| re-merges every page the view
-	covers across every source.  Reports how many arrived, or that none
-	did.  Falls back to refresh_all() when a source's boundary is not
-	within |goda-himalaya-config-fetch_new_mail_max_pages| pages, or when
-	nothing is held yet: in either case there is nothing to merge onto.
+	|goda_himalaya#bundle#refresh_all()| re-merges the view's first pages
+	across every source.  Reports how many arrived, or that none did.
+	Re-merges every page the view covers instead (keeping its page
+	count) when a source's boundary is not within
+	|goda-himalaya-config-fetch_new_mail_max_pages| pages, and refreshes
+	when nothing is held yet: in either case there is nothing to merge
+	onto.
 	See |goda-himalaya-prefix| for what a merged list is and is not.
 
 goda_himalaya#bundle#refresh_all()	*goda_himalaya#bundle#refresh_all()*
-	Starts re-fetching every page this view covers (bypassing the cache),
+	Starts re-fetching the view's first pages (bypassing the cache) --
+	as many as it was opened with ({pages} of
+	|goda_himalaya#bundle#open()|), however far load-more had grown it,
+	so a view left open for days costs no more to refresh than a new
+	one; load-more fills the rest back in as the cursor nears the end --
 	returning immediately (see above); the rows already drawn stay, the
 	header saying "refreshing...", until the answer lands, which then
 	re-renders with every window's cursor restored onto the envelope
