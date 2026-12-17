@@ -335,9 +335,8 @@ function! s:format_item(item) abort
         \ : goda_himalaya#custom_mailbox_spec(a:item.name)
   let name = get(spec, 'display_name', a:item.name)
   if s:item_pending(a:item)
-    " Right next to this one item's own name, not a single generic
-    " line for the whole buffer (goda_himalaya#spinner#start()/
-    " start_trailing()) -- see s:start_anim() below, which ticks this
+    " Right next to this one item's own name, besides the header's own
+    " "loading mailboxes..." -- see s:start_anim() below, which ticks this
     " same glyph forward and re-renders for as long as ANY item here
     " is still pending.
     return ' ' . name . ' ' . goda_himalaya#spinner#glyph(get(s:anim_frame, bufnr('%'), 0))
@@ -353,6 +352,7 @@ endfunction
 " reason (see s:stop_anim()).
 let s:anim_timer = {} " bufnr -> timer id
 let s:anim_frame = {} " bufnr -> current frame index
+let s:anim_job = {} " bufnr -> its goda_himalaya#header#begin() id
 
 " Starts (if not already running) {bufnr}'s own animation, ticking
 " every goda_himalaya#spinner#interval() ms and re-rendering every window
@@ -364,6 +364,9 @@ function! s:start_anim(bufnr) abort
     return
   endif
   let s:anim_frame[a:bufnr] = 0
+  " The header says so too, for when the pending items are scrolled out
+  " of sight or collapsed.
+  let s:anim_job[a:bufnr] = goda_himalaya#header#begin(a:bufnr, 'loading mailboxes...')
   let s:anim_timer[a:bufnr] = timer_start(goda_himalaya#spinner#interval(),
         \ {-> s:tick_anim(a:bufnr)}, #{repeat: -1})
 endfunction
@@ -372,6 +375,9 @@ function! s:stop_anim(bufnr) abort
   if has_key(s:anim_timer, a:bufnr)
     call timer_stop(s:anim_timer[a:bufnr])
     call remove(s:anim_timer, a:bufnr)
+  endif
+  if has_key(s:anim_job, a:bufnr)
+    call goda_himalaya#header#end(a:bufnr, remove(s:anim_job, a:bufnr))
   endif
   if has_key(s:anim_frame, a:bufnr)
     call remove(s:anim_frame, a:bufnr)
@@ -571,9 +577,8 @@ endfunction
 " s:rebuild(), but restoring the cursor onto whatever logical item it
 " was on before (by kind/name, a realmailbox's own parent account name
 " too) rather than leaving it whatever s:rebuild()'s own %delete+append
-" happens to land on -- same technique goda_himalaya#mailbox#_reload_loaded()
-" uses via win_execute (mailbox.vim) to re-render into a window that
-" may not be the current one by the time an async answer arrives.
+" happens to land on, since an async answer can rebuild the buffer
+" under the cursor at any time.
 function! s:rebuild_preserving_cursor() abort
   let cur = goda_himalaya#account_picker#current()
   let parent = !empty(cur) && cur.kind ==# 'realmailbox' ? s:parent_account_name_at_cursor() : ''

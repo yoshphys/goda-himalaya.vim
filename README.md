@@ -13,8 +13,11 @@ between the Vim and Go sides may still change between releases.
   of its own, only a buffer to put in one -- see `:help
   goda-himalaya-account-picker`), and a move-target picker the same way
   (`:help goda-himalaya-move`).
-- An envelope-list buffer (flag/move/delete, loading more envelopes in
-  the background as the cursor nears the bottom, without blocking).
+- An envelope-list buffer (flag/move/delete, loading more envelopes as
+  the cursor nears the bottom). Loading, refreshing, searching and every
+  action on messages (flag, move, delete, send, ...) run in the
+  background instead of blocking Vim; the rows already shown stay usable
+  until the answer lands.
 - A query builder for himalaya's own envelope search (`:help
   goda-himalaya-search`, a form instead of typing the raw query
   language by hand) pushing results into that same list view.
@@ -28,6 +31,10 @@ between the Vim and Go sides may still change between releases.
   message bodies in one live search (triggered manually per mailbox,
   or kept up automatically per account via `auto_index`, including
   following a move/delete into it -- see Known limitations below).
+- Every buffer starts with a header line saying what it shows (e.g.
+  `work/INBOX`) and, while something runs for it, an animated status
+  (`:help goda-himalaya-header`; restyle it by linking
+  `GodaHimalayaHeader`).
 
 See `:help goda-himalaya.txt` for the full reference.
 

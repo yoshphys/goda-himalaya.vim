@@ -27,11 +27,11 @@
 " {anchor} (default the previous window), then closes this one.
 "
 " {account}'s own mailboxes are fetched in the background
-" (goda_himalaya#mailboxes_async()): this buffer shows its own title plus a
-" trailing spinner right away, then the real list (cursor on the
-" first one) once it lands -- never only one account in flight at a
-" time here, so unlike goda-himalaya-account-picker's own per-item spinners, a
-" single trailing one (goda_himalaya#spinner#start_trailing()) is enough.
+" (goda_himalaya#mailboxes_async()): this buffer shows its own header,
+" busy, right away, then the real list (cursor on the first one) once it
+" lands -- only ever one account in flight here, so unlike
+" goda-himalaya-account-picker's own per-item spinners, the header's status
+" is enough.
 function! goda_himalaya#move#render(account, exclude, callback, anchor = 0) abort
   call goda_himalaya#picker#open('goda-himalaya://move',
         \ 'goda-himalaya-destination-picker', a:anchor, a:callback,
@@ -40,21 +40,20 @@ function! goda_himalaya#move#render(account, exclude, callback, anchor = 0) abor
   let b:himalaya_picker_items = []
   " '' here, not the default '(none)': there being nothing to show yet
   " is not the same as there being nothing to pick, see
-  " goda_himalaya#popup#render()'s own comment -- the trailing spinner right
-  " below reads as "loading" precisely because it is the only thing
-  " under the title.
+  " goda_himalaya#popup#render()'s own comment -- the header's own status
+  " says it is loading meanwhile.
   call goda_himalaya#popup#render('Move picker', [], '')
-  call goda_himalaya#spinner#start_trailing(bufnr, 'loading mailboxes...')
+  let job = goda_himalaya#header#begin(bufnr, 'loading mailboxes...')
   if !goda_himalaya#mailboxes_async('goda_himalaya#move#_mailboxes_loaded',
-        \ #{bufnr: bufnr, exclude: a:exclude}, a:account)
-    call goda_himalaya#spinner#stop_trailing(bufnr)
+        \ #{bufnr: bufnr, exclude: a:exclude, job: job}, a:account)
+    call goda_himalaya#header#end(bufnr, job)
     echomsg 'himalaya: could not start the request'
     call goda_himalaya#popup#render('Move picker', ['(could not start the request)'])
   endif
 endfunction
 
 " goda_himalaya#mailboxes_async()'s own callback for goda_himalaya#move#render()
-" above. {token} is exactly what that call passed: {bufnr, exclude}.
+" above. {token} is exactly what that call passed: {bufnr, exclude, job}.
 " Dropped outright if {bufnr} no longer exists (bufhidden=wipe, see the
 " file header -- closing the picker before this lands wipes it, making
 " any answer still owed to it moot).
@@ -63,7 +62,7 @@ function! goda_himalaya#move#_mailboxes_loaded(token, result) abort
   if !bufexists(bufnr)
     return
   endif
-  call goda_himalaya#spinner#stop_trailing(bufnr)
+  call goda_himalaya#header#end(bufnr, a:token.job)
   let error = get(a:result, 'error', '')
   if !empty(error)
     echomsg 'himalaya: load failed: ' . error

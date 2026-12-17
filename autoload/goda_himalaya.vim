@@ -11,7 +11,7 @@
 " The version of this Vim script that the binary goes with (ScriptVersion of
 " its Go side): goda.vim refuses a binary of another one, and says to build
 " it again. Bumped with it when they no longer work together.
-let s:version = #{version: 3, module: 'github.com/yoshphys/goda-himalaya.vim'}
+let s:version = #{version: 4, module: 'github.com/yoshphys/goda-himalaya.vim'}
 
 " This file's own directory, two levels up from
 " autoload/goda_himalaya.vim: the repository root, where go.mod and
@@ -337,10 +337,10 @@ endfunction
 " the user's own config (loaded after this) wins; override these
 " yourself to change the colors. (Re-)defined every time
 " goda_himalaya#flag_color_highlight() itself runs, not just once here at
-" load time -- same reasoning as goda_himalaya#popup#render()'s own
-" `highlight default link GodaHimalayaPopupTitle Pmenu`: a colorscheme
-" normally `hi clear`s everything first, which would otherwise wipe
-" these back to nothing until Vim is restarted.
+" load time -- the same reason autoload/goda_himalaya/header.vim redefines
+" its own groups on ColorScheme: a colorscheme normally `hi clear`s
+" everything first, which would otherwise wipe these back to nothing
+" until Vim is restarted.
 function! s:define_flag_highlights() abort
   highlight default GodaHimalayaFlagRed    guifg=#ff3b30 ctermfg=9
   highlight default GodaHimalayaFlagOrange guifg=#ff9500 ctermfg=208
@@ -443,7 +443,7 @@ function! goda_himalaya#flag_color_highlight(envelopes) abort
     let color = goda_himalaya#flag_color(a:envelopes[i].flags)
     if !empty(color)
       call add(w:himalaya_flag_match_ids, matchadd('GodaHimalayaFlag' . toupper(color[0]) . color[1:],
-            \ '\%' . (i + 1) . 'l\%3v!'))
+            \ '\%' . (i + 1 + goda_himalaya#header#lines()) . 'l\%3v!'))
     endif
   endfor
 endfunction
@@ -642,6 +642,46 @@ function! s:request_wait_ok(method, ...) abort
     call s:print_error(v:exception)
     return v:false
   endtry
+endfunction
+
+" Callbacks of goda_himalaya#async() calls still running, by the token
+" each was sent with.
+let s:async_callbacks = {}
+let s:async_next = 1
+
+" Runs {method} with {args} (exactly what goda#request('himalaya',
+" {method}, ...) would take) in the background, and returns at once:
+" true once it is running, false (the error printed) when it could not
+" even be started, in which case {Callback} is never called.
+" {Callback}({result}, {error}) is called when it finishes -- {result}
+" being what the method answered and {error} '' on success, or v:null and
+" the error message on failure. Errors are left to {Callback} to report.
+"
+" This is how an operation runs without holding Vim up for as long as
+" himalaya takes over it (a flag change, a move, ...): no method needs an
+" asynchronous twin of its own, the Go side's "async" runs any of them.
+function! goda_himalaya#async(method, args, Callback) abort
+  let token = s:async_next
+  let s:async_next += 1
+  let s:async_callbacks[token] = a:Callback
+  try
+    call goda#request('himalaya', 'async', 'goda_himalaya#_async_done', token, a:method, a:args)
+    return v:true
+  catch
+    call remove(s:async_callbacks, token)
+    call s:print_error(v:exception)
+    return v:false
+  endtry
+endfunction
+
+" goda_himalaya#async()'s own callback, from the Go side.
+function! goda_himalaya#_async_done(token, result) abort
+  if !has_key(s:async_callbacks, a:token)
+    return
+  endif
+  let Callback = remove(s:async_callbacks, a:token)
+  let error = get(a:result, 'error', '')
+  call Callback(empty(error) ? get(a:result, 'result', v:null) : v:null, error)
 endfunction
 
 " {list}'s own entry whose "name" field is {name} (a list of the shape
@@ -1023,6 +1063,52 @@ function! goda_himalaya#download_attachments(account, mailbox, id, attachment_id
   return s:request(-1, 'downloadAttachments', a:account, a:mailbox, a:id, a:attachment_ids, dir)
 endfunction
 
+" goda_himalaya#open_in_browser()'s background counterpart: the HTML part is
+" fetched without holding Vim up, then opened. {Callback}({ok}) runs once it
+" has been handed to the browser ({ok} true) or there turned out to be
+" nothing to open ({ok} false, with the same message as above). Returns
+" false when it could not even be started, {Callback} then never called.
+function! goda_himalaya#open_in_browser_async(account, mailbox, id, Callback, mark_seen = v:false) abort
+  return goda_himalaya#async('html', [a:account, a:mailbox, a:id, a:mark_seen ? v:true : v:false],
+        \ {html, error -> s:browser_got(html, error, a:Callback)})
+endfunction
+
+function! s:browser_got(html, error, Callback) abort
+  if !empty(a:error)
+    call s:print_error('himalaya: fetching the HTML part failed: ' . a:error)
+    call a:Callback(v:false)
+    return
+  endif
+  if empty(a:html)
+    echomsg 'himalaya: this message has no HTML part'
+    call a:Callback(v:false)
+    return
+  endif
+  let path = tempname() . '.html'
+  call writefile(split(a:html, "\n", 1), path)
+  call s:open_file(path)
+  call a:Callback(v:true)
+endfunction
+
+" goda_himalaya#download_attachments()'s background counterpart.
+" {Callback}({n}) gets how many were saved, or -1 on failure (reported
+" here). Returns false when it could not even be started, {Callback} then
+" never called.
+function! goda_himalaya#download_attachments_async(account, mailbox, id, attachment_ids, dir, Callback) abort
+  let dir = empty(a:dir) ? '' : expand(a:dir)
+  return goda_himalaya#async('downloadAttachments', [a:account, a:mailbox, a:id, a:attachment_ids, dir],
+        \ {n, error -> s:download_got(n, error, a:Callback)})
+endfunction
+
+function! s:download_got(n, error, Callback) abort
+  if !empty(a:error)
+    call s:print_error('himalaya: downloading attachments failed: ' . a:error)
+    call a:Callback(-1)
+    return
+  endif
+  call a:Callback(a:n is v:null ? 0 : a:n)
+endfunction
+
 " Opens a read buffer for message {id} and marks it seen. The common
 " "open an envelope" entry point, shared by the envelope-list buffer and
 " any picker action. {origin} (optional), when given, is
@@ -1178,6 +1264,82 @@ function! goda_himalaya#delete(account, mailbox, ids) abort
   call s:follow_auto_index(a:account, 'deleted', 'fulltextRemove',
         \ [a:account, a:mailbox, a:ids], a:ids)
   return v:true
+endfunction
+
+" The background (goda_himalaya#async()) counterparts of the operations
+" above. Each returns at once -- false when it could not even be started,
+" {Callback} then never being called -- and calls {Callback}({ok}) when
+" the operation finishes, {ok} true on success. A failure is reported
+" (echoed as an error) here, so {Callback} only has to act on the
+" outcome. The follow-ups the synchronous ones do (auto_index) happen
+" here too, after a success.
+function! s:async_ok(what, method, args, Callback) abort
+  return goda_himalaya#async(a:method, a:args,
+        \ {_, error -> s:async_finish(a:what, error, a:Callback)})
+endfunction
+
+function! s:async_finish(what, error, Callback) abort
+  if !empty(a:error)
+    call s:print_error('himalaya: ' . a:what . ' failed: ' . a:error)
+  endif
+  call a:Callback(empty(a:error))
+endfunction
+
+function! goda_himalaya#flag_async(account, mailbox, add, flags, ids, Callback) abort
+  return s:async_ok(a:add ? 'adding a flag' : 'removing a flag', 'flag',
+        \ [a:account, a:mailbox, a:add ? v:true : v:false, a:flags, a:ids], a:Callback)
+endfunction
+
+" goda_himalaya#set_flag_color()'s counterpart: the removal first, then the
+" addition only once that has succeeded, for the reason that one gives.
+function! goda_himalaya#set_flag_color_async(account, mailbox, ids, color, Callback) abort
+  let [add_flags, remove_flags] = goda_himalaya#flag_color_flags(a:color)
+  let Add = {-> goda_himalaya#flag_async(a:account, a:mailbox, v:true, add_flags, a:ids, a:Callback)}
+  if empty(remove_flags)
+    return Add()
+  endif
+  return goda_himalaya#flag_async(a:account, a:mailbox, v:false, remove_flags, a:ids,
+        \ {ok -> ok ? (Add() ? 0 : a:Callback(v:false)) : a:Callback(v:false)})
+endfunction
+
+function! goda_himalaya#move_async(account, from, to, ids, Callback) abort
+  return s:async_ok('moving', 'move', [a:account, a:from, a:to, a:ids],
+        \ {ok -> s:after_move(ok, a:account, a:from, a:to, a:ids, a:Callback)})
+endfunction
+
+function! s:after_move(ok, account, from, to, ids, Callback) abort
+  if a:ok
+    call s:follow_auto_index(a:account, 'moved', 'fulltextReindexMoved',
+          \ [a:account, a:from, a:to, a:ids], a:ids)
+  endif
+  call a:Callback(a:ok)
+endfunction
+
+function! goda_himalaya#copy_async(account, from, to, ids, Callback) abort
+  return s:async_ok('copying', 'copy', [a:account, a:from, a:to, a:ids], a:Callback)
+endfunction
+
+function! goda_himalaya#delete_async(account, mailbox, ids, Callback) abort
+  return s:async_ok('deleting', 'delete', [a:account, a:mailbox, a:ids],
+        \ {ok -> s:after_delete(ok, a:account, a:mailbox, a:ids, a:Callback)})
+endfunction
+
+function! s:after_delete(ok, account, mailbox, ids, Callback) abort
+  if a:ok
+    call s:follow_auto_index(a:account, 'deleted', 'fulltextRemove',
+          \ [a:account, a:mailbox, a:ids], a:ids)
+  endif
+  call a:Callback(a:ok)
+endfunction
+
+" goda_himalaya#send()/save_draft()'s counterparts. Nothing times them out,
+" the same as the synchronous ones: they run until himalaya answers.
+function! goda_himalaya#send_async(draft, Callback) abort
+  return s:async_ok('sending', 'send', [a:draft], a:Callback)
+endfunction
+
+function! goda_himalaya#save_draft_async(draft, Callback) abort
+  return s:async_ok('saving the draft', 'saveDraft', [a:draft], a:Callback)
 endfunction
 
 " Starts a background full-text indexing pass of {mailbox}'s message

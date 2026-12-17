@@ -46,6 +46,12 @@ function! s:serve(method, args) abort
     endif
     call call(a:args[0], [a:args[1], reply])
     return v:true
+  elseif a:method ==# 'async'
+    " goda_himalaya#async(): {callback, token, method, args}. Every action
+    " succeeds at once; what it did is recorded like any other call.
+    call add(s:calls, a:args[2])
+    call call(a:args[0], [a:args[1], #{result: v:true, error: ''}])
+    return v:true
   endif
   return {}
 endfunction
@@ -110,8 +116,8 @@ function! s:case_order() abort
   silent call goda_himalaya#mailbox#fetch_new_mail()
   if s:ids() !=# golden.order
     call s:fail('order', printf("merged %s, golden says %s", string(s:ids()), string(golden.order)))
-  elseif line('$') != len(golden.order)
-    call s:fail('order', printf('%d rows, %d lines', len(golden.order), line('$')))
+  elseif line('$') != len(golden.order) + goda_himalaya#header#lines()
+    call s:fail('order', printf('%d rows and a header, %d lines', len(golden.order), line('$')))
   endif
   call s:cleanup(bufnr)
 endfunction
@@ -119,16 +125,15 @@ endfunction
 " The cursor follows its own envelope, not its line number, when rows go in
 " above it.
 "
-" Deliberately NOT the last row, and more than one row arriving: s:render()
-" empties the buffer and appends, which happens to leave the cursor on the
-" LAST line, so a case whose answer is the last row passes even with the
-" cursor restore taken out.
+" Deliberately NOT the last row, and more than one row arriving: redrawing
+" the buffer can leave the cursor on the LAST line, so a case whose answer is
+" the last row would pass even with the cursor restore taken out.
 function! s:case_cursor() abort
   let old = [s:envelope('o1', 'a', 'INBOX', '2026-01-02T00:00:00Z', 1767312000),
         \ s:envelope('o2', 'a', 'INBOX', '2026-01-01T00:00:00Z', 1767225600),
         \ s:envelope('o3', 'a', 'INBOX', '2025-12-31T00:00:00Z', 1767139200)]
   let bufnr = s:open_with(old, v:true)
-  call cursor(2, 1)
+  call cursor(3, 1)
   if get(goda_himalaya#mailbox#current(), 'id', '') !=# 'o2'
     call s:fail('cursor', 'the case did not start on o2')
     call s:cleanup(bufnr)
@@ -142,8 +147,8 @@ function! s:case_cursor() abort
   let here = goda_himalaya#mailbox#current()
   if get(here, 'id', '') !=# 'o2'
     call s:fail('cursor', printf('cursor landed on %s, want o2', string(get(here, 'id', ''))))
-  elseif line('.') != 4
-    call s:fail('cursor', printf('o2 is on line %d, want 4', line('.')))
+  elseif line('.') != 5
+    call s:fail('cursor', printf('o2 is on line %d, want 5 (header, n1, n2, o1, o2)', line('.')))
   endif
   call s:cleanup(bufnr)
 endfunction
@@ -178,15 +183,15 @@ function! s:case_unbounded() abort
   if remerges != 1
     call s:fail('unbounded', printf('%d re-merges for 2 windows, want 1', remerges))
   endif
-  if get(b:, 'himalaya_mailbox_spinner_active', v:false)
-    call s:fail('unbounded', 'the spinner was left running')
+  if goda_himalaya#header#busy(bufnr)
+    call s:fail('unbounded', 'the header still says something is running')
   endif
   only
   call s:cleanup(bufnr)
 endfunction
 
-" An answer that lands while no window shows the buffer leaves it renderable
-" rather than stuck behind a spinner.
+" An answer that lands while no window shows the buffer is drawn into it all
+" the same, and its header stops saying it is running.
 function! s:case_hidden() abort
   let old = [s:envelope('o1', 'a', 'INBOX', '2026-01-02T00:00:00Z', 1767312000)]
   let bufnr = s:open_with(old, v:true)
@@ -198,32 +203,71 @@ function! s:case_hidden() abort
   enew
   let scratch = bufnr('%')
   call call(s:held.cb, [s:held.token, s:held.reply])
-  if !getbufvar(bufnr, 'himalaya_mailbox_needs_render', v:false)
-    call s:fail('hidden', 'nothing marked the buffer as needing a render')
-  endif
   " copy() first: getbufvar() hands back the buffer's own list, and map()
   " rewrites in place, so mapping it here would REPLACE the envelopes with
   " their ids and the next render would draw from strings.
   let held = copy(getbufvar(bufnr, 'himalaya_envelopes', []))
   if index(map(held, 'v:val.id'), 'n1') < 0
-    call s:fail('hidden', 'the arrival was not kept for the next render')
+    call s:fail('hidden', 'the arrival was not kept')
+  elseif len(getbufline(bufnr, 1, '$')) != 2 + goda_himalaya#header#lines()
+        \ || getbufline(bufnr, 1 + goda_himalaya#header#lines())[0] !~# 'Sn1E'
+    call s:fail('hidden', 'the hidden buffer was not redrawn: ' . string(getbufline(bufnr, 1, '$')))
+  elseif goda_himalaya#header#busy(bufnr)
+    call s:fail('hidden', 'the header still says something is running')
   endif
   execute 'buffer' bufnr
   silent! execute 'bwipeout!' scratch
   call s:cleanup(bufnr)
 endfunction
 
+" A row deleted while a refresh is in flight stays gone when that refresh
+" lands with it still in (it may have read the mailbox before the delete),
+" and a flag toggle shows on its row once the request has answered.
+function! s:case_gone() abort
+  let old = [s:envelope('o1', 'a', 'INBOX', '2026-01-02T00:00:00Z', 1767312000),
+        \ s:envelope('o2', 'a', 'INBOX', '2026-01-01T00:00:00Z', 1767225600)]
+  let bufnr = s:open_with(old, v:true)
+  let s:held = {}
+  let s:answer = #{mailboxViewMore: #{envelopes: deepcopy(old), error: '', exhausted: v:true, _hold: 1}}
+  silent call goda_himalaya#mailbox#refresh_all()
+  call cursor(2 + goda_himalaya#header#lines(), 1)
+  let s:calls = []
+  silent call goda_himalaya#mailbox#delete_current()
+  if index(s:calls, 'delete') < 0
+    call s:fail('gone', 'no delete was requested: ' . string(s:calls))
+  elseif s:ids() !=# ['o1']
+    call s:fail('gone', printf('rows after the delete are %s, want [o1]', string(s:ids())))
+  endif
+  call call(s:held.cb, [s:held.token, s:held.reply])
+  if s:ids() !=# ['o1']
+    call s:fail('gone', printf('the refresh brought back %s, want [o1]', string(s:ids())))
+  elseif line('$') != 1 + goda_himalaya#header#lines()
+    call s:fail('gone', printf('%d lines for one row', line('$')))
+  endif
+  call cursor(1 + goda_himalaya#header#lines(), 1)
+  silent call goda_himalaya#mailbox#toggle_seen()
+  if index(b:himalaya_envelopes[0].flags, 'seen') < 0
+    call s:fail('gone', 'toggle seen did not mark the row seen')
+  elseif getline(1 + goda_himalaya#header#lines())[1] !=# ' '
+    call s:fail('gone', 'the row still shows N: ' . string(getline(1 + goda_himalaya#header#lines())))
+  endif
+  if goda_himalaya#header#busy(bufnr)
+    call s:fail('gone', 'the header still says something is running')
+  endif
+  call s:cleanup(bufnr)
+endfunction
+
 " --------------------------------------------------------------------------
 
 function! s:main() abort
-  for name in ['order', 'cursor', 'failed', 'unbounded', 'hidden']
+  for name in ['order', 'cursor', 'failed', 'unbounded', 'hidden', 'gone']
     try
       call call('s:case_' . name, [])
     catch
       call s:fail(name, 'EXCEPTION ' . v:exception . ' at ' . v:throwpoint)
     endtry
   endfor
-  call add(s:out, printf('5 cases, %d failed', s:failed))
+  call add(s:out, printf('6 cases, %d failed', s:failed))
   call writefile(s:out, $GH_CASES_OUT ==# '' ? '/dev/stdout' : $GH_CASES_OUT)
   return s:failed
 endfunction

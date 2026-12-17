@@ -1,18 +1,10 @@
 " Shared rendering for this plugin's "pick one line, see it close"
 " family of buffers (the account picker, the move-target picker, and anything
 " later built the same way): a fixed line 1, {title}, that is never
-" itself an item -- highlighted distinctly (GodaHimalayaPopupTitle, linked
-" by default to Pmenu, the completion popup menu's own background;
-" override it in the user's own config to change that) so it reads as
-" this buffer's own chrome rather than something to select -- then the
-" real items below it. The highlight itself is applied with matchadd(),
-" not :syntax match: a :syntax-based highlight can quietly stop
-" rendering once something elsewhere (a lazily-loaded syntax/treesitter
-" plugin, a colorscheme reload, ...) re-triggers this buffer's own
-" FileType/Syntax handling, since nothing re-applies a :syntax match
-" afterward; matchadd()'s own match lives on the window directly,
-" independent of 'syntax' or any such event, so there is nothing later
-" to silently undo it. Callers keep their own item list 0-indexed
+" itself an item -- the header every buffer of this plugin carries (see
+" autoload/goda_himalaya/header.vim), so it reads as this buffer's own
+" chrome rather than something to select -- then the real items below
+" it. Callers keep their own item list 0-indexed
 " exactly as if line 1 did not exist; goda_himalaya#popup#index()/item()/
 " goto() below are the one place the "+1 line for the title" offset
 " actually lives.
@@ -29,26 +21,20 @@
 " deliberately rendering a still-loading, not-really-empty list (e.g.
 " the move-target picker before its background fetch lands) passes
 " '' here instead, to leave {title} as the last line rather than assert
-" "there is nothing to pick" while that is still unknown; a trailing
-" spinner (goda_himalaya#spinner#start_trailing()) right after it then reads
-" naturally as "loading", not as a second, contradictory empty-list
-" line), nomodifiable. Does not move the cursor -- callers position it
+" "there is nothing to pick" while that is still unknown; the header's
+" own "loading..." status says the rest), nomodifiable. Does not move the cursor -- callers position it
 " with goda_himalaya#popup#goto() afterward. Clears every match already set
-" in the current window first (matchadd()'s own matches are
+" in the current window, so that a caller's own matchadd() (the account
+" picker's badges, say) starts from nothing (matchadd()'s own matches are
 " window-local, not buffer-local, but this buffer only ever occupies a
 " window of its own kind -- see the file header -- so nothing else's
 " matches are lost by this).
 function! goda_himalaya#popup#render(title, lines, empty_placeholder = '(none)') abort
-  setlocal modifiable
-  silent %delete _
   let body = empty(a:lines) ? (empty(a:empty_placeholder) ? [] : [a:empty_placeholder]) : a:lines
-  call append(0, [a:title] + body)
-  silent $delete _
   setlocal nomodifiable
-  let &l:modified = 0
-  highlight default link GodaHimalayaPopupTitle Pmenu
+  call setbufvar(bufnr('%'), 'himalaya_header_tag', a:title)
+  call goda_himalaya#header#replace(bufnr('%'), body)
   call clearmatches()
-  call matchadd('GodaHimalayaPopupTitle', '\%1l.*')
 endfunction
 
 " The cursor's own 0-based index into this buffer's item list (line 2

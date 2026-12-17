@@ -42,19 +42,15 @@
 " what the account picker runs instead of its own default of opening this
 " entry's merged view, when selected there.
 "
-" Opening/reloading is asynchronous, same as loading more: a Query'd
-" source's own search can run as long as a slow backend's own IMAP
-" SEARCH takes (minutes, not merely seconds, against some real
-" servers), so this never blocks waiting for it. An animated "{frame}
-" requesting..." placeholder (goda_himalaya#spinner#start(), replacing the
-" whole buffer) shows while one is in flight; goda_himalaya#mailbox#current()
-" returns {} for as long as it is showing (b:himalaya_mailbox_spinner_active),
-" since the buffer's own text is not envelope rows during that window
-" -- an action bound to it (move/delete/flag/open/reply) simply no-ops
-" rather than risk acting on stale data. Loading more, by contrast,
-" only ever appends a trailing one (goda_himalaya#spinner#start_trailing(),
-" right after the last loaded row) without replacing anything already
-" shown, since it only ever adds to that, never replaces it.
+" Opening, refreshing, fetching new mail and loading more are all
+" asynchronous: a Query'd source's own search can run as long as a slow
+" backend's own IMAP SEARCH takes (minutes, not merely seconds, against
+" some real servers), so none of them ever blocks waiting for it. Line 1
+" is the header (autoload/goda_himalaya/header.vim), which says what is
+" running ("loading...", "refreshing...", "fetching new mail...",
+" "loading more...", or an action's own label) while it runs; the rows
+" already drawn stay on screen and usable meanwhile, and are replaced only
+" when the answer lands. Rows start at line 2 (s:lnum()/s:idx()).
 "
 " g:goda_himalaya#mailbox_load_more_lines: how close (in lines) the cursor
 " must get to the last loaded row before more is fetched automatically
@@ -68,49 +64,36 @@
 " "page_size" above, likewise resolved only at open time),
 " b:himalaya_page_count (how many {page_size}-sized pages of the WHOLE
 " merged view are currently targeted; grows as more loads),
-" b:himalaya_envelopes (line N+1 <->
-" this[N], meaningless while b:himalaya_mailbox_spinner_active is true),
-" b:himalaya_mailbox_loading (a fetch -- open, reload, or load-more --
-" is in flight; load-more itself also checks this, so only one ever
-" runs at a time; b:himalaya_mailbox_loading_more narrows that to a LOAD-MORE
-" specifically, which is the only one of them that counts a page in advance
-" and so the only one fetch_new_mail() has to hand a page back to when it
-" supersedes one -- goda_himalaya#mailbox#fetch_new_mail() included, which
-" unlike the others leaves the rows on screen and animates a TRAILING
-" spinner instead, so goda_himalaya#mailbox#current() keeps answering while
-" it runs), b:himalaya_mailbox_spinner_active (specifically an
-" open/reload's own fetch, the one that shows a spinner and replaces
-" everything, as opposed to a load-more), b:himalaya_mailbox_exhausted
-" (the most recent open/reload/load-more's own mergeSources() result
-" (Go side) already proved every source has nothing more to give --
-" see goda_himalaya#mailbox_view_more()'s own doc comment on
-" {exhausted} -- so there is no point even trying another load-more;
-" stop until the next full reload, which always resets this to
-" v:false first), b:himalaya_mailbox_request_id (bumped on every
-" fetch of any kind, so a stale answer -- e.g. one a later reload or
-" load-more has superseded, or one for a buffer already gone -- can be
-" told apart and discarded; see goda_himalaya#mailbox#_reload_loaded()/
-" goda_himalaya#mailbox#_more_loaded()), b:himalaya_mailbox_needs_render (a
-" fetch landed while no window showed this buffer, stashing
-" b:himalaya_envelopes without re-rendering; checked by
-" s:resync_if_stale() in addition to its own line-count comparison,
-" which cannot always tell that happened on its own -- e.g. the same
-" count by coincidence), b:himalaya_mailbox_last_prev (the envelope the
-" most recently started reload is itself trying to restore the cursor
-" onto; goda_himalaya#mailbox#refresh_all() falls back to this when called again
-" before that one lands, since goda_himalaya#mailbox#current() returns {}
-" for as long as its own spinner is still showing).
+" b:himalaya_envelopes (row N <-> line N+2, see s:lnum()),
+" b:himalaya_mailbox_loaded (a load has landed at least once, so an empty
+" list means "(no messages)" rather than "not loaded yet"),
+" b:himalaya_mailbox_loading (a list request -- open, refresh, fetch of
+" new mail, or load-more -- is in flight; load-more itself checks this,
+" so only one ever runs at a time), b:himalaya_mailbox_loading_more (that
+" request is specifically a LOAD-MORE, the only one that counts a page in
+" advance, so the one whose page has to be handed back when something
+" supersedes it), b:himalaya_mailbox_list_job (the header status of that
+" request), b:himalaya_mailbox_exhausted (the most recent open/refresh/
+" load-more's own mergeSources() result (Go side) already proved every
+" source has nothing more to give -- see goda_himalaya#mailbox_view_more()'s
+" own doc comment on {exhausted} -- so there is no point even trying
+" another load-more until the next refresh), b:himalaya_mailbox_request_id
+" (bumped on every list request of any kind, so a stale answer -- one a
+" later request has superseded, or one for a buffer already gone -- can be
+" told apart and discarded), b:himalaya_mailbox_gone (s:staged_key()s of
+" rows moved or deleted from here while a list request was in flight, kept
+" out of whatever it brings back: it may have read the mailbox before the
+" move landed).
 " b:himalaya_staged: {key: true}, the envelopes currently staged (see
 " goda_himalaya#mailbox#stage_current()), keyed by s:staged_key() (account,
 " mailbox, id) -- independent of what fetch_new_mail()/refresh_all()/
-" load-more currently have
-" loaded (never reset by either), cleared only by a successful
-" *_staged() action (see goda_himalaya#mailbox#clear_staged()) or by an
-" explicit, account-picker-driven switch to a different mailbox (see
-" goda-himalaya-account-picker's own s:open_and_close()) -- deliberately not on
-" every BufLeave, which would also fire just from opening a message to
-" read (the same window's own :edit), dropping staging that was never
-" actually abandoned.
+" load-more currently have loaded (never reset by any of them); an
+" action on the staged set un-stages the rows it acted on once it has
+" succeeded, and an explicit, account-picker-driven switch to a different
+" mailbox clears it (see goda-himalaya-account-picker's own
+" s:open_and_close()) -- deliberately not every BufLeave, which would also
+" fire just from opening a message to read (the same window's own :edit),
+" dropping staging that was never actually abandoned.
 " b:himalaya_prefetched: {key: true} too (same s:staged_key()), every
 " envelope s:maybe_prefetch_body() has already asked
 " goda_himalaya#prefetch_read() to warm -- never reset (a message's own
@@ -147,13 +130,13 @@ function! s:resolve_sources(sources) abort
 endfunction
 
 " Opens (or reuses) the mailbox buffer named {name} (a key of
-" goda_himalaya#custom_mailbox_registry()), fetches its first {pages}
-" pages worth of its own page_size (the entry's own "pages", default 1,
-" unless {pages} overrides it -- see the file header for what
-" {pages}*page_size actually targets), and renders it with the cursor
-" on its first line. {pages} only takes effect on a fresh open; an
-" already-open buffer keeps however many pages it has already grown to
-" (see s:maybe_load_more()).
+" goda_himalaya#custom_mailbox_registry()) and starts loading its first
+" {pages} pages worth of its own page_size in the background (the entry's
+" own "pages", default 1, unless {pages} overrides it -- see the file header
+" for what {pages}*page_size actually targets): a fresh buffer shows only
+" its header, busy, until the rows land. {pages} only takes effect on a
+" fresh open; an already-open buffer keeps however many pages it has
+" already grown to (see s:maybe_load_more()).
 function! goda_himalaya#mailbox#open(name, pages = 0) abort
   let spec = s:lookup(a:name)
   let bufname = printf('goda-himalaya://mailbox/%s', a:name)
@@ -178,8 +161,9 @@ function! goda_himalaya#mailbox#open(name, pages = 0) abort
     let b:himalaya_mailbox_page_size = get(spec, 'page_size', 0)
     let b:himalaya_page_count = a:pages > 0 ? a:pages : get(spec, 'pages', 1)
     let b:himalaya_mailbox_loading = v:false
-    let b:himalaya_mailbox_spinner_active = v:false
+    let b:himalaya_mailbox_loading_more = v:false
     let b:himalaya_mailbox_exhausted = v:false
+    let b:himalaya_mailbox_loaded = v:false
     let b:himalaya_mailbox_request_id = 0
     let b:himalaya_envelopes = []
     augroup himalaya_mailbox_load_more
@@ -200,68 +184,126 @@ function! goda_himalaya#mailbox#open(name, pages = 0) abort
       " :bwipeout/:bdelete should take it down too. goda-himalaya-mailbox
       " never has a search form attached (see
       " autoload/goda_himalaya/search.vim's own file header: it is
-      " envelope-only), so there
-      " is nothing else to close here.
+      " envelope-only), so there is nothing else to close here.
       autocmd BufWipeout,BufDelete <buffer> call goda_himalaya#preview#close_for(str2nr(expand('<abuf>')))
-      " A load-more (or reload) that landed while no window showed
-      " this buffer (see goda_himalaya#mailbox#_more_loaded()/
-      " _reload_loaded()) only stashed the new b:himalaya_envelopes,
-      " without re-rendering text nowhere was displaying; catch up now
-      " that a window shows it again, before the stale text/data
-      " mismatch can make an action (e.g. deleting "the row under the
-      " cursor") hit the wrong envelope.
-      autocmd BufEnter <buffer> call s:resync_if_stale()
     augroup END
   endif
+  if fresh || line('$') < s:first_lnum() || getline(1) !=# goda_himalaya#header#text(s:tag(bufnr('%')))
+    call s:draw(bufnr('%'))
+  endif
   call goda_himalaya#mailbox#refresh_all()
+  if fresh
+    call cursor(s:first_lnum(), 1)
+  endif
   return bufnr('%')
 endfunction
 
-" Starts re-fetching (bypassing the cache), returning immediately: a
-" Query'd source's own search can run as long as a slow backend's own
-" IMAP SEARCH takes, so this never blocks waiting for it (see the file
-" header). Shows an animated placeholder meanwhile and, once it lands,
-" re-renders with the cursor restored onto the same envelope (by id and
-" account) if it is still there. Also clears "exhausted" (see the file
-" header): a reload may well turn up more than there was, even at the
-" same page count, if new mail arrived.
+" The line row {idx} (0-based) of b:himalaya_envelopes is drawn on, and
+" the inverse. Line 1 is the header (autoload/goda_himalaya/header.vim);
+" goda_himalaya#header#lines() is the one place that offset lives.
+function! s:lnum(idx) abort
+  return a:idx + 1 + goda_himalaya#header#lines()
+endfunction
+
+function! s:idx(lnum) abort
+  return a:lnum - 1 - goda_himalaya#header#lines()
+endfunction
+
+" The first line a row can be on.
+function! s:first_lnum() abort
+  return 1 + goda_himalaya#header#lines()
+endfunction
+
+" What {bufnr}'s header says: the custom mailbox's own display_name, or
+" its registry name when it has none.
+function! s:tag(bufnr) abort
+  let name = getbufvar(a:bufnr, 'himalaya_mailbox_name', '')
+  return get(goda_himalaya#custom_mailbox_spec(name), 'display_name', name)
+endfunction
+
+" Starts a new list request for {bufnr}, superseding any in flight (whose
+" answer is then discarded, see s:current_request()), with {label} in its
+" header while it runs. Returns the request's id.
+function! s:begin_list_request(bufnr, label) abort
+  call s:end_list_request(a:bufnr)
+  call setbufvar(a:bufnr, 'himalaya_mailbox_request_id',
+        \ getbufvar(a:bufnr, 'himalaya_mailbox_request_id', 0) + 1)
+  call setbufvar(a:bufnr, 'himalaya_mailbox_loading', v:true)
+  call setbufvar(a:bufnr, 'himalaya_mailbox_list_job', goda_himalaya#header#begin(a:bufnr, a:label))
+  " Removals made from here on may not be reflected in what this request
+  " brings back (see s:remove_locally()).
+  call setbufvar(a:bufnr, 'himalaya_mailbox_gone', {})
+  return getbufvar(a:bufnr, 'himalaya_mailbox_request_id')
+endfunction
+
+" Marks {bufnr}'s list request as over and ends its header status.
+function! s:end_list_request(bufnr) abort
+  let job = getbufvar(a:bufnr, 'himalaya_mailbox_list_job', 0)
+  if job
+    call goda_himalaya#header#end(a:bufnr, job)
+    call setbufvar(a:bufnr, 'himalaya_mailbox_list_job', 0)
+  endif
+  call setbufvar(a:bufnr, 'himalaya_mailbox_loading', v:false)
+  call setbufvar(a:bufnr, 'himalaya_mailbox_loading_more', v:false)
+endfunction
+
+" Hands back the page a load-more in flight for {bufnr} counted in advance
+" (s:maybe_load_more() increments b:himalaya_page_count before asking), for
+" a caller about to discard that load-more: left there, it would put this
+" view's own fetch depth one page ahead of what it actually holds, and the
+" next load-more would ask for the page after the one nobody ever got.
+function! s:give_back_load_more(bufnr) abort
+  if getbufvar(a:bufnr, 'himalaya_mailbox_loading_more', v:false)
+    call setbufvar(a:bufnr, 'himalaya_page_count',
+          \ max([1, getbufvar(a:bufnr, 'himalaya_page_count', 1) - 1]))
+    call setbufvar(a:bufnr, 'himalaya_mailbox_loading_more', v:false)
+  endif
+endfunction
+
+" Whether the answer to request {request_id} of {bufnr} is still wanted.
+function! s:current_request(bufnr, request_id) abort
+  return bufexists(a:bufnr)
+        \ && getbufvar(a:bufnr, 'himalaya_mailbox_request_id', -1) ==# a:request_id
+endfunction
+
+" {rows} without the ones moved or deleted from here while the request
+" that fetched them was in flight (see s:remove_locally()).
+function! s:without_gone(bufnr, rows) abort
+  let gone = getbufvar(a:bufnr, 'himalaya_mailbox_gone', {})
+  return empty(gone) ? a:rows : filter(copy(a:rows), '!has_key(gone, s:staged_key(v:val))')
+endfunction
+
+" Re-fetches (bypassing the cache) every page this view covers, in the
+" background, returning immediately: a Query'd source's own search can run
+" as long as a slow backend's own IMAP SEARCH takes, so this never blocks
+" waiting for it (see the file header). The rows already drawn stay until
+" the answer replaces them, every window's cursor then going back onto the
+" envelope it was on (by account, mailbox and id) if that is still there.
+" Also clears "exhausted" (see the file header): a refresh may well turn up
+" more than there was, even at the same page count, if new mail arrived.
 function! goda_himalaya#mailbox#refresh_all() abort
   if &filetype !=# 'goda-himalaya-mailbox'
     return
   endif
-  let prev = goda_himalaya#mailbox#current()
-  if empty(prev) && get(b:, 'himalaya_mailbox_spinner_active', v:false)
-    " goda_himalaya#mailbox#current() returns {} while a spinner is already
-    " showing (e.g. this is a reload while an earlier one is still in
-    " flight), not because there is truly nothing to restore the
-    " cursor onto once this one lands -- reuse whichever envelope the
-    " in-flight one was itself trying to restore onto instead of losing
-    " it outright.
-    let prev = get(b:, 'himalaya_mailbox_last_prev', {})
-  endif
-  let b:himalaya_mailbox_last_prev = prev
-  " Bumping this invalidates any load-more (or earlier reload) already
-  " in flight: were it to arrive after this reload, it would otherwise
-  " re-apply a now-stale merge over whatever this reload lands, and
-  " leave b:himalaya_mailbox_loading permanently (until that arrival)
-  " blocking the next one. goda_himalaya#mailbox#_more_loaded()'s/
-  " _reload_loaded()'s own staleness check then simply discards it when
-  " it does arrive.
-  let b:himalaya_mailbox_request_id += 1
-  let b:himalaya_mailbox_loading = v:true
-  let b:himalaya_mailbox_loading_more = v:false
-  let b:himalaya_mailbox_exhausted = v:false
-  let b:himalaya_mailbox_spinner_active = v:true
-  let bufnr = bufnr('%')
-  call goda_himalaya#spinner#start(bufnr, 'requesting...')
-  let token = #{bufnr: bufnr, requestId: b:himalaya_mailbox_request_id, prev: prev}
+  call s:refresh_all(bufnr('%'))
+endfunction
+
+" goda_himalaya#mailbox#refresh_all() for {bufnr}, which needs neither to
+" be current nor to be in a window.
+function! s:refresh_all(bufnr) abort
+  let loaded = getbufvar(a:bufnr, 'himalaya_mailbox_loaded', v:false)
+  let request_id = s:begin_list_request(a:bufnr, loaded ? 'refreshing...' : 'loading...')
+  call setbufvar(a:bufnr, 'himalaya_mailbox_exhausted', v:false)
+  let token = #{bufnr: a:bufnr, requestId: request_id}
   if !goda_himalaya#mailbox_view_more('goda_himalaya#mailbox#_reload_loaded', token,
-        \ b:himalaya_mailbox_sources, b:himalaya_page_count, v:true, b:himalaya_mailbox_page_size)
-    let b:himalaya_mailbox_loading = v:false
-    let b:himalaya_mailbox_spinner_active = v:false
-    call goda_himalaya#spinner#fail(bufnr, 'himalaya', 'could not start the request')
+        \ getbufvar(a:bufnr, 'himalaya_mailbox_sources'),
+        \ getbufvar(a:bufnr, 'himalaya_page_count'), v:true,
+        \ getbufvar(a:bufnr, 'himalaya_mailbox_page_size'))
+    call s:end_list_request(a:bufnr)
+    echomsg 'himalaya: could not start the request'
   endif
 endfunction
+
 
 " How many of each source's own newest held ids goda_himalaya#mailbox#
 " fetch_new_mail() sends along as its boundary. More than one so that rows
@@ -275,9 +317,9 @@ const s:held_ids_per_source = 25
 " By index, not by (account, mailbox): two sources may share a mailbox (a
 " plain listing and a query over it, say) and must not share a boundary.
 " Every row carries the index it came from (UnifiedEnvelope.Source).
-function! s:held_ids() abort
-  let held = map(range(len(b:himalaya_mailbox_sources)), '[]')
-  for envelope in get(b:, 'himalaya_envelopes', [])
+function! s:held_ids(bufnr) abort
+  let held = map(range(len(getbufvar(a:bufnr, 'himalaya_mailbox_sources', []))), '[]')
+  for envelope in getbufvar(a:bufnr, 'himalaya_envelopes', [])
     let i = get(envelope, 'source', -1)
     if i < 0 || i >= len(held) || len(held[i]) >= s:held_ids_per_source
       continue
@@ -334,53 +376,30 @@ function! s:newer(a, b) abort
 endfunction
 
 " Fetches whatever arrived above what this view already holds, per source,
-" and merges it in by date (s:merge_by_date(), not a plain prepend: a
-" re-evaluated query source can answer with rows belonging anywhere in the
-" list) -- leaving every row already merged where it is and the cursor on
-" the envelope it was on. The cheap half of refreshing:
-" goda_himalaya#mailbox#refresh_all() re-merges every page this view covers
-" across every source, whereas this reads only as far down each source as
-" its own boundary (see goda_himalaya#mailbox_view_new()).
+" in the background, and merges it in by date (s:merge_by_date(), not a
+" plain prepend: a re-evaluated query source can answer with rows
+" belonging anywhere in the list) -- leaving every row already merged
+" where it is and every window's cursor on the envelope it was on. The
+" cheap half of refreshing: goda_himalaya#mailbox#refresh_all() re-merges
+" every page this view covers across every source, whereas this reads
+" only as far down each source as its own boundary (see
+" goda_himalaya#mailbox_view_new()).
 "
 " Falls back to refresh_all() when any source's boundary could not be
-" found, when nothing is held yet, or while a spinner is showing rather
-" than rows -- in each case there is nothing to prepend onto.
+" found, or when nothing is held yet -- in either case there is nothing
+" to merge onto.
 function! goda_himalaya#mailbox#fetch_new_mail() abort
   if &filetype !=# 'goda-himalaya-mailbox'
     return
   endif
+  let bufnr = bufnr('%')
   if empty(get(b:, 'himalaya_envelopes', []))
-        \ || get(b:, 'himalaya_mailbox_spinner_active', v:false)
-    call goda_himalaya#mailbox#refresh_all()
+    call s:refresh_all(bufnr)
     return
   endif
-  let prev = goda_himalaya#mailbox#current()
-  let b:himalaya_mailbox_last_prev = prev
-  if get(b:, 'himalaya_mailbox_loading_more', v:false)
-    " A LOAD-MORE is in flight and about to be discarded. It already counted
-    " its own page in b:himalaya_page_count (s:maybe_load_more() increments
-    " before asking), so leaving that there would put this view's own fetch
-    " depth one page ahead of what it actually holds -- the next load-more
-    " would then ask for the page after the one nobody ever got.
-    "
-    " NOT b:himalaya_mailbox_loading: this function sets that itself, so
-    " pressing the key twice would read the first press as a load-more and
-    " take a page off the count each time.
-    let b:himalaya_page_count = max([1, b:himalaya_page_count - 1])
-    let b:himalaya_mailbox_loading_more = v:false
-  endif
-  " As refresh_all() does: supersede anything already in flight, which was
-  " computed against a list this is about to grow at the top.
-  let b:himalaya_mailbox_request_id += 1
-  let b:himalaya_mailbox_loading = v:true
-  let bufnr = bufnr('%')
-  " Trailing, not goda_himalaya#spinner#start(): that one replaces the whole
-  " buffer with one animated line, which for a fetch that leaves every
-  " loaded row in place would blank the list for the duration -- and make
-  " goda_himalaya#mailbox#current() answer {} (so every item action a
-  " no-op) meanwhile. refresh_all() does replace the rows, so it keeps the
-  " full-buffer one.
-  call goda_himalaya#spinner#start_trailing(bufnr, 'fetching new mail...')
+  " A load-more in flight is about to be superseded and its answer
+  " discarded, so its page goes back.
+  call s:give_back_load_more(bufnr)
   " Whether this view holds everything its sources have: only then can a
   " source contributing no rows at all be bounded (see
   " goda_himalaya#mailbox_view_new()).
@@ -400,15 +419,15 @@ function! goda_himalaya#mailbox#fetch_new_mail() abort
       break
     endif
   endfor
+  let held = s:held_ids(bufnr)
   " {complete}/{floorAt} travel so the callback can drop what the bound's own
   " slack let through (see goda_himalaya#mailbox#_new_loaded()).
-  let token = #{bufnr: bufnr, requestId: b:himalaya_mailbox_request_id,
-        \ prev: prev, complete: complete, floorAt: floor_at}
+  let token = #{bufnr: bufnr, complete: complete, floorAt: floor_at,
+        \ requestId: s:begin_list_request(bufnr, 'fetching new mail...')}
   if !goda_himalaya#mailbox_view_new('goda_himalaya#mailbox#_new_loaded', token,
-        \ b:himalaya_mailbox_sources, s:held_ids(), complete, since,
+        \ b:himalaya_mailbox_sources, held, complete, since,
         \ max([1, get(g:, 'goda_himalaya#fetch_new_mail_max_pages', 10)]))
-    let b:himalaya_mailbox_loading = v:false
-    call goda_himalaya#spinner#stop_trailing(bufnr)
+    call s:end_list_request(bufnr)
     echomsg 'himalaya: could not start the request'
   endif
 endfunction
@@ -416,15 +435,13 @@ endfunction
 " goda_himalaya#mailbox_view_new()'s own callback for the above.
 function! goda_himalaya#mailbox#_new_loaded(token, result) abort
   let bufnr = a:token.bufnr
-  if !bufexists(bufnr) || getbufvar(bufnr, 'himalaya_mailbox_request_id', -1) !=# a:token.requestId
+  if !s:current_request(bufnr, a:token.requestId)
     return
   endif
-  call setbufvar(bufnr, 'himalaya_mailbox_loading', v:false)
-  call goda_himalaya#spinner#stop_trailing(bufnr)
+  call s:end_list_request(bufnr)
   if !empty(get(a:result, 'error', ''))
-    " The rows stay: nothing was prepended, so what is drawn is still
-    " exactly this view's own list (the envelope side reports a failed
-    " fetch the same way rather than replacing the list with the error).
+    " The rows stay: nothing was merged in, so what is drawn is still
+    " exactly this view's own list.
     echomsg 'himalaya: fetch new mail failed: ' . a:result.error
     return
   endif
@@ -437,31 +454,14 @@ function! goda_himalaya#mailbox#_new_loaded(token, result) abort
   endif
   if !empty(get(a:result, 'unbounded', []))
     " At least one source could not say where its arrivals stop, so
-    " prepending what did come back would leave a gap under it. Re-merge
-    " everything instead.
-    "
-    " Exactly once, and in ONE window: refresh_all() works entirely off b:
-    " variables, so running it per window would fire a whole fetch per
-    " window and invalidate every source's cache again for each. With the
-    " buffer in no window at all there is nothing to win_execute() against
-    " and the spinner this started would be left ticking forever, so stop
-    " it and leave the rows to the next render.
-    let wins = win_findbuf(bufnr)
-    if empty(wins)
-      " refresh_all() needs a window to run in (it reads b: through the
-      " current buffer and draws into it). Say so rather than drop it in
-      " silence: what is on screen when this view comes back is the list as
-      " it was, and only another fetch will move it on.
-      echomsg 'himalaya: could not bound what arrived; refresh this view when you return to it'
-      call setbufvar(bufnr, 'himalaya_mailbox_needs_render', v:true)
-      return
-    endif
+    " merging what did come back would leave a gap under it. Re-merge
+    " everything instead -- once, by bufnr, however many windows show it.
     echomsg 'himalaya: cannot bound what arrived; refreshing all of it'
-    call win_execute(wins[0], 'call goda_himalaya#mailbox#refresh_all()')
+    call s:refresh_all(bufnr)
     return
   endif
   let envelopes = getbufvar(bufnr, 'himalaya_envelopes')
-  let arrived = get(a:result, 'envelopes', [])
+  let arrived = s:without_gone(bufnr, get(a:result, 'envelopes', []))
   " Deduplicated against what is held, for the same reason the envelope
   " list does it: a boundary row another client removed can let a row
   " already held come back as an arrival.
@@ -479,7 +479,7 @@ function! goda_himalaya#mailbox#_new_loaded(token, result) abort
   " dropped -- there is nothing to compare it against.
   let floor_at = get(a:token, 'floorAt', 0)
   let bounded = !get(a:token, 'complete', v:false) && floor_at > 0
-  let prepend = []
+  let merged = []
   for envelope in arrived
     if has_key(seen, s:staged_key(envelope))
       continue
@@ -488,203 +488,154 @@ function! goda_himalaya#mailbox#_new_loaded(token, result) abort
       continue
     endif
     let seen[s:staged_key(envelope)] = v:true
-    call add(prepend, envelope)
+    call add(merged, envelope)
   endfor
-  " Each window's own CURRENT row, BEFORE the list is replaced below: the
-  " rows stayed on screen for the whole fetch (see the trailing spinner
-  " above), so the cursor may well have moved since a:token.prev was taken.
-  " It has to be read while the buffer text and b:himalaya_envelopes still
-  " agree -- goda_himalaya#mailbox#current() indexes the list by line
-  " number, so asking after the swap would read whatever row the cursor's
-  " OLD line number points at in the NEW list, which is off by exactly the
-  " number of rows about to be prepended.
-  let wins = win_findbuf(bufnr)
-  for winid in wins
-    call win_execute(winid, 'let w:himalaya_mailbox_prev = goda_himalaya#mailbox#current()')
-  endfor
-  call setbufvar(bufnr, 'himalaya_envelopes', s:merge_by_date(prepend, envelopes))
-  if empty(wins)
-    call setbufvar(bufnr, 'himalaya_mailbox_needs_render', v:true)
-    return
-  endif
-  for winid in wins
-    let prev = getwinvar(winid, 'himalaya_mailbox_prev', {})
-    call win_execute(winid, 'call s:render(' . string(prev) . ')')
-  endfor
-  echomsg empty(prepend) ? 'himalaya: no new mail'
-        \ : printf('himalaya: %d new', len(prepend))
+  call s:replace_rows(bufnr, s:merge_by_date(merged, envelopes))
+  echomsg empty(merged) ? 'himalaya: no new mail'
+        \ : printf('himalaya: %d new', len(merged))
 endfunction
 
 " goda_himalaya#mailbox_view_more()'s own callback for goda_himalaya#mailbox#
-" refresh_all()'s own fetch (open included; see the file header). {token} is
-" exactly what that call passed: {bufnr, requestId, prev}. Discarded as
-" stale (not applied) by the same rule as goda_himalaya#mailbox#
-" _more_loaded().
+" refresh_all()'s own fetch (open included). {token} is exactly what that
+" call passed: {bufnr, requestId}. Discarded as stale (not applied) if a
+" later list request has superseded it.
 function! goda_himalaya#mailbox#_reload_loaded(token, result) abort
   let bufnr = a:token.bufnr
-  if !bufexists(bufnr) || getbufvar(bufnr, 'himalaya_mailbox_request_id', -1) !=# a:token.requestId
+  if !s:current_request(bufnr, a:token.requestId)
     return
   endif
-  call setbufvar(bufnr, 'himalaya_mailbox_loading', v:false)
+  call s:end_list_request(bufnr)
   if !empty(get(a:result, 'error', ''))
-    " b:himalaya_mailbox_spinner_active stays true: the error message
-    " goda_himalaya#spinner#fail() leaves in its place is not envelope rows
-    " either, so goda_himalaya#mailbox#current() should still return {}.
+    " The rows already drawn stay; only a later refresh can move them on.
     echomsg 'himalaya: load failed: ' . a:result.error
-    call goda_himalaya#spinner#fail(bufnr, 'himalaya: load failed', a:result.error)
     return
   endif
-  " goda_himalaya#spinner#fail() above would otherwise have done this on the
-  " error path; on success, the real rows s:render() draws below need
-  " the animation actually stopped first, or its own timer, unaware
-  " this just happened, ticks again shortly after and overwrites them
-  " with one more spinner frame.
-  call goda_himalaya#spinner#stop(bufnr)
-  call setbufvar(bufnr, 'himalaya_mailbox_spinner_active', v:false)
-  call setbufvar(bufnr, 'himalaya_envelopes', a:result.envelopes)
   " See goda_himalaya#mailbox_view_more()'s own doc comment for
-  " {exhausted}: skips s:maybe_load_more() ever starting one for a
-  " merged view already known to have nothing more, rather than
-  " refresh_all() unconditionally resetting this to v:false (above) and
-  " leaving the very first CursorMoved after open/reload to discover
-  " that itself, one needless round trip later -- the common case for
-  " a small merged view (e.g. a handful of unseen messages).
+  " {exhausted}: skips s:maybe_load_more() ever starting one for a merged
+  " view already known to have nothing more -- the common case for a small
+  " merged view (e.g. a handful of unseen messages).
   call setbufvar(bufnr, 'himalaya_mailbox_exhausted', get(a:result, 'exhausted', v:false))
-  let wins = win_findbuf(bufnr)
-  if empty(wins)
-    " Not currently shown anywhere to re-render into (see
-    " s:resync_if_stale()'s own check of this flag): b:himalaya_envelopes
-    " was just stashed above for whichever window shows this buffer
-    " next to pick up, but a line-count-only staleness check there
-    " cannot always tell that happened (e.g. the count happens to come
-    " out the same), so flag it explicitly instead of relying on that.
-    call setbufvar(bufnr, 'himalaya_mailbox_needs_render', v:true)
-    return
+  call setbufvar(bufnr, 'himalaya_mailbox_loaded', v:true)
+  call s:replace_rows(bufnr, s:without_gone(bufnr, a:result.envelopes))
+endfunction
+
+" Draws {bufnr} from scratch: its header, then b:himalaya_envelopes, one
+" row per line -- or "(no messages)" once a load has found nothing, and
+" nothing at all before the first one has landed. Needs no window; every
+" window that shows it gets its flag colours, and
+" `User GodaHimalaya:EnvelopesListed` fires in each.
+function! s:draw(bufnr) abort
+  let envelopes = getbufvar(a:bufnr, 'himalaya_envelopes', [])
+  if !empty(envelopes)
+    let lines = map(copy(envelopes), {_, e -> s:render_line(a:bufnr, e)})
+  else
+    let lines = getbufvar(a:bufnr, 'himalaya_mailbox_loaded', v:false) ? ['(no messages)'] : []
   endif
-  for winid in wins
-    call win_execute(winid, 'call s:render(' . string(a:token.prev) . ')')
-    " s:render({})'s own fallback only clamps the cursor to stay in
-    " bounds, which (e.g. right after :delete/append rebuilt the
-    " buffer) is not reliably line 1; force it on a fresh open, or a
-    " reload that found nothing under the cursor to restore onto.
-    if empty(a:token.prev)
-      call win_execute(winid, 'call cursor(1, 1)')
-    endif
+  call setbufvar(a:bufnr, 'himalaya_header_tag', s:tag(a:bufnr))
+  call goda_himalaya#header#replace(a:bufnr, lines)
+  for winid in win_findbuf(a:bufnr)
+    call win_execute(winid, 'call s:highlight_flags()')
+    " A plain `User` autocmd, not a bespoke pub/sub: a listener reads this
+    " buffer's own state rather than being handed a payload, so it fires in
+    " each window showing it, never against whatever buffer is current.
+    call win_execute(winid, 'call s:doautocmd_envelopes_listed()')
   endfor
 endfunction
 
-" Draws b:himalaya_envelopes into the current buffer and restores the
-" cursor (by id/account) onto {prev}, or near wherever it already was if
-" {prev} is {} or no longer there.
-function! s:render(prev) abort
-  let bufnr = bufnr('%')
-  let lines = empty(b:himalaya_envelopes) ? ['(no messages)']
-        \ : map(copy(b:himalaya_envelopes), {_, e -> s:render_line(bufnr, e)})
-  setlocal modifiable
-  silent %delete _
-  call append(0, lines)
-  silent $delete _
-  setlocal nomodifiable
-  let &l:modified = 0
-  call goda_himalaya#flag_color_highlight(b:himalaya_envelopes)
-  call s:restore_cursor(a:prev)
-  " See goda_himalaya#envelope#show_results()' own s:render_all() for why a
-  " plain `User` autocmd rather than a bespoke pub/sub, and why this is
-  " the one place it fires from (the one place real rows get (re)drawn
-  " into a buffer that is actually current). Guarded by exists(): Vim
-  " (unlike Neovim) prints "No matching autocommands" to the message
-  " history on every doautocmd of an event with no listener.
+" Vim (unlike Neovim) prints "No matching autocommands" to the message
+" history on every doautocmd of an event with no listener; this guards
+" that.
+function! s:doautocmd_envelopes_listed() abort
   if exists('#User#GodaHimalaya:EnvelopesListed')
     doautocmd <nomodeline> User GodaHimalaya:EnvelopesListed
   endif
 endfunction
 
-function! s:restore_cursor(prev) abort
-  if !empty(a:prev)
+" Replaces {bufnr}'s rows with {envelopes} and redraws it, every window
+" showing it keeping its cursor on the envelope it was on (by account,
+" mailbox and id: ids are only unique within one mailbox, and this view
+" may merge several) -- read from each window before the swap, since the
+" rows the cursors' line numbers index change with it.
+function! s:replace_rows(bufnr, envelopes) abort
+  let wins = win_findbuf(a:bufnr)
+  let keys = map(copy(wins), {_, w -> s:key_at(a:bufnr, getcurpos(w)[1])})
+  call setbufvar(a:bufnr, 'himalaya_envelopes', a:envelopes)
+  call s:draw(a:bufnr)
+  for i in range(len(wins))
+    call win_execute(wins[i], 'call s:restore_cursor(' . string(keys[i]) . ')')
+  endfor
+endfunction
+
+" The s:staged_key() of the row {bufnr} draws on line {lnum}, or ''.
+function! s:key_at(bufnr, lnum) abort
+  let idx = s:idx(a:lnum)
+  let envelope = idx < 0 ? {} : get(getbufvar(a:bufnr, 'himalaya_envelopes', []), idx, {})
+  return empty(envelope) ? '' : s:staged_key(envelope)
+endfunction
+
+" Puts the cursor on the row whose s:staged_key() is {key}, or, if it is
+" gone, the closest line still in range.
+function! s:restore_cursor(key) abort
+  if !empty(a:key)
     for i in range(len(b:himalaya_envelopes))
-      let e = b:himalaya_envelopes[i]
-      " {account}/{id} alone is not enough: this view may merge several
-      " mailboxes of the same account, and ids (IMAP UIDs) are only
-      " unique within one mailbox -- e.g. INBOX's own id "5" and
-      " Trash's own id "5" would otherwise both match, possibly landing
-      " the cursor on the wrong row's envelope after a reload.
-      if e.id ==# a:prev.id && e.account ==# a:prev.account && e.mailbox ==# a:prev.mailbox
-        call cursor(i + 1, 1)
+      if s:staged_key(b:himalaya_envelopes[i]) ==# a:key
+        call cursor(s:lnum(i), 1)
         return
       endif
     endfor
   endif
-  call cursor(min([line('.'), max([line('$'), 1])]), 1)
+  call s:clamp_cursor()
+endfunction
+
+" Keeps the cursor off the header and inside the buffer.
+function! s:clamp_cursor() abort
+  call cursor(max([min([line('.'), line('$')]), min([s:first_lnum(), line('$')])]), 1)
 endfunction
 
 " Bound to CursorMoved on every mailbox buffer (see goda_himalaya#mailbox#
 " open()). Once the cursor is within g:goda_himalaya#mailbox_load_more_lines
 " (default 5) rows of the last loaded one, starts (asynchronously, see
-" goda_himalaya#mailbox_view_more()) a fetch of one more page per source, so
-" scrolling past what is loaded so far reveals older mail instead of
-" just running out. No-ops while a fetch is already in flight, or once
-" b:himalaya_mailbox_exhausted is already known true -- from THIS
-" open/reload's own initial fetch already coming back exhausted (a
-" small merged view, e.g. a handful of unseen messages, often does;
-" see goda_himalaya#mailbox#_reload_loaded()), or from an earlier
-" load-more's own fetch having found nothing new -- either way until
-" the next goda_himalaya#mailbox#refresh_all().
+" goda_himalaya#mailbox_view_more()) a fetch of one more page per source,
+" saying "loading more..." in the header meanwhile, so scrolling past what
+" is loaded so far reveals older mail instead of just running out.
+" No-ops before the first load has landed, while any list request is
+" already in flight, or once b:himalaya_mailbox_exhausted is known true --
+" until the next goda_himalaya#mailbox#refresh_all().
 function! s:maybe_load_more() abort
   if b:himalaya_mailbox_loading || b:himalaya_mailbox_exhausted
-        \ || get(b:, 'himalaya_mailbox_spinner_active', v:false)
-    " The last check: an open/reload's own full-buffer spinner (or the
-    " frozen error message a failed one left in its place) is showing,
-    " not real envelope rows -- line('$')/line('.') do not actually
-    " describe loaded pages/the cursor's own envelope while that is
-    " true, so starting a load-more here would merge onto content this
-    " buffer is not really looking at yet.
+        \ || !get(b:, 'himalaya_mailbox_loaded', v:false)
     return
   endif
   let threshold = get(g:, 'goda_himalaya#mailbox_load_more_lines', 5)
   if line('.') < line('$') - threshold
     return
   endif
-  let b:himalaya_mailbox_loading = v:true
-  " Specifically a LOAD-MORE, which is the only fetch that counts a page in
-  " advance: goda_himalaya#mailbox#fetch_new_mail() hands that page back when
-  " it supersedes one, and cannot use b:himalaya_mailbox_loading to tell,
-  " having set that itself.
+  let bufnr = bufnr('%')
+  let token = #{bufnr: bufnr, requestId: s:begin_list_request(bufnr, 'loading more...')}
   let b:himalaya_mailbox_loading_more = v:true
-  let b:himalaya_mailbox_request_id += 1
   let b:himalaya_page_count += 1
-  let token = #{bufnr: bufnr('%'), requestId: b:himalaya_mailbox_request_id}
-  call goda_himalaya#spinner#start_trailing(bufnr('%'), 'loading more...')
   if !goda_himalaya#mailbox_view_more('goda_himalaya#mailbox#_more_loaded', token,
         \ b:himalaya_mailbox_sources, b:himalaya_page_count, v:false, b:himalaya_mailbox_page_size)
     " Could not even start (e.g. the RPC call itself failed): undo the
     " bookkeeping above so the next approach to the bottom retries.
-    let b:himalaya_mailbox_loading = v:false
-    let b:himalaya_mailbox_loading_more = v:false
-    let b:himalaya_page_count -= 1
-    call goda_himalaya#spinner#stop_trailing(bufnr('%'))
+    call s:give_back_load_more(bufnr)
+    call s:end_list_request(bufnr)
   endif
 endfunction
 
 " See autoload/goda_himalaya/envelope.vim's own
 " goda_himalaya#envelope#maybe_prefetch_body() for the full doc comment;
-" identical here except for how each row's own account/mailbox is
-" found (this buffer's rows carry their own, unlike envelope.vim's,
-" where it is always this one buffer's own b:himalaya_account/
-" b:himalaya_mailbox) and b:himalaya_mailbox_spinner_active being the
-" right flag to check (this buffer's own, not envelope.vim's
-" b:himalaya_spinner_active).
+" identical here except for how each row's own account/mailbox is found
+" (this buffer's rows carry their own).
 function! s:maybe_prefetch_body() abort
-  if get(b:, 'himalaya_mailbox_spinner_active', v:false)
-    return
-  endif
   let radius = get(g:, 'goda_himalaya#read_prefetch_radius', 3)
-  if radius <= 0
+  if radius <= 0 || !exists('b:himalaya_envelopes')
     return
   endif
   let b:himalaya_prefetched = get(b:, 'himalaya_prefetched', {})
   let items = []
-  for lnum in range(max([1, line('.') - radius]), min([line('$'), line('.') + radius]))
-    let envelope = get(b:himalaya_envelopes, lnum - 1, {})
+  for lnum in range(max([s:first_lnum(), line('.') - radius]), min([line('$'), line('.') + radius]))
+    let envelope = get(b:himalaya_envelopes, s:idx(lnum), {})
     if empty(envelope)
       continue
     endif
@@ -700,98 +651,26 @@ function! s:maybe_prefetch_body() abort
   endif
 endfunction
 
-" goda_himalaya#mailbox_view_more()'s callback, called back (via goda.vim's
-" own Notify mechanism, so asynchronously, on its own timer tick -- see
-" autoload/goda_himalaya.vim's own doc comment) once the background fetch
-" s:maybe_load_more() started finishes. {token} is exactly what that
-" call passed: {bufnr, requestId}. Discarded as stale (not applied) if
-" {bufnr} is no longer a real buffer, or its b:himalaya_mailbox_request_id
-" has moved on (a later load-more or an explicit reload superseded this
-" one) by the time this runs.
+" goda_himalaya#mailbox_view_more()'s callback for the load-more
+" s:maybe_load_more() started. {token} is exactly what that call passed:
+" {bufnr, requestId}. Discarded as stale (not applied) if a later list
+" request has superseded it. The answer is the whole re-merged view, which
+" replaces the rows (by bufnr, so whether or not a window shows it).
 function! goda_himalaya#mailbox#_more_loaded(token, result) abort
   let bufnr = a:token.bufnr
-  if !bufexists(bufnr) || getbufvar(bufnr, 'himalaya_mailbox_request_id', -1) !=# a:token.requestId
+  if !s:current_request(bufnr, a:token.requestId)
     return
   endif
-  call goda_himalaya#spinner#stop_trailing(bufnr)
-  call setbufvar(bufnr, 'himalaya_mailbox_loading', v:false)
-  call setbufvar(bufnr, 'himalaya_mailbox_loading_more', v:false)
+  call s:end_list_request(bufnr)
   if !empty(get(a:result, 'error', ''))
     echomsg 'himalaya: load more failed: ' . a:result.error
     return
   endif
   " See goda_himalaya#mailbox_view_more()'s own doc comment for
   " {exhausted}: the Go side's own authoritative answer for "every
-  " source has nothing more", rather than re-deriving it here from
-  " whether the re-merged total grew past whatever it was before this
-  " call.
+  " source has nothing more".
   call setbufvar(bufnr, 'himalaya_mailbox_exhausted', get(a:result, 'exhausted', v:false))
-  let wins = win_findbuf(bufnr)
-  if empty(wins)
-    " Not currently shown anywhere to re-render into; stash the new
-    " envelopes directly so whichever window re-opens this buffer next
-    " (or the next CursorMoved, once one exists again) sees them. See
-    " s:resync_if_stale()'s own check of this flag for why a line-count
-    " comparison alone cannot always be trusted to notice this happened.
-    call setbufvar(bufnr, 'himalaya_envelopes', a:result.envelopes)
-    call setbufvar(bufnr, 'himalaya_mailbox_needs_render', v:true)
-    return
-  endif
-  " Stashed rather than passed as a string(), the way win_execute()
-  " calls elsewhere in this plugin that need to hand real data across
-  " that boundary (not just a handful of scalars, see s:render()'s own
-  " 'prev' above) all do: a merged view's own envelope count has no
-  " bound, and string()-ing (then win_execute() re-parsing) the whole
-  " thing once per window showing it would do that work for nothing.
-  call setbufvar(bufnr, 'himalaya_mailbox_incoming', a:result.envelopes)
-  for winid in wins
-    call win_execute(winid, 'call s:apply_more_loaded()')
-  endfor
-endfunction
-
-" Run via win_execute() against a window actually showing this buffer
-" (see goda_himalaya#mailbox#_more_loaded(), which stashes the new
-" envelopes into b:himalaya_mailbox_incoming right before calling this
-" into each one); not meant to be called directly.
-function! s:apply_more_loaded() abort
-  let current = goda_himalaya#mailbox#current()
-  let b:himalaya_envelopes = b:himalaya_mailbox_incoming
-  call s:render(current)
-endfunction
-
-" Bound to BufEnter (see goda_himalaya#mailbox#open()): re-renders if the
-" buffer's own text (line('$')) no longer matches b:himalaya_envelopes'
-" own count, i.e. a load-more landed while this buffer had no window to
-" re-render into. {current} passed to s:render() is only a best-effort
-" guess at the cursor's own previous envelope (line('.') against the
-" already-stale text, so possibly the wrong one); s:restore_cursor()
-" itself only uses it to look the envelope back up by id, never to
-" trust its position, so a wrong guess costs at worst a wrong cursor
-" position after re-rendering, never a wrong row/data pairing.
-function! s:resync_if_stale() abort
-  if !exists('b:himalaya_envelopes')
-        \ || get(b:, 'himalaya_mailbox_spinner_active', v:false)
-    " The last check: an open/reload's own spinner (or the frozen error
-    " message a failed one left in its place) is deliberately showing
-    " right now, not b:himalaya_envelopes -- re-rendering over it here
-    " would make it look like a normal, live list again even though
-    " goda_himalaya#mailbox#current() still (correctly) returns {} for it,
-    " silently inviting <CR>/gd/gm/gs to no-op against what looks like
-    " ordinary rows.
-    return
-  endif
-  if !get(b:, 'himalaya_mailbox_needs_render', v:false)
-    " A load-more/reload landing while no window showed this buffer
-    " (see goda_himalaya#mailbox#_more_loaded()/_reload_loaded()) always
-    " sets that flag; falling back to comparing line counts only
-    " covers whatever might still set b:himalaya_envelopes without it.
-    let expected = empty(b:himalaya_envelopes) ? 1 : len(b:himalaya_envelopes)
-    if line('$') ==# expected
-      return
-    endif
-  endif
-  let b:himalaya_mailbox_needs_render = v:false
-  call s:render(goda_himalaya#mailbox#current())
+  call s:replace_rows(bufnr, s:without_gone(bufnr, a:result.envelopes))
 endfunction
 
 " goda_himalaya#envelope#jump_unread()/jump_read()'s goda-himalaya-mailbox
@@ -799,13 +678,16 @@ endfunction
 " (s:jump_by_seen() there) for what happens at either end.
 function! s:jump_by_seen(seen, dir) abort
   if &filetype !=# 'goda-himalaya-mailbox' || !exists('b:himalaya_envelopes')
-        \ || get(b:, 'himalaya_mailbox_spinner_active', v:false)
     return
   endif
-  let idx = line('.') - 1 + a:dir
+  let idx = s:idx(line('.')) + a:dir
+  if idx < 0 && a:dir > 0
+    " From the header, the next one down starts at the first row.
+    let idx = 0
+  endif
   while idx >= 0 && idx < len(b:himalaya_envelopes)
     if (index(b:himalaya_envelopes[idx].flags, 'seen') >= 0) ==# a:seen
-      call cursor(idx + 1, 1)
+      call cursor(s:lnum(idx), 1)
       return
     endif
     let idx += a:dir
@@ -821,34 +703,28 @@ function! goda_himalaya#mailbox#jump_read(dir) abort
 endfunction
 
 " The envelope under the cursor (with its own {account}/{mailbox}), or
-" {} if none -- including while an open/reload's own spinner is still
-" showing (see the file header): the buffer's own text is not envelope
-" rows during that window, so there is nothing real to return yet.
+" {} if none (the cursor on the header, an empty view, or outside this
+" filetype).
 function! goda_himalaya#mailbox#current() abort
   if &filetype !=# 'goda-himalaya-mailbox' || !exists('b:himalaya_envelopes')
-        \ || get(b:, 'himalaya_mailbox_spinner_active', v:false)
     return {}
   endif
-  return get(b:himalaya_envelopes, line('.') - 1, {})
+  let idx = s:idx(line('.'))
+  return idx < 0 ? {} : get(b:himalaya_envelopes, idx, {})
 endfunction
 
-" Opens a read buffer for the envelope under the cursor and marks it
-" seen, locally, in this buffer's own display right away, but only if
-" the underlying server-side mark-seen actually succeeded -- see
-" goda_himalaya#envelope#open_current()'s own doc comment for why. No-op if
-" none.
+" Opens a read buffer for the envelope under the cursor, passing this
+" buffer and row along as goda_himalaya#open()'s own {origin}: the read
+" buffer marks the row seen here itself once its own fetch succeeds (see
+" goda_himalaya#mailbox#mark_seen_locally()), and goda_himalaya#read#next()/
+" prev() step to its neighbours from it. No-op if none.
 function! goda_himalaya#mailbox#open_current() abort
   let envelope = goda_himalaya#mailbox#current()
   if empty(envelope)
     return
   endif
-  let bufnr = bufnr('%')
-  let idx = line('.') - 1
-  let read_bufnr = goda_himalaya#open(envelope.account, envelope.mailbox, envelope.id,
-        \ #{bufnr: bufnr, idx: idx})
-  if getbufvar(read_bufnr, 'himalaya_read_ok', v:false)
-    call goda_himalaya#mailbox#mark_seen_locally(bufnr, idx)
-  endif
+  call goda_himalaya#open(envelope.account, envelope.mailbox, envelope.id,
+        \ #{bufnr: bufnr('%'), idx: s:idx(line('.'))})
 endfunction
 
 " See goda_himalaya#envelope#'s own s:color_relevant_flags for why.
@@ -859,18 +735,52 @@ let s:color_relevant_flags = ['flagged', '$mailflagbit0', '$mailflagbit1', '$mai
 " only, and re-renders just that one line -- see
 " goda_himalaya#envelope#mark_flags_locally()'s own doc comment for why
 " (bufnr, idx) rather than current(). No-op if {idx} is out of range
-" (e.g. the view changed in between; also how a caller that could not
-" find {idx} at all -- s:mark_group_locally() below, passing -1 --
-" safely skips one), neither List actually changes anything, or
-" {bufnr}'s own full-buffer placeholder is showing. Public (not s:) so
-" goda_himalaya#read#flag() can call it too.
+" (e.g. the view changed in between) or nothing actually changes. Public
+" (not s:) so goda_himalaya#read#flag() can call it too.
+" mark_flags_by_id() is the one to use once the list may have changed
+" since {idx} was read.
 function! goda_himalaya#mailbox#mark_flags_locally(bufnr, idx, add_flags, remove_flags) abort
-  if getbufvar(a:bufnr, 'himalaya_mailbox_spinner_active', v:false)
+  if s:apply_flags(a:bufnr, a:idx, a:add_flags, a:remove_flags)
+    call s:rehighlight_if_colored(a:bufnr, a:add_flags + a:remove_flags)
+  endif
+endfunction
+
+" mark_flags_locally() for every row of {bufnr} that is {ids} of
+" {account}/{mailbox}, wherever those rows are by now -- for an operation
+" whose answer comes back in the background, after the view may have
+" grown, shrunk or been refreshed. Rows no longer in it are skipped.
+function! goda_himalaya#mailbox#mark_flags_by_id(bufnr, account, mailbox, ids, add_flags, remove_flags) abort
+  if !bufexists(a:bufnr)
     return
   endif
+  let want = s:key_set(a:account, a:mailbox, a:ids)
+  let envelopes = getbufvar(a:bufnr, 'himalaya_envelopes', [])
+  let changed = v:false
+  for i in range(len(envelopes))
+    if has_key(want, s:staged_key(envelopes[i]))
+      let changed = s:apply_flags(a:bufnr, i, a:add_flags, a:remove_flags) || changed
+    endif
+  endfor
+  if changed
+    call s:rehighlight_if_colored(a:bufnr, a:add_flags + a:remove_flags)
+  endif
+endfunction
+
+" {ids} of {account}/{mailbox} as a set of s:staged_key()s.
+function! s:key_set(account, mailbox, ids) abort
+  let keys = {}
+  for id in a:ids
+    let keys[s:staged_key(#{account: a:account, mailbox: a:mailbox, id: id})] = v:true
+  endfor
+  return keys
+endfunction
+
+" The flag change itself, and the redraw of its one line; whether
+" anything changed.
+function! s:apply_flags(bufnr, idx, add_flags, remove_flags) abort
   let envelopes = getbufvar(a:bufnr, 'himalaya_envelopes', [])
   if a:idx < 0 || a:idx >= len(envelopes)
-    return
+    return v:false
   endif
   let flags = envelopes[a:idx].flags
   let changed = v:false
@@ -887,19 +797,17 @@ function! goda_himalaya#mailbox#mark_flags_locally(bufnr, idx, add_flags, remove
       let changed = v:true
     endif
   endfor
-  if !changed
-    return
+  if changed
+    call s:redraw_line(a:bufnr, a:idx, envelopes[a:idx])
   endif
-  call setbufvar(a:bufnr, '&modifiable', 1)
-  call setbufline(a:bufnr, a:idx + 1, s:render_line(a:bufnr, envelopes[a:idx]))
-  call setbufvar(a:bufnr, '&modifiable', 0)
-  call setbufvar(a:bufnr, '&modified', 0)
-  " A "seen"/"answered" change -- by far the more frequent kind,
-  " firing on every single message opened -- can never actually
-  " change a color; skip re-highlighting (and, since this runs
-  " through win_execute(), re-serializing this view's own, possibly
-  " large, envelope list) for nothing.
-  let touched = map(copy(a:add_flags) + copy(a:remove_flags), {_, f -> tolower(f)})
+  return changed
+endfunction
+
+" A "seen"/"answered" change -- by far the more frequent kind, firing on
+" every single message opened -- can never actually change a color; only
+" re-highlight the whole list when one of {flags} can.
+function! s:rehighlight_if_colored(bufnr, flags) abort
+  let touched = map(copy(a:flags), {_, f -> tolower(f)})
   if !empty(filter(touched, {_, f -> index(s:color_relevant_flags, f) >= 0}))
     for winid in win_findbuf(a:bufnr)
       call win_execute(winid, 'call s:highlight_flags()')
@@ -918,32 +826,92 @@ endfunction
 " goda_himalaya#flag_color_highlight() from this buffer's own
 " b:himalaya_envelopes directly, for a win_execute() caller that does
 " not itself make this buffer current -- avoids string()-serializing
-" (and win_execute() re-parsing) what can be a large list, the way
-" passing it as a literal argument through win_execute() would.
+" (and win_execute() re-parsing) what can be a large list.
 function! s:highlight_flags() abort
   call goda_himalaya#flag_color_highlight(get(b:, 'himalaya_envelopes', []))
 endfunction
 
 " See goda_himalaya#envelope#mark_seen_locally()'s own doc comment for why
-" this is kept as its own name rather than spelling out
-" mark_flag_locally(bufnr, idx, 'seen', v:true) at every call site.
+" this is kept as its own name.
 function! goda_himalaya#mailbox#mark_seen_locally(bufnr, idx) abort
   call goda_himalaya#mailbox#mark_flag_locally(a:bufnr, a:idx, 'seen', v:true)
 endfunction
 
+" Runs an operation on {bufnr}'s rows in the background, saying {label} in
+" its header until it finishes -- see goda_himalaya#envelope#'s own s:run()
+" for the contract ({Start}({Done}) starts it; {Then}({x}) runs after).
+function! s:run(bufnr, label, Start, Then) abort
+  let job = goda_himalaya#header#begin(a:bufnr, a:label)
+  let bufnr = a:bufnr
+  let Then = a:Then
+  if !a:Start({x -> s:finish(bufnr, job, Then, x)})
+    call goda_himalaya#header#end(a:bufnr, job)
+  endif
+endfunction
+
+function! s:finish(bufnr, job, Then, x) abort
+  call goda_himalaya#header#end(a:bufnr, a:job)
+  if bufexists(a:bufnr)
+    call a:Then(a:x)
+  endif
+endfunction
+
+" What the header says while {iana} is being added ({add}) or removed.
+function! s:flag_label(add, iana) abort
+  if a:iana ==# 'seen'
+    return a:add ? 'marking seen...' : 'marking unseen...'
+  elseif a:iana ==# 'flagged'
+    return a:add ? 'flagging...' : 'unflagging...'
+  endif
+  return printf('%s %s...', a:add ? 'adding' : 'removing', a:iana)
+endfunction
+
+" Adds ({add} true) or removes {iana} on every group of {groups} (see
+" s:group_by_mailbox()) in the background, one request per group, and
+" shows the change on each group's rows once ITS request has succeeded,
+" un-staging them when {unstage}. A group that fails leaves its rows (and
+" staging) alone.
+function! s:flag_groups(bufnr, groups, add, iana, unstage) abort
+  let add = a:add
+  let iana = a:iana
+  for g in a:groups
+    call s:flag_group(a:bufnr, g, add ? [iana] : [], add ? [] : [iana], a:unstage,
+          \ s:flag_label(add, iana),
+          \ {grp, Done -> goda_himalaya#flag_async(grp.account, grp.mailbox, add, [iana], grp.ids, Done)})
+  endfor
+endfunction
+
+" One group's flag change: {Request}({group}, {Done}) starts it; on
+" success {add_flags}/{remove_flags} are shown on its rows.
+function! s:flag_group(bufnr, group, add_flags, remove_flags, unstage, label, Request) abort
+  let bufnr = a:bufnr
+  let g = a:group
+  let add_flags = a:add_flags
+  let remove_flags = a:remove_flags
+  let unstage = a:unstage
+  let Request = a:Request
+  call s:run(a:bufnr, a:label, {Done -> Request(g, Done)},
+        \ {ok -> ok ? s:flagged(bufnr, g, add_flags, remove_flags, unstage) : 0})
+endfunction
+
+function! s:flagged(bufnr, group, add_flags, remove_flags, unstage) abort
+  if a:unstage
+    call s:unstage_group(a:bufnr, a:group)
+  endif
+  call goda_himalaya#mailbox#mark_flags_by_id(a:bufnr, a:group.account, a:group.mailbox,
+        \ a:group.ids, a:add_flags, a:remove_flags)
+endfunction
+
 " Toggles flag {iana} ('seen'|'flagged'|'answered'|'draft') on the
-" envelope under the cursor, applying the change locally
-" (mark_flag_locally(), no re-fetch) once the server call itself
-" succeeds. No-op if none.
+" envelope under the cursor, in the background; the row changes once the
+" server has made the change. No-op if none.
 function! goda_himalaya#mailbox#toggle_flag_current(iana) abort
   let envelope = goda_himalaya#mailbox#current()
   if empty(envelope)
     return
   endif
-  let add = index(envelope.flags, a:iana) < 0 ? v:true : v:false
-  if goda_himalaya#flag(envelope.account, envelope.mailbox, add, [a:iana], [envelope.id])
-    call goda_himalaya#mailbox#mark_flag_locally(bufnr('%'), line('.') - 1, a:iana, add)
-  endif
+  call s:flag_groups(bufnr('%'), s:group_by_mailbox([envelope]),
+        \ index(envelope.flags, a:iana) < 0, a:iana, v:false)
 endfunction
 
 " See goda_himalaya#envelope#'s own s:toggle_or_stage_flag() for why.
@@ -963,21 +931,11 @@ function! goda_himalaya#mailbox#toggle_flagged() abort
   call s:toggle_or_stage_flag('flagged')
 endfunction
 
-" {line1}..{line2} (1-based, inclusive)'s own envelopes, grouped by
-" (account, mailbox) -- each group #{account, mailbox, ids}, in
-" first-seen order -- since, unlike goda-himalaya-envelope, a merged view's
-" rows may come from different ones and goda_himalaya#flag()/move()/copy()/
-" delete() are each scoped to a single (account, mailbox) at a time.
-" Skips any line past b:himalaya_envelopes' own end (a stale selection
-" outliving a reload that shrank the list). {line1} clamped to at
-" least 1 first: get()'s own List indexing treats a negative one as
-" counting from the end, so an unset line("'<") (0) would otherwise
-" silently pick up the *last* envelope instead of none -- see
-" goda_himalaya#envelope#'s own s:range_ids() for the same guard.
 " {envelopes}' own grouping by (account, mailbox): one entry
 " #{account, mailbox, ids} per distinct pair, in first-seen order --
-" shared by s:range_groups()/s:staged_groups() below, which only
-" differ in which envelopes they feed into this.
+" since, unlike goda-himalaya-envelope, a merged view's rows may come from
+" different ones and every flag/move/copy/delete request is scoped to a
+" single (account, mailbox). Shared by s:range_groups()/s:staged_groups().
 function! s:group_by_mailbox(envelopes) abort
   let groups = []
   let index_by_key = {}
@@ -992,39 +950,16 @@ function! s:group_by_mailbox(envelopes) abort
   return groups
 endfunction
 
-" {account}/{mailbox}/{id}'s own composite key (s:staged_key()'s own
-" format) -> this buffer's own b:himalaya_envelopes index, for every
-" entry currently loaded. Built once per bulk flag action
-" (goda_himalaya#mailbox#flag_range()/flag_staged()/set_flag_color_range()/
-" set_flag_color_staged()), rather than re-scanning b:himalaya_envelopes
-" once per id, since a merged view's own rows may come from several
-" (account, mailbox) pairs and ids are only unique within one of those.
-function! s:index_by_key() abort
-  let index = {}
-  for i in range(len(b:himalaya_envelopes))
-    let index[s:staged_key(b:himalaya_envelopes[i])] = i
-  endfor
-  return index
-endfunction
-
-" Applies {add_flags}/{remove_flags} (goda_himalaya#mailbox#mark_flags_locally())
-" to every one of {group}'s own ids, using {index} (s:index_by_key())
-" to find each one's current row. An id {index} has no entry for
-" (e.g. it already moved out some other way since this action started)
-" passes -1 through, which mark_flags_locally() itself already treats
-" as out of range and safely no-ops on.
-function! s:mark_group_locally(index, group, add_flags, remove_flags) abort
-  let bufnr = bufnr('%')
-  for id in a:group.ids
-    let key = s:staged_key(#{account: a:group.account, mailbox: a:group.mailbox, id: id})
-    call goda_himalaya#mailbox#mark_flags_locally(bufnr, get(a:index, key, -1), a:add_flags, a:remove_flags)
-  endfor
-endfunction
-
+" {line1}..{line2} (1-based buffer lines, inclusive)'s own envelopes,
+" grouped by (account, mailbox) (s:group_by_mailbox()). Skips the header
+" and any line past b:himalaya_envelopes' own end (a stale selection
+" outliving a refresh that shrank the list); an unset line("'<") (0)
+" contributes nothing -- see goda_himalaya#envelope#'s own s:range_ids()
+" for the same guard.
 function! s:range_groups(line1, line2) abort
   let envelopes = []
-  for lnum in range(max([a:line1, 1]), a:line2)
-    let envelope = get(b:himalaya_envelopes, lnum - 1, {})
+  for lnum in range(max([a:line1, s:first_lnum()]), a:line2)
+    let envelope = get(b:himalaya_envelopes, s:idx(lnum), {})
     if !empty(envelope)
       call add(envelopes, envelope)
     endif
@@ -1042,35 +977,24 @@ function! s:range_accounts(groups) abort
 endfunction
 
 " goda_himalaya#mailbox#toggle_flag_current()'s range equivalent: one
-" goda_himalaya#flag() call per (account, mailbox) group in the selection
-" (see s:range_groups()), applying the change locally to each group
-" that actually succeeds (s:mark_group_locally(), no re-fetch). {add}
-" is explicit, unlike toggle_flag_current()'s own per-envelope
-" inference: a multi-row selection has no single "currently has it or
-" not" to toggle from. No-op if the range is empty.
+" background flag request per (account, mailbox) group in the selection
+" (see s:range_groups()), each group's rows showing the change once its
+" own request succeeds. {add} is explicit, unlike toggle_flag_current()'s
+" own per-envelope inference: a multi-row selection has no single
+" "currently has it or not" to toggle from. No-op if the range is empty.
 function! goda_himalaya#mailbox#flag_range(add, iana, line1, line2) abort
   let groups = s:range_groups(a:line1, a:line2)
-  if empty(groups)
-    return
+  if !empty(groups)
+    call s:flag_groups(bufnr('%'), groups, a:add, a:iana, v:false)
   endif
-  let index = s:index_by_key()
-  for g in groups
-    if goda_himalaya#flag(g.account, g.mailbox, a:add, [a:iana], g.ids)
-      call s:mark_group_locally(index, g, a:add ? [a:iana] : [], a:add ? [] : [a:iana])
-    endif
-  endfor
 endfunction
 
-" Re-renders {bufnr}'s own line {idx}+1 from {envelope} as it is right
-" now -- the "toggle modifiable, setbufline, toggle back" dance every
-" single-line local update here needs around s:render_line(), shared
-" by goda_himalaya#mailbox#stage_at() below and by
-" goda_himalaya#mailbox#download_attachments_staged()/
-" open_in_browser_staged()'s own (nothing about {envelope} itself
-" changes there, just its own staged marker).
+" Re-renders {bufnr}'s own row {idx} from {envelope} as it is right now --
+" the "toggle modifiable, setbufline, toggle back" dance every single-line
+" local update here needs around s:render_line().
 function! s:redraw_line(bufnr, idx, envelope) abort
   call setbufvar(a:bufnr, '&modifiable', 1)
-  call setbufline(a:bufnr, a:idx + 1, s:render_line(a:bufnr, a:envelope))
+  call setbufline(a:bufnr, s:lnum(a:idx), s:render_line(a:bufnr, a:envelope))
   call setbufvar(a:bufnr, '&modifiable', 0)
   call setbufvar(a:bufnr, '&modified', 0)
 endfunction
@@ -1078,18 +1002,12 @@ endfunction
 " Adds ({stage} true) or removes ({stage} false) the envelope at
 " 0-based index {idx} in {bufnr}'s own b:himalaya_envelopes from its
 " own b:himalaya_staged (see the file header), redrawing just that one
-" line -- the same (bufnr, idx)-explicit, current-not-required style
-" goda_himalaya#mailbox#mark_flag_locally() uses, for the same reason: see
-" goda_himalaya#envelope#stage_at()'s own doc comment. No-op if {idx} < 0
-" (s:set_staged() below passes {lnum} - 1; an unset line("'<")/
-" line("'>") read as 0 would otherwise become -1, which get()'s own
-" negative-index-from-the-end List indexing would silently stage/
-" unstage the *last* envelope instead of nothing), {idx} is otherwise
-" out of range, or a full-buffer placeholder (or the error message a
-" failed fetch left in its place) is showing, the buffer's own text
-" not being real envelope rows then.
+" line -- see goda_himalaya#envelope#stage_at()'s own doc comment. No-op
+" if {idx} is out of range (in particular < 0: the header, or an unset
+" line("'<")/line("'>"), which get()'s own negative-index-from-the-end
+" List indexing would otherwise read as the *last* envelope).
 function! goda_himalaya#mailbox#stage_at(bufnr, idx, stage) abort
-  if a:idx < 0 || getbufvar(a:bufnr, 'himalaya_mailbox_spinner_active', v:false)
+  if a:idx < 0
     return
   endif
   let envelopes = getbufvar(a:bufnr, 'himalaya_envelopes', [])
@@ -1112,7 +1030,7 @@ endfunction
 " unstage_range()'s own cursor/range-based entry point: just
 " goda_himalaya#mailbox#stage_at() against this buffer itself.
 function! s:set_staged(lnum, stage) abort
-  call goda_himalaya#mailbox#stage_at(bufnr('%'), a:lnum - 1, a:stage)
+  call goda_himalaya#mailbox#stage_at(bufnr('%'), s:idx(a:lnum), a:stage)
 endfunction
 
 " goda_himalaya#envelope#stage_current()'s equivalent here.
@@ -1146,6 +1064,7 @@ endfunction
 function! goda_himalaya#mailbox#unstage_visual_range() abort
   call goda_himalaya#mailbox#unstage_range(line("'<"), line("'>"))
 endfunction
+
 
 " The distinct (account, mailbox) pairs this mailbox buffer's own
 " b:himalaya_envelopes currently represents: what the finder's global
@@ -1194,36 +1113,20 @@ function! goda_himalaya#mailbox#fulltext_status() abort
   endfor
 endfunction
 
-" Clears b:himalaya_staged without reloading -- see
-" goda_himalaya#envelope#'s own s:clear_staged() for why.
-function! s:clear_staged() abort
-  let b:himalaya_staged = {}
-endfunction
-
 " goda_himalaya#envelope#clear_staged()'s equivalent here: un-stages
-" everything and redraws so every '»' marker disappears. A local
-" s:render() (not goda_himalaya#mailbox#refresh_all()): nothing about
-" b:himalaya_envelopes itself changed, only the staged overlay on top
-" of it, so there is nothing here that actually needs a fresh network
-" fetch -- refresh_all() would start one anyway (wastefully, and leaving a
-" spinner animation running for no reason) every time this runs, which
-" matters since goda-himalaya-account-picker's own s:open_and_close() calls this
-" right before switching the anchor window away to a different
-" mailbox entirely, by which point that fetch's own answer would have
-" nowhere useful to land anyway. No-op if nothing is staged.
+" everything and redraws so every '»' marker disappears, the cursor
+" staying on its envelope. A local redraw, not goda_himalaya#mailbox#
+" refresh_all(): nothing about b:himalaya_envelopes itself changed, only
+" the staged overlay on top of it -- which matters since
+" goda-himalaya-account-picker's own s:open_and_close() calls this right
+" before switching the anchor window away to a different mailbox
+" entirely. No-op if nothing is staged.
 function! goda_himalaya#mailbox#clear_staged() abort
   if &filetype !=# 'goda-himalaya-mailbox' || empty(get(b:, 'himalaya_staged', {}))
     return
   endif
-  call s:clear_staged()
-  " Only the data, while a full-buffer placeholder is showing: the
-  " buffer's own text is not real envelope rows to redraw right now,
-  " and whatever eventually does render them (the in-flight fetch
-  " landing, or s:resync_if_stale()) will show no staged markers
-  " anyway, the dict already being empty.
-  if !get(b:, 'himalaya_mailbox_spinner_active', v:false)
-    call s:render(goda_himalaya#mailbox#current())
-  endif
+  let b:himalaya_staged = {}
+  call s:replace_rows(bufnr('%'), b:himalaya_envelopes)
 endfunction
 
 " This buffer's own currently staged envelopes (see the file header)
@@ -1331,49 +1234,44 @@ function! s:staged_groups() abort
         \ {_, e -> has_key(staged, s:staged_key(e))}))
 endfunction
 
-" Removes {group}'s own ids (account, mailbox, ids) from
-" b:himalaya_staged -- used by the *_staged() actions below to drop
-" only the group(s) that actually succeeded, rather than
-" s:clear_staged()'s blanket clear: a goda_himalaya#flag()/move()/copy()/
-" delete() call is per (account, mailbox) group, so one group's own
-" call can fail while another's succeeds, and the failed one's own
-" envelopes should stay staged for a retry rather than being silently
-" dropped along with everything else just because something else in
-" the same batch happened to succeed.
-function! s:unstage_group(group) abort
-  for id in a:group.ids
-    " s:staged_key(), not a hand-rebuilt "\x01"-joined string: this
-    " must stay byte-for-byte the same key s:staged_key() itself
-    " builds (s:is_staged() and s:staged_groups() both key b:himalaya_staged
-    " by it), or an id this unstages would silently stay marked staged
-    " regardless.
-    let key = s:staged_key(#{account: a:group.account, mailbox: a:group.mailbox, id: id})
-    if has_key(b:himalaya_staged, key)
-      call remove(b:himalaya_staged, key)
+" Removes {group}'s own ids (account, mailbox, ids) from {bufnr}'s
+" b:himalaya_staged and redraws those rows -- what a staged-set action
+" does for each (account, mailbox) group once ITS request has succeeded:
+" one group's request can fail while another's succeeds, and the failed
+" one's envelopes should stay staged for a retry. Only those ids:
+" whatever was staged while the request ran stays staged.
+function! s:unstage_group(bufnr, group) abort
+  let staged = getbufvar(a:bufnr, 'himalaya_staged', {})
+  if empty(staged)
+    return
+  endif
+  let want = s:key_set(a:group.account, a:group.mailbox, a:group.ids)
+  let envelopes = getbufvar(a:bufnr, 'himalaya_envelopes', [])
+  for i in range(len(envelopes))
+    let key = s:staged_key(envelopes[i])
+    if has_key(want, key) && has_key(staged, key)
+      call remove(staged, key)
+      call s:redraw_line(a:bufnr, i, envelopes[i])
     endif
   endfor
+  " Staged rows no longer in the list (moved away meanwhile) go too.
+  for key in keys(want)
+    if has_key(staged, key)
+      call remove(staged, key)
+    endif
+  endfor
+  call setbufvar(a:bufnr, 'himalaya_staged', staged)
 endfunction
 
 " goda_himalaya#mailbox#flag_range()'s staged-set equivalent: one
-" goda_himalaya#flag() call per (account, mailbox) group among the
-" currently staged envelopes, un-staging only the groups that actually
-" succeeded (see s:unstage_group()) and applying the change locally to
-" them (s:mark_group_locally(), no re-fetch) -- unstaging first means
-" each one's own re-render already reflects no longer being staged, in
-" the same pass that applies the flag change. No-op if nothing is
-" staged.
+" background flag request per (account, mailbox) group among the currently
+" staged envelopes; each group is un-staged and shows the change once its
+" own request has succeeded. No-op if nothing is staged.
 function! goda_himalaya#mailbox#flag_staged(add, iana) abort
   let groups = s:staged_groups()
-  if empty(groups)
-    return
+  if !empty(groups)
+    call s:flag_groups(bufnr('%'), groups, a:add, a:iana, v:true)
   endif
-  let index = s:index_by_key()
-  for g in groups
-    if goda_himalaya#flag(g.account, g.mailbox, a:add, [a:iana], g.ids)
-      call s:unstage_group(g)
-      call s:mark_group_locally(index, g, a:add ? [a:iana] : [], a:add ? [] : [a:iana])
-    endif
-  endfor
 endfunction
 
 " Opens a compose buffer replying to the envelope under the cursor.
@@ -1393,20 +1291,62 @@ function! goda_himalaya#mailbox#forward_current() abort
   endif
 endfunction
 
+" Saves the attachments of every one of {envelopes} ({attachment_ids}, all
+" of them when empty -- only meaningful for a single message) to {dir}
+" (himalaya's own configured downloads-dir when empty), in the background,
+" one request per message (a single-message concept, so nothing to batch,
+" whether they share an (account, mailbox) or not). Reports the combined
+" total once all have finished; "0 attachment(s)" is not an error. The
+" messages that succeeded are un-staged when {unstage}.
+function! s:download_envelopes(bufnr, envelopes, attachment_ids, dir, unstage) abort
+  let tally = #{left: len(a:envelopes), total: 0, ok: 0, failed: 0}
+  for e in a:envelopes
+    call s:download_one(a:bufnr, tally, s:group_by_mailbox([e])[0], a:attachment_ids, a:dir, a:unstage)
+  endfor
+endfunction
+
+" One message of s:download_envelopes(), in its own function so that its
+" lambdas close over its own {group} rather than the loop's variable.
+function! s:download_one(bufnr, tally, group, attachment_ids, dir, unstage) abort
+  let bufnr = a:bufnr
+  let tally = a:tally
+  let g = a:group
+  let attachment_ids = a:attachment_ids
+  let dir = a:dir
+  let unstage = a:unstage
+  call s:run(a:bufnr, 'downloading attachments...',
+        \ {Done -> goda_himalaya#download_attachments_async(g.account, g.mailbox, g.ids[0],
+        \   attachment_ids, dir, Done)},
+        \ {n -> s:downloaded(bufnr, tally, g, n, dir, unstage)})
+endfunction
+
+function! s:downloaded(bufnr, tally, group, n, dir, unstage) abort
+  let a:tally.left -= 1
+  if a:n < 0
+    let a:tally.failed += 1
+  else
+    let a:tally.total += a:n
+    let a:tally.ok += 1
+    if a:unstage
+      call s:unstage_group(a:bufnr, a:group)
+    endif
+  endif
+  if a:tally.left > 0
+    return
+  endif
+  echomsg printf('himalaya: saved %d attachment(s)%s%s%s', a:tally.total,
+        \ a:tally.ok + a:tally.failed > 1 ? printf(' from %d message(s)', a:tally.ok) : '',
+        \ empty(a:dir) ? '' : ' to ' . a:dir,
+        \ a:tally.failed > 0 ? printf(' (%d failed)', a:tally.failed) : '')
+endfunction
+
 " goda_himalaya#envelope#download_attachments_current()'s equivalent here.
 " No-op if none.
 function! goda_himalaya#mailbox#download_attachments_current(attachment_ids = [], dir = '') abort
   let envelope = goda_himalaya#mailbox#current()
-  if empty(envelope)
-    return
+  if !empty(envelope)
+    call s:download_envelopes(bufnr('%'), [envelope], a:attachment_ids, a:dir, v:false)
   endif
-  let n = goda_himalaya#download_attachments(envelope.account, envelope.mailbox,
-        \ envelope.id, a:attachment_ids, a:dir)
-  if n < 0
-    return
-  endif
-  echomsg printf('himalaya: saved %d attachment(s)%s', n,
-        \ empty(a:dir) ? '' : ' to ' . a:dir)
 endfunction
 
 " goda_himalaya#envelope#download_attachments_prompt()'s equivalent
@@ -1423,77 +1363,50 @@ function! goda_himalaya#mailbox#download_attachments_prompt() abort
 endfunction
 
 " goda_himalaya#envelope#download_attachments_staged()'s equivalent
-" here. Unlike flag_staged()/move_staged()/..., this needs no
-" s:staged_groups() of its own: each download is already its own
-" single-(account, mailbox) call (there being no way to batch several
-" messages' own attachments into one goda_himalaya#download_attachments()
-" call regardless of whether they share an (account, mailbox) or not),
-" so grouping by it first would buy nothing. No-op if nothing is
-" staged.
+" here. No-op if nothing is staged.
 function! goda_himalaya#mailbox#download_attachments_staged(dir) abort
-  let staged = get(b:, 'himalaya_staged', {})
-  if empty(staged)
-    return
+  let envelopes = goda_himalaya#mailbox#staged_envelopes()
+  if !empty(envelopes)
+    call s:download_envelopes(bufnr('%'), envelopes, [], a:dir, v:true)
   endif
-  let bufnr = bufnr('%')
-  let total = 0
-  let ok_count = 0
-  let failed = 0
-  for i in range(len(b:himalaya_envelopes))
-    let envelope = b:himalaya_envelopes[i]
-    let key = s:staged_key(envelope)
-    if !has_key(staged, key)
-      continue
-    endif
-    let n = goda_himalaya#download_attachments(envelope.account, envelope.mailbox,
-          \ envelope.id, [], a:dir)
-    if n < 0
-      let failed += 1
-      continue
-    endif
-    let total += n
-    let ok_count += 1
-    call remove(staged, key)
-    call s:redraw_line(bufnr, i, envelope)
+endfunction
+
+" Opens the text/html part of every one of {envelopes} in the system's own
+" browser, fetching each in the background; the ones that had one are
+" un-staged when {unstage}.
+function! s:browse_envelopes(bufnr, envelopes, unstage) abort
+  for e in a:envelopes
+    call s:browse_one(a:bufnr, s:group_by_mailbox([e])[0], a:unstage)
   endfor
-  echomsg printf('himalaya: saved %d attachment(s) from %d message(s)%s%s', total, ok_count,
-        \ empty(a:dir) ? '' : ' to ' . a:dir,
-        \ failed > 0 ? printf(' (%d failed)', failed) : '')
+endfunction
+
+" One message of s:browse_envelopes() (see s:download_one() for why a
+" function of its own).
+function! s:browse_one(bufnr, group, unstage) abort
+  let bufnr = a:bufnr
+  let g = a:group
+  let unstage = a:unstage
+  call s:run(a:bufnr, 'opening in the browser...',
+        \ {Done -> goda_himalaya#open_in_browser_async(g.account, g.mailbox, g.ids[0], Done)},
+        \ {ok -> ok && unstage ? s:unstage_group(bufnr, g) : 0})
 endfunction
 
 " goda_himalaya#envelope#open_in_browser_current()'s equivalent here.
-" No-op if none. Always exactly the envelope under the cursor, never
-" the staged set -- see goda_himalaya#mailbox#open_in_browser()'s own
-" doc comment for that dispatch.
+" No-op if none.
 function! goda_himalaya#mailbox#open_in_browser_current() abort
   let envelope = goda_himalaya#mailbox#current()
   if !empty(envelope)
-    call goda_himalaya#open_in_browser(envelope.account, envelope.mailbox, envelope.id)
+    call s:browse_envelopes(bufnr('%'), [envelope], v:false)
   endif
 endfunction
 
 " goda_himalaya#envelope#open_in_browser_staged()'s equivalent here.
 " No-op if nothing is staged.
 function! goda_himalaya#mailbox#open_in_browser_staged() abort
-  let staged = get(b:, 'himalaya_staged', {})
-  if empty(staged)
-    return
+  let envelopes = goda_himalaya#mailbox#staged_envelopes()
+  if !empty(envelopes)
+    call s:browse_envelopes(bufnr('%'), envelopes, v:true)
   endif
-  let bufnr = bufnr('%')
-  let opened = 0
-  for i in range(len(b:himalaya_envelopes))
-    let envelope = b:himalaya_envelopes[i]
-    let key = s:staged_key(envelope)
-    if !has_key(staged, key)
-      continue
-    endif
-    if goda_himalaya#open_in_browser(envelope.account, envelope.mailbox, envelope.id)
-      let opened += 1
-      call remove(staged, key)
-      call s:redraw_line(bufnr, i, envelope)
-    endif
-  endfor
-  echomsg printf('himalaya: opened %d message(s) in the browser', opened)
 endfunction
 
 " goda_himalaya#envelope#open_in_browser()'s equivalent here.
@@ -1505,15 +1418,77 @@ function! goda_himalaya#mailbox#open_in_browser() abort
   endif
 endfunction
 
-" Moves the envelope under the cursor to mailbox {to} in its own
-" account, then reloads. No-op if none.
-function! goda_himalaya#mailbox#move_current(to) abort
-  let envelope = goda_himalaya#mailbox#current()
-  if empty(envelope)
+" Drops every row of {bufnr} whose s:staged_key() is in {keys} (a set) and
+" redraws, fetching nothing: move/delete took them out of their mailbox,
+" so those rows are simply gone. A list request still running is let
+" finish -- it may have read the mailbox before the removal landed, so
+" {keys} are remembered (b:himalaya_mailbox_gone) and kept out of whatever
+" it brings back -- except a load-more, which is superseded instead (its
+" page handed back): its re-merge was computed against rows that are no
+" longer all there. Each window's cursor stays on its line number rather
+" than its envelope, which is usually one of the rows that went.
+function! s:remove_locally(bufnr, keys) abort
+  if empty(a:keys) || !bufexists(a:bufnr)
     return
   endif
-  if goda_himalaya#move(envelope.account, envelope.mailbox, a:to, [envelope.id])
-    call goda_himalaya#mailbox#refresh_all()
+  if getbufvar(a:bufnr, 'himalaya_mailbox_loading_more', v:false)
+    call s:give_back_load_more(a:bufnr)
+    call s:end_list_request(a:bufnr)
+    call setbufvar(a:bufnr, 'himalaya_mailbox_request_id',
+          \ getbufvar(a:bufnr, 'himalaya_mailbox_request_id', 0) + 1)
+  endif
+  call setbufvar(a:bufnr, 'himalaya_mailbox_gone',
+        \ extend(getbufvar(a:bufnr, 'himalaya_mailbox_gone', {}), a:keys))
+  let wins = win_findbuf(a:bufnr)
+  let lnums = map(copy(wins), {_, w -> getcurpos(w)[1]})
+  let keys = a:keys
+  call setbufvar(a:bufnr, 'himalaya_envelopes', filter(copy(getbufvar(a:bufnr, 'himalaya_envelopes', [])),
+        \ {_, e -> !has_key(keys, s:staged_key(e))}))
+  call s:draw(a:bufnr)
+  for i in range(len(wins))
+    call win_execute(wins[i], printf('call cursor(%d, 1)', lnums[i]))
+    call win_execute(wins[i], 'call s:clamp_cursor()')
+    call win_execute(wins[i], 'call s:maybe_load_more()')
+  endfor
+endfunction
+
+" Moves (or deletes, {to} '') every group of {groups} in the background,
+" one request per group, each group's rows dropped from this view (and
+" un-staged) once its own request has succeeded -- no refresh: they are no
+" longer in their mailbox.
+function! s:remove_groups(bufnr, groups, to) abort
+  for g in a:groups
+    call s:remove_group(a:bufnr, g, a:to)
+  endfor
+endfunction
+
+" One group of s:remove_groups() (see s:download_one() for why a function
+" of its own).
+function! s:remove_group(bufnr, group, to) abort
+  let bufnr = a:bufnr
+  let g = a:group
+  let to = a:to
+  if empty(to)
+    let label = len(g.ids) > 1 ? printf('deleting %d messages...', len(g.ids)) : 'deleting...'
+    let Start = {Done -> goda_himalaya#delete_async(g.account, g.mailbox, g.ids, Done)}
+  else
+    let label = printf('moving to %s...', to)
+    let Start = {Done -> goda_himalaya#move_async(g.account, g.mailbox, to, g.ids, Done)}
+  endif
+  call s:run(bufnr, label, Start, {ok -> ok ? s:removed(bufnr, g) : 0})
+endfunction
+
+function! s:removed(bufnr, group) abort
+  call s:unstage_group(a:bufnr, a:group)
+  call s:remove_locally(a:bufnr, s:key_set(a:group.account, a:group.mailbox, a:group.ids))
+endfunction
+
+" Moves the envelope under the cursor to mailbox {to} in its own account,
+" in the background, then drops its row from this view. No-op if none.
+function! goda_himalaya#mailbox#move_current(to) abort
+  let envelope = goda_himalaya#mailbox#current()
+  if !empty(envelope)
+    call s:remove_groups(bufnr('%'), s:group_by_mailbox([envelope]), a:to)
   endif
 endfunction
 
@@ -1533,20 +1508,11 @@ function! goda_himalaya#mailbox#move_range(to, line1, line2) abort
     echomsg 'himalaya: move_range refuses a selection spanning more than one account'
     return
   endif
-  let changed = v:false
-  for g in groups
-    if goda_himalaya#move(g.account, g.mailbox, a:to, g.ids)
-      let changed = v:true
-    endif
-  endfor
-  if changed
-    call goda_himalaya#mailbox#refresh_all()
-  endif
+  call s:remove_groups(bufnr('%'), groups, a:to)
 endfunction
 
 " goda_himalaya#mailbox#move_current()'s staged-set equivalent, with the
-" same single-account restriction as move_range() -- see
-" goda_himalaya#mailbox#flag_staged()'s own doc comment for the rest.
+" same single-account restriction as move_range().
 function! goda_himalaya#mailbox#move_staged(to) abort
   let groups = s:staged_groups()
   if empty(groups)
@@ -1556,16 +1522,7 @@ function! goda_himalaya#mailbox#move_staged(to) abort
     echomsg 'himalaya: move_staged refuses a staged set spanning more than one account'
     return
   endif
-  let changed = v:false
-  for g in groups
-    if goda_himalaya#move(g.account, g.mailbox, a:to, g.ids)
-      let changed = v:true
-      call s:unstage_group(g)
-    endif
-  endfor
-  if changed
-    call goda_himalaya#mailbox#refresh_all()
-  endif
+  call s:remove_groups(bufnr('%'), groups, a:to)
 endfunction
 
 " Moves {to} the staged set if it is non-empty, else the envelope
@@ -1579,18 +1536,25 @@ function! goda_himalaya#mailbox#move(to) abort
   endif
 endfunction
 
+" Sets every group of {groups} to Apple Mail's own colored-flag {color}
+" (see goda_himalaya#set_flag_color()) in the background, one request per
+" group, each group's rows showing it once its own request has succeeded.
+function! s:color_groups(bufnr, groups, color, unstage) abort
+  let [add_flags, remove_flags] = goda_himalaya#flag_color_flags(a:color)
+  let color = a:color
+  for g in a:groups
+    call s:flag_group(a:bufnr, g, add_flags, remove_flags, a:unstage,
+          \ printf('setting flag color %s...', a:color),
+          \ {grp, Done -> goda_himalaya#set_flag_color_async(grp.account, grp.mailbox, grp.ids, color, Done)})
+  endfor
+endfunction
+
 " Sets the envelope under the cursor to Apple Mail's own colored-flag
-" {color} (see goda_himalaya#set_flag_color()), applying the same flag
-" change locally (mark_flags_locally(), no re-fetch) once the server
-" call itself succeeds. No-op if none.
+" {color} in the background. No-op if none.
 function! goda_himalaya#mailbox#set_flag_color_current(color) abort
   let envelope = goda_himalaya#mailbox#current()
-  if empty(envelope)
-    return
-  endif
-  if goda_himalaya#set_flag_color(envelope.account, envelope.mailbox, [envelope.id], a:color)
-    let [add_flags, remove_flags] = goda_himalaya#flag_color_flags(a:color)
-    call goda_himalaya#mailbox#mark_flags_locally(bufnr('%'), line('.') - 1, add_flags, remove_flags)
+  if !empty(envelope)
+    call s:color_groups(bufnr('%'), s:group_by_mailbox([envelope]), a:color, v:false)
   endif
 endfunction
 
@@ -1601,17 +1565,9 @@ endfunction
 " refused the way goda_himalaya#mailbox#move_staged() refuses one).
 function! goda_himalaya#mailbox#set_flag_color_staged(color) abort
   let groups = s:staged_groups()
-  if empty(groups)
-    return
+  if !empty(groups)
+    call s:color_groups(bufnr('%'), groups, a:color, v:true)
   endif
-  let [add_flags, remove_flags] = goda_himalaya#flag_color_flags(a:color)
-  let index = s:index_by_key()
-  for g in groups
-    if goda_himalaya#set_flag_color(g.account, g.mailbox, g.ids, a:color)
-      call s:unstage_group(g)
-      call s:mark_group_locally(index, g, add_flags, remove_flags)
-    endif
-  endfor
 endfunction
 
 " Sets {color} on the staged set if it is non-empty, else the envelope
@@ -1666,6 +1622,28 @@ function! goda_himalaya#mailbox#move_picker_params() abort
   return #{account: envelope.account, exclude: envelope.mailbox}
 endfunction
 
+" Copies every group of {groups} to {to} in the background. The source
+" rows' flags and presence never change from being copied, so all there is
+" to show once a group succeeds is its rows leaving the staged set (when
+" {unstage}).
+function! s:copy_groups(bufnr, groups, to, unstage) abort
+  for g in a:groups
+    call s:copy_group(a:bufnr, g, a:to, a:unstage)
+  endfor
+endfunction
+
+" One group of s:copy_groups() (see s:download_one() for why a function of
+" its own).
+function! s:copy_group(bufnr, group, to, unstage) abort
+  let bufnr = a:bufnr
+  let g = a:group
+  let to = a:to
+  let unstage = a:unstage
+  call s:run(bufnr, printf('copying to %s...', to),
+        \ {Done -> goda_himalaya#copy_async(g.account, g.mailbox, to, g.ids, Done)},
+        \ {ok -> ok && unstage ? s:unstage_group(bufnr, g) : 0})
+endfunction
+
 " goda_himalaya#mailbox#move_range()'s non-destructive equivalent, with the
 " same single-account restriction.
 function! goda_himalaya#mailbox#copy_range(to, line1, line2) abort
@@ -1677,15 +1655,7 @@ function! goda_himalaya#mailbox#copy_range(to, line1, line2) abort
     echomsg 'himalaya: copy_range refuses a selection spanning more than one account'
     return
   endif
-  let changed = v:false
-  for g in groups
-    if goda_himalaya#copy(g.account, g.mailbox, a:to, g.ids)
-      let changed = v:true
-    endif
-  endfor
-  if changed
-    call goda_himalaya#mailbox#refresh_all()
-  endif
+  call s:copy_groups(bufnr('%'), groups, a:to, v:false)
 endfunction
 
 " goda_himalaya#mailbox#move_staged()'s non-destructive equivalent.
@@ -1698,26 +1668,15 @@ function! goda_himalaya#mailbox#copy_staged(to) abort
     echomsg 'himalaya: copy_staged refuses a staged set spanning more than one account'
     return
   endif
-  let changed = v:false
-  for g in groups
-    if goda_himalaya#copy(g.account, g.mailbox, a:to, g.ids)
-      let changed = v:true
-      call s:unstage_group(g)
-    endif
-  endfor
-  if changed
-    call goda_himalaya#mailbox#refresh_all()
-  endif
+  call s:copy_groups(bufnr('%'), groups, a:to, v:true)
 endfunction
 
-" Deletes the envelope under the cursor, then reloads. No-op if none.
+" Deletes the envelope under the cursor in the background, then drops its
+" row from this view. No-op if none.
 function! goda_himalaya#mailbox#delete_current() abort
   let envelope = goda_himalaya#mailbox#current()
-  if empty(envelope)
-    return
-  endif
-  if goda_himalaya#delete(envelope.account, envelope.mailbox, [envelope.id])
-    call goda_himalaya#mailbox#refresh_all()
+  if !empty(envelope)
+    call s:remove_groups(bufnr('%'), s:group_by_mailbox([envelope]), '')
   endif
 endfunction
 
@@ -1725,17 +1684,8 @@ endfunction
 " goda_himalaya#mailbox#flag_range()'s own doc comment for the grouping.
 function! goda_himalaya#mailbox#delete_range(line1, line2) abort
   let groups = s:range_groups(a:line1, a:line2)
-  if empty(groups)
-    return
-  endif
-  let changed = v:false
-  for g in groups
-    if goda_himalaya#delete(g.account, g.mailbox, g.ids)
-      let changed = v:true
-    endif
-  endfor
-  if changed
-    call goda_himalaya#mailbox#refresh_all()
+  if !empty(groups)
+    call s:remove_groups(bufnr('%'), groups, '')
   endif
 endfunction
 
@@ -1743,18 +1693,8 @@ endfunction
 " goda_himalaya#mailbox#flag_staged()'s own doc comment for the grouping.
 function! goda_himalaya#mailbox#delete_staged() abort
   let groups = s:staged_groups()
-  if empty(groups)
-    return
-  endif
-  let changed = v:false
-  for g in groups
-    if goda_himalaya#delete(g.account, g.mailbox, g.ids)
-      let changed = v:true
-      call s:unstage_group(g)
-    endif
-  endfor
-  if changed
-    call goda_himalaya#mailbox#refresh_all()
+  if !empty(groups)
+    call s:remove_groups(bufnr('%'), groups, '')
   endif
 endfunction
 

@@ -90,11 +90,11 @@ endfunction
 " callback, by which point the list window may no longer be current,
 " or even still be the window last active when schedule() was called).
 " Mirrors goda_himalaya#envelope#current()/goda_himalaya#mailbox#current()'s own
-" guards (filetype, spinner-active) exactly, just read via getbufvar()
+" guards (filetype, the header line) exactly, just read via getbufvar()
 " instead of requiring currentness. Returns {} (nothing to preview) if
 " {list_winid} is gone, is not actually a goda-himalaya-envelope/
-" goda-himalaya-mailbox window, or its own spinner/frozen-error placeholder
-" is showing -- otherwise {ft, account, mailbox, envelope}. {account}/
+" goda-himalaya-mailbox window, or its cursor is on no row (the header,
+" say) -- otherwise {ft, account, mailbox, envelope}. {account}/
 " {mailbox} are resolved per filetype, NOT read off the envelope
 " itself: a plain goda-himalaya-envelope row carries neither of its own (see
 " autoload/goda_himalaya/read.vim's s:jump(), the same split for the same
@@ -105,19 +105,13 @@ function! s:target_at(list_winid) abort
   endif
   let bufnr = winbufnr(a:list_winid)
   let ft = getbufvar(bufnr, '&filetype')
-  if ft ==# 'goda-himalaya-envelope'
-    if getbufvar(bufnr, 'himalaya_spinner_active', v:false)
-      return {}
-    endif
-  elseif ft ==# 'goda-himalaya-mailbox'
-    if getbufvar(bufnr, 'himalaya_mailbox_spinner_active', v:false)
-      return {}
-    endif
-  else
+  if ft !=# 'goda-himalaya-envelope' && ft !=# 'goda-himalaya-mailbox'
     return {}
   endif
   let envelopes = getbufvar(bufnr, 'himalaya_envelopes', [])
-  let envelope = get(envelopes, line('.', a:list_winid) - 1, {})
+  " Line 1 is the list's header (goda_himalaya#header#lines()).
+  let idx = line('.', a:list_winid) - 1 - goda_himalaya#header#lines()
+  let envelope = idx < 0 ? {} : get(envelopes, idx, {})
   if empty(envelope)
     return {}
   endif
@@ -162,7 +156,7 @@ function! goda_himalaya#preview#toggle() abort
   call goda_himalaya#preview#schedule()
 endfunction
 
-" Debounces the preview fetch (goda_himalaya#readable() shells out to
+" Debounces the preview fetch (reading a message shells out to
 " himalaya): restarts a short timer on every call, so moving the
 " cursor around only ever fetches for wherever it settles. No-op if
 " this list window has no preview open at all -- cheap, so safe to
@@ -182,49 +176,81 @@ endfunction
 " Timer callback: re-validates both windows by id before doing
 " anything, since the cursor may have moved the list window elsewhere
 " entirely (or both windows may be gone) by the time this actually
-" fires.
+" fires. A message not cached yet is fetched in the background, the
+" preview's header saying "loading..." meanwhile; an answer for an
+" envelope the cursor has since left is dropped (b:himalaya_preview_request
+" on the preview buffer).
 function! s:render(list_winid, preview_winid) abort
   if win_id2win(a:list_winid) ==# 0 || win_id2win(a:preview_winid) ==# 0
     return
   endif
   let target = s:target_at(a:list_winid)
   let preview_bufnr = winbufnr(a:preview_winid)
+  let request = getbufvar(preview_bufnr, 'himalaya_preview_request', 0) + 1
+  call setbufvar(preview_bufnr, 'himalaya_preview_request', request)
+  call s:end_job(preview_bufnr)
   if empty(target)
-    call s:set_preview_lines(preview_bufnr, ['(nothing selected)'])
-  else
-    let list_bufnr = winbufnr(a:list_winid)
-    let cache = getbufvar(list_bufnr, 'himalaya_preview_cache', {})
-    let key = target.account . "\x01" . target.mailbox . "\x01" . target.envelope.id
-    if has_key(cache, key)
-      let msg = cache[key]
-    else
-      let msg = goda_himalaya#readable(target.account, target.mailbox, target.envelope.id, v:false)
-      " Only a SUCCESSFUL fetch is worth caching: goda_himalaya#readable()
-      " returns {} on error (the same convention goda_himalaya#format_readable()
-      " already turns into a "(failed to load this message)" line
-      " below), and caching that would keep showing the failure forever
-      " for this {key}, even past a transient error, until this list
-      " buffer itself is wiped.
-      if !empty(msg)
-        let cache[key] = msg
-        call setbufvar(list_bufnr, 'himalaya_preview_cache', cache)
-      endif
-    endif
-    call s:set_preview_lines(preview_bufnr, goda_himalaya#format_readable(msg))
+    call s:set_preview_lines(preview_bufnr, 'Preview', ['(nothing selected)'])
+    return
   endif
+  let tag = 'Preview  ' . target.account . '/' . target.mailbox
+  let list_bufnr = winbufnr(a:list_winid)
+  let key = target.account . "\x01" . target.mailbox . "\x01" . target.envelope.id
+  let cache = getbufvar(list_bufnr, 'himalaya_preview_cache', {})
+  if has_key(cache, key)
+    call s:show(a:preview_winid, tag, cache[key])
+    return
+  endif
+  call s:set_preview_lines(preview_bufnr, tag, [])
+  call setbufvar(preview_bufnr, 'himalaya_preview_job',
+        \ goda_himalaya#header#begin(preview_bufnr, 'loading...'))
+  let preview_winid = a:preview_winid
+  if !goda_himalaya#async('readable', [target.account, target.mailbox, target.envelope.id, v:false],
+        \ {msg, error -> s:loaded(preview_winid, preview_bufnr, request, list_bufnr, key, tag, msg, error)})
+    call s:end_job(preview_bufnr)
+  endif
+endfunction
+
+function! s:end_job(bufnr) abort
+  let job = getbufvar(a:bufnr, 'himalaya_preview_job', 0)
+  if job
+    call goda_himalaya#header#end(a:bufnr, job)
+    call setbufvar(a:bufnr, 'himalaya_preview_job', 0)
+  endif
+endfunction
+
+function! s:loaded(preview_winid, preview_bufnr, request, list_bufnr, key, tag, msg, error) abort
+  if !bufexists(a:preview_bufnr)
+        \ || getbufvar(a:preview_bufnr, 'himalaya_preview_request', -1) !=# a:request
+    return
+  endif
+  call s:end_job(a:preview_bufnr)
+  let msg = empty(a:error) && a:msg isnot v:null ? a:msg : {}
+  " Only a SUCCESSFUL fetch is worth caching: caching a failure would keep
+  " showing it for {key}, even past a transient error, until the list
+  " buffer itself is wiped.
+  if !empty(msg) && bufexists(a:list_bufnr)
+    let cache = getbufvar(a:list_bufnr, 'himalaya_preview_cache', {})
+    let cache[a:key] = msg
+    call setbufvar(a:list_bufnr, 'himalaya_preview_cache', cache)
+  endif
+  if win_id2win(a:preview_winid) !=# 0 && winbufnr(a:preview_winid) ==# a:preview_bufnr
+    call s:show(a:preview_winid, a:tag, msg)
+  endif
+endfunction
+
+" Draws {msg} (goda_himalaya#format_readable() turns {} into a "failed to
+" load" line) into the preview window, scrolled to its top.
+function! s:show(preview_winid, tag, msg) abort
+  call s:set_preview_lines(winbufnr(a:preview_winid), a:tag, goda_himalaya#format_readable(a:msg))
   call win_execute(a:preview_winid, 'call winrestview(#{topline: 1, lnum: 1})')
 endfunction
 
-" Replaces {bufnr}'s own content with {lines} without needing it
-" current (setbufline()/deletebufline(), not :edit/win_execute -- the
-" same style goda_himalaya#envelope#_more_loaded() already uses for a
-" similarly non-current buffer).
-function! s:set_preview_lines(bufnr, lines) abort
-  call setbufvar(a:bufnr, '&modifiable', 1)
-  silent call deletebufline(a:bufnr, 1, '$')
-  call setbufline(a:bufnr, 1, a:lines)
-  call setbufvar(a:bufnr, '&modifiable', 0)
-  call setbufvar(a:bufnr, '&modified', 0)
+" Replaces {bufnr}'s own content with its header, tagged {tag}, then
+" {lines}, without needing it current.
+function! s:set_preview_lines(bufnr, tag, lines) abort
+  call setbufvar(a:bufnr, 'himalaya_header_tag', a:tag)
+  call goda_himalaya#header#replace(a:bufnr, a:lines)
 endfunction
 
 " Scrolls the preview window's own view by half a page, up ({dir} < 0)

@@ -6,8 +6,8 @@
 " comment for exactly how) and runs it in the background
 " (goda_himalaya#search_async(): himalaya's own search has no bound on how
 " long it takes against a slow backend, so this never blocks), showing
-" an animated placeholder in that buffer meanwhile and, once it lands,
-" pushing the result into it in place (goda_himalaya#envelope#show_results()),
+" so in that buffer's header meanwhile and, once it lands, pushing the
+" result into it in place (goda_himalaya#envelope#show_results()),
 " the same list view the form was opened from; the form itself stays
 " open afterward, so adjusting a field and submitting again is the
 " normal way to refine a search, not a thing to reopen for.
@@ -145,7 +145,8 @@ endfunction
 " query typed for one mailbox around for another); re-rendering for
 " the same one keeps whatever the user already typed, that being the
 " normal way to refine a search rather than a reason to reopen this.
-" The cursor starts at the end of the subject field.
+" Line 1 is the header; the cursor starts at the end of the subject
+" field.
 "
 " Also sets b:himalaya_search_winid back onto {target}'s own buffer
 " (to this window): see the file header for why this exists (one
@@ -188,20 +189,23 @@ function! goda_himalaya#search#render(account, mailbox, target) abort
   " there by then.
   let b:himalaya_search_target_bufnr = target_bufnr
   call setbufvar(target_bufnr, 'himalaya_search_winid', win_getid())
+  " Line 1 is the header (autoload/goda_himalaya/header.vim), the fields
+  " below it. No colon in the tag: build_query() reads every "label:" line.
+  let b:himalaya_header_tag = 'Search  ' . a:account . '/' . a:mailbox
   if !same_context
-    " %delete first: setline() only overwrites lines 1..len(fields),
-    " leaving any further ones (e.g. the user appended one by hand)
-    " sitting below the form untouched otherwise.
-    silent %delete _
-    call setline(1, map(copy(s:fields), {_, f -> s:field_line(f)}))
-    setlocal nomodified
+    " Every line replaced, not just the fields' own: any further ones (e.g.
+    " the user appended one by hand) would sit below the form otherwise.
+    call goda_himalaya#header#replace(bufnr('%'), map(copy(s:fields), {_, f -> s:field_line(f)}))
+  else
+    call goda_himalaya#header#draw(bufnr('%'))
   endif
   augroup himalaya_search_ghost
     autocmd! * <buffer>
     autocmd TextChanged,TextChangedI,InsertLeave <buffer> call s:refresh_ghost_text()
   augroup END
   call s:refresh_ghost_text()
-  call cursor(2, len(getline(2)) + 1)
+  let subject = 2 + goda_himalaya#header#lines()
+  call cursor(subject, len(getline(subject)) + 1)
 endfunction
 
 " Closes {bufnr}'s own attached search window, if it has one open --
@@ -306,30 +310,21 @@ function! goda_himalaya#search#build_query() abort
 endfunction
 
 " Builds this form's own query (goda_himalaya#search#build_query()) and
-" starts it in the background (goda_himalaya#search_async(), no bound on
-" how long it takes against a slow backend), showing an animated
-" placeholder (goda_himalaya#envelope#show_loading()) in
-" b:himalaya_search_target's own goda-himalaya-envelope buffer meanwhile.
-" Once it lands, pushes the result into that buffer in place
-" (goda_himalaya#envelope#show_results()), or, on failure, replaces the
-" placeholder with the error instead (goda_himalaya#spinner#fail()). No-op,
+" starts it in the background (goda_himalaya#envelope#start_search(): no
+" bound on how long it takes against a slow backend) against
+" b:himalaya_search_target's own goda-himalaya-envelope buffer, whose
+" header says so meanwhile and whose rows stay as they are until the
+" results replace them (goda_himalaya#search#_result_loaded()). No-op,
 " with a message, if that window is no longer there (e.g. closed while
-" this form stayed open) -- checked again when the result actually
-" comes back, in case it closed only after this was already in flight.
-" Reuses that buffer's own b:himalaya_load_more_request_id (bumping it
-" here, before starting, the same way goda_himalaya#envelope#refresh_all() bumps
-" it before its own fetch) to recognize a stale answer: one for a
-" buffer already gone, or superseded by a refresh, a load-more, or
-" another search started after this one -- discarded the same way
-" goda_himalaya#envelope#_more_loaded() already discards its own.  Leaves
-" this form open either way.
+" this form stayed open). A later list request on that buffer (a
+" refresh, a load-more, another search) supersedes this one, whose answer
+" is then discarded. Leaves this form open either way.
 function! goda_himalaya#search#submit() abort
   let target = b:himalaya_search_target
   " getwininfo(), not win_id2win(): the latter only ever looks at the
   " current tab page, so a target window reused from a different tab
   " (the user's own config may reuse a search window across tabs)
-  " would wrongly report "gone" even though win_gotoid() below can in
-  " fact still reach it.
+  " would wrongly report "gone" even though it is in fact still there.
   if empty(getwininfo(target))
     echomsg 'himalaya: search target window is gone'
     return
@@ -343,73 +338,23 @@ function! goda_himalaya#search#submit() abort
     echomsg 'himalaya: search target window no longer shows the mailbox this search is for'
     return
   endif
-  let query = goda_himalaya#search#build_query()
-  let account = b:himalaya_search_account
-  let mailbox = b:himalaya_search_mailbox
-  let here = win_getid()
-  call win_gotoid(target)
-  let bufnr = bufnr('%')
-  " goda_himalaya#envelope#invalidate_inflight(), not a direct bump of
-  " b:himalaya_load_more_request_id: that counter and
-  " b:himalaya_loading_more both belong to envelope.vim's own bufnr-keyed
-  " bookkeeping (see its own file header), not something this file
-  " should reach into and rebuild inline -- this goes through its
-  " public API instead, same as goda_himalaya#envelope#show_results_bufnr()
-  " below (goda_himalaya#search#_result_loaded()'s own call into it) already
-  " does for everything else this writes into the target buffer.
-  call goda_himalaya#envelope#invalidate_inflight(bufnr)
-  let request_id = b:himalaya_load_more_request_id
-  " For goda_himalaya#envelope#refresh_all()'s own s:refresh_search()
-  " to re-run this exact query later, after a mutating action on one of
-  " this search's own result rows -- see that function's own comment.
-  let b:himalaya_search_query = query
-  call goda_himalaya#envelope#show_loading(printf('searching %s/%s...', account, mailbox))
-  call win_gotoid(here)
-  let token = #{bufnr: bufnr, requestId: request_id}
-  if !goda_himalaya#search_async('goda_himalaya#search#_result_loaded', token, account, mailbox, query)
-    echomsg 'himalaya: could not start the search'
-    call goda_himalaya#spinner#fail(bufnr, 'himalaya', 'could not start the search')
-  endif
+  call goda_himalaya#envelope#start_search(winbufnr(target), goda_himalaya#search#build_query())
 endfunction
 
-" goda_himalaya#search_async()'s own callback. {token} is exactly what
-" goda_himalaya#search#submit() passed: {bufnr, requestId}. Discarded as
-" stale (not applied) if {bufnr} is no longer a real buffer, or its
-" b:himalaya_load_more_request_id has moved on by the time this runs
-" (see goda_himalaya#search#submit()'s own doc comment for why).
+" goda_himalaya#search_async()'s own callback, for a search started by
+" goda_himalaya#envelope#start_search(). {token} is exactly what that
+" passed: {bufnr, requestId}. Discarded as stale (not applied) if {bufnr}
+" is no longer a real buffer, or a later list request has superseded it.
+" Applied whether or not a window shows {bufnr}
+" (goda_himalaya#envelope#show_results_bufnr() needs none).
 function! goda_himalaya#search#_result_loaded(token, result) abort
-  let bufnr = a:token.bufnr
-  if !bufexists(bufnr) || getbufvar(bufnr, 'himalaya_load_more_request_id', -1) !=# a:token.requestId
+  if !goda_himalaya#envelope#search_current(a:token)
     return
   endif
   if !empty(get(a:result, 'error', ''))
     echomsg 'himalaya: search failed: ' . a:result.error
-    call goda_himalaya#spinner#fail(bufnr, 'himalaya: search failed', a:result.error)
+    call goda_himalaya#envelope#search_failed(a:token)
     return
   endif
-  " Applied via goda_himalaya#envelope#show_results_bufnr() unconditionally
-  " (not goda_himalaya#envelope#show_results(), the plain current-buffer
-  " version, string()'d through win_execute() once per window showing
-  " it -- a search's own result count has no bound, and that would
-  " re-serialize/re-parse the whole thing for nothing): it needs no
-  " window to apply correctly, so this works the same whether {bufnr}
-  " currently has one or not (e.g. the account picker opened something else
-  " into the window this search was for while it was in flight).
-  " Leaving it unapplied in that case would be worse than this, not
-  " merely no better: b:himalaya_spinner_active alone going false
-  " would make the frozen spinner frame still sitting in the buffer's
-  " own text look like real content the moment a window shows it
-  " again (no goda_himalaya#envelope#open() call, and so no refresh,
-  " necessarily happens on the way back, e.g. via <C-^>), with
-  " b:himalaya_envelopes still the pre-search state
-  " underneath it -- exactly the stale text/data mismatch
-  " goda_himalaya#mailbox#_more_loaded()'s own analogous case takes care to
-  " avoid. The one thing show_results_bufnr() itself cannot do without
-  " a window is position the cursor (show_results()'s own closing
-  " cursor(1, 1)); each window actually showing {bufnr} gets that
-  " separately, right after.
-  call goda_himalaya#envelope#show_results_bufnr(bufnr, a:result.envelopes)
-  for winid in win_findbuf(bufnr)
-    call win_execute(winid, 'call cursor(1, 1)')
-  endfor
+  call goda_himalaya#envelope#show_results_bufnr(a:token.bufnr, a:result.envelopes)
 endfunction

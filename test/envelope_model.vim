@@ -62,35 +62,76 @@ function! s:serve(method, args) abort
     return s:window(a:args[2], a:args[4])
   elseif a:method ==# 'listMore'
     let s:m.requests += 1
-    let req = #{cb: a:args[0], token: a:args[1], page: a:args[4], size: a:args[5]}
+    let req = #{cb: a:args[0], token: a:args[1], page: a:args[4], size: a:args[5], held: s:m.hold}
     if s:m.fail_more
       let req.result = #{envelopes: [], error: 'model: listMore failed'}
     elseif s:m.snapshot ==# 'request'
       let req.result = #{envelopes: s:window(req.page, req.size), error: ''}
     endif
     call add(s:m.pending, req)
-    if !s:m.hold
-      call s:deliver()
-    endif
+    return v:true
+  elseif a:method ==# 'async'
+    " goda_himalaya#async(): the method runs when it is delivered, the way
+    " the real one runs in the background after the request returns.
+    call add(s:m.pending, #{cb: a:args[0], token: a:args[1], method: a:args[2],
+          \ args: a:args[3], held: s:m.hold})
     return v:true
   elseif a:method ==# 'delete' || a:method ==# 'move'
     let ids = a:args[-1]
     call filter(s:m.srv, 'index(ids, v:val.id) < 0')
+    return v:true
+  elseif a:method ==# 'flag'
+    let [_, _, add, flags, ids] = a:args
+    for row in s:m.srv
+      if index(ids, row.id) >= 0
+        for f in flags
+          if add && index(row.flags, f) < 0
+            call add(row.flags, f)
+          elseif !add && index(row.flags, f) >= 0
+            call remove(row.flags, index(row.flags, f))
+          endif
+        endfor
+      endif
+    endfor
     return v:true
   endif
   return {}
 endfunction
 let g:GodaFakeRequest = function('s:serve')
 
-function! s:deliver() abort
+" Delivers every pending answer -- or, with {all} false, every one not
+" held back by an operation that wants it to land later. Answers can start
+" further requests, which wait for the next round.
+function! s:deliver(all = v:true) abort
   let pending = s:m.pending
   let s:m.pending = []
   for req in pending
-    if !has_key(req, 'result')
+    if req.held && !a:all
+      call add(s:m.pending, req)
+      continue
+    endif
+    if has_key(req, 'method')
+      try
+        let req.result = #{result: s:serve(req.method, req.args), error: ''}
+      catch
+        let req.result = #{result: v:null, error: v:exception}
+      endtry
+    elseif !has_key(req, 'result')
       let req.result = #{envelopes: s:window(req.page, req.size), error: ''}
     endif
     call call(req.cb, [req.token, req.result])
   endfor
+endfunction
+
+" Delivers until nothing is left in flight but what is held back.
+function! s:drain() abort
+  for round in range(1000)
+    if empty(filter(copy(s:m.pending), '!v:val.held'))
+      return
+    endif
+    call s:deliver(v:false)
+  endfor
+  throw 'model: requests never stop'
 endfunction
 
 " --------------------------------------------------------------------------
@@ -102,8 +143,7 @@ endfunction
 " Deliberately NOT asserted, because the design does not promise them:
 "   - a STALE row disappearing (it stays until refresh_all());
 "   - an arrival showing up before fetch_new_mail() is asked;
-"   - anything while a request is in flight (the trailing spinner line is
-"     in the buffer then, so lines != rows by design);
+"   - anything while a request is in flight;
 "   - where a late-DATED arrival lands on a date-ordered backend: this
 "     mailbox is arrival-ordered. A date-ordered model must exempt the
 "     inserted row from I4/I5 or it will "find" the documented limitation.
@@ -125,19 +165,23 @@ function! s:audit() abort
     let held[id] = 1
     let s:m.max_held = max([s:m.max_held, str2nr(id)])
   endfor
-  " I2 line N+1 <-> envelopes[N]. Protects every cursor action: delete,
-  " move and open all act on the row the cursor's LINE NUMBER indexes.
+  " I2 line 1 is the header, and line N+2 <-> envelopes[N]. Protects every
+  " cursor action: delete, move and open all act on the row the cursor's
+  " LINE NUMBER indexes.
+  if getline(1) !~# '^ model\d\+/INBOX $'
+    return 'I2 line 1 is not the header: ' . string(getline(1))
+  endif
   if empty(ids)
-    if line('$') != 1
+    if line('$') > 2
       return printf('I2 empty list drawn as %d lines', line('$'))
     endif
   else
-    if line('$') != len(ids)
+    if line('$') != len(ids) + 1
       return printf('I2 %d rows, %d lines', len(ids), line('$'))
     endif
     for k in range(len(ids))
-      if stridx(getline(k + 1), b:himalaya_envelopes[k].subject) < 0
-        return printf('I2 line %d does not show row %s', k + 1, ids[k])
+      if stridx(getline(k + 2), b:himalaya_envelopes[k].subject) < 0
+        return printf('I2 line %d does not show row %s', k + 2, ids[k])
       endif
     endfor
   endif
@@ -171,9 +215,24 @@ function! s:audit() abort
       endif
     endfor
   endif
-  " I6 nothing left behind: no fetch marked in flight, no spinner line.
+  " I7 every LIVE row shows the flags it has: a flag change made from here
+  " shows once it has landed, on the row it was made on, wherever that row
+  " has moved to since (nothing else in this model changes a flag).
+  for envelope in b:himalaya_envelopes
+    if has_key(pos, envelope.id)
+      let want = sort(copy(s:m.srv[pos[envelope.id]].flags))
+      if sort(copy(envelope.flags)) !=# want
+        return printf('I7 %s shows flags %s, has %s', envelope.id, string(envelope.flags), string(want))
+      endif
+    endif
+  endfor
+  " I6 nothing left behind: no fetch marked in flight, nothing still
+  " saying it is busy in the header.
   if get(b:, 'himalaya_loading_more', v:false)
     return 'I6 b:himalaya_loading_more still set with nothing in flight'
+  endif
+  if goda_himalaya#header#busy(bufnr('%'))
+    return 'I6 the header still says ' . string(goda_himalaya#header#status(bufnr('%')))
   endif
   return ''
 endfunction
@@ -200,8 +259,14 @@ function! s:apply(op) abort
     endfor
   elseif kind ==# 'ldel'
     if !empty(b:himalaya_envelopes)
-      call cursor(1 + a:op[1] % line('$'), 1)
+      call cursor(2 + a:op[1] % (line('$') - 1), 1)
       call goda_himalaya#envelope#delete_current()
+    endif
+  elseif kind ==# 'lseen'
+    " Toggle seen on a row, the answer landing in the next drain.
+    if !empty(b:himalaya_envelopes)
+      call cursor(2 + a:op[1] % (line('$') - 1), 1)
+      call goda_himalaya#envelope#toggle_seen()
     endif
   elseif kind ==# 'more'
     call s:more()
@@ -219,6 +284,7 @@ function! s:apply(op) abort
     let s:m.hold = 0
     call s:apply(a:op[1])
     call s:deliver()
+    call s:drain()
     let s:m.snapshot = 'request'
   elseif kind ==# 'more-hidden'
     " The answer lands while no window shows the list.
@@ -229,6 +295,7 @@ function! s:apply(op) abort
     enew
     let scratch = bufnr('%')
     call s:deliver()
+    call s:drain()
     execute 'buffer' list
     execute 'bwipeout!' scratch
   elseif kind ==# 'new'
@@ -244,10 +311,12 @@ function! s:apply(op) abort
     else
       call goda_himalaya#envelope#refresh_all()
     endif
+    call s:drain()
     let s:m.fail_list_at = 0
   else
     throw 'model: unknown operation ' . string(a:op)
   endif
+  call s:drain()
 endfunction
 
 let s:seed = 1
@@ -267,8 +336,10 @@ function! s:gen(cfg, nested) abort
     " list's end are the ones that move its boundary.
     let span = s:rnd(2) ? len(b:himalaya_envelopes) + 5 : len(s:m.srv) + 1
     return ['extdel', map(range(1 + s:rnd(a:cfg.burst)), 's:rnd(span)')]
-  elseif r < 64
+  elseif r < 60
     return ['ldel', s:rnd(1000)]
+  elseif r < 64
+    return ['lseen', s:rnd(1000)]
   elseif r < 73
     return ['new']
   elseif r < 77
@@ -296,6 +367,7 @@ function! s:run(total, ps, ops, cfg) abort
   let step = 'open'
   try
     silent call goda_himalaya#envelope#open('model' . s:runs, 'INBOX')
+    call s:drain()
     let list = bufnr('%')
     let why = s:audit()
     let n = 0
@@ -317,6 +389,7 @@ function! s:run(total, ps, ops, cfg) abort
       " the mailbox is on screen (STALE rows may still be there too).
       let step = 'fetch_new_mail + settle'
       silent call goda_himalaya#envelope#fetch_new_mail()
+      call s:drain()
       let why = s:settle()
       if why ==# ''
         let ids = map(copy(b:himalaya_envelopes), 'v:val.id')
@@ -328,6 +401,7 @@ function! s:run(total, ps, ops, cfg) abort
       " O3 after refresh_all() and loading to the end, the list IS the mailbox.
       let step = 'refresh_all + settle'
       silent call goda_himalaya#envelope#refresh_all()
+      call s:drain()
       let why = s:settle()
       if why ==# '' && map(copy(b:himalaya_envelopes), 'v:val.id') !=# map(copy(s:m.srv), 'v:val.id')
         let why = 'O3 the list is not the mailbox after refresh_all()'
@@ -352,6 +426,7 @@ function! s:settle() abort
       break
     endif
     silent call s:more()
+    call s:drain()
     let why = s:audit()
     if why !=# ''
       return why

@@ -14,13 +14,17 @@
 " (and the one entry in whichever window's own buffer history) that the
 " first, direct open already did.
 "
+" Line 1 is the header (autoload/goda_himalaya/header.vim): the message's
+" account/mailbox, saying "loading..." while the message is fetched in the
+" background; the message itself starts on line 2.
+"
 " Buffer-local state: b:himalaya_account, b:himalaya_mailbox, b:himalaya_id,
 " b:himalaya_read_detail (whether the raw/detail view is currently shown),
 " b:himalaya_read_ok (whether the most recent reload()'s own fetch -- and
 " so its own mark-seen request, see reload()'s own comment -- actually
-" succeeded; checked by goda_himalaya#envelope#open_current()/
-" goda_himalaya#mailbox#open_current() before mirroring that seen state into
-" their own list view, rather than assuming it unconditionally),
+" succeeded), b:himalaya_read_request (bumped by every reload(), so an
+" answer for a message this buffer has since moved on from is dropped),
+" b:himalaya_read_job (that reload's header status),
 " b:himalaya_read_origin ({bufnr, idx}, the goda-himalaya-envelope/
 " goda-himalaya-mailbox buffer and 0-based row this was opened from, if any
 " -- see goda_himalaya#read#open()/next()/prev()/close()). {idx} always
@@ -70,30 +74,95 @@ function! goda_himalaya#read#open(account, mailbox, id, origin = {}) abort
 endfunction
 
 " Re-fetches (marking seen) and re-renders the current goda-himalaya-read
-" buffer, in whichever view (readable or detail) is currently shown.
-" Sets b:himalaya_read_ok to whether this fetch actually succeeded --
-" goda_himalaya#read()/goda_himalaya#readable() both already use an empty
-" return ('' / {}) as their own failure sentinel (a real message is
-" never truly empty), so this reuses that rather than needing its own
-" separate error channel. Fires a `User GodaHimalaya:EmailRead` autocmd (a
-" listener reads b:himalaya_account/_mailbox/_id itself, no payload)
-" when it succeeded -- never on failure, there being nothing to call
-" "read" in that case.
+" buffer, in whichever view (readable or detail) is currently shown, in
+" the background: the header says "loading..." meanwhile. Once the message
+" has been fetched -- and so marked seen server-side -- that is mirrored
+" into the list it was opened from, if any (s:mirror_seen()), and a
+" `User GodaHimalaya:EmailRead` autocmd fires (a listener reads
+" b:himalaya_account/_mailbox/_id itself, no payload) -- never on
+" failure, there being nothing to call "read" in that case.
+" b:himalaya_read_ok says which it was.
 function! goda_himalaya#read#reload() abort
   if &filetype !=# 'goda-himalaya-read' || !exists('b:himalaya_id')
     return
   endif
-  if get(b:, 'himalaya_read_detail', v:false)
-    let raw = goda_himalaya#read(b:himalaya_account, b:himalaya_mailbox, b:himalaya_id, v:true)
-    let b:himalaya_read_ok = !empty(raw)
-    call s:set_lines(split(substitute(raw, "\r", '', 'g'), "\n"))
-  else
-    let msg = goda_himalaya#readable(b:himalaya_account, b:himalaya_mailbox, b:himalaya_id, v:true)
-    let b:himalaya_read_ok = !empty(msg)
-    call s:set_lines(goda_himalaya#format_readable(msg))
+  let bufnr = bufnr('%')
+  let b:himalaya_read_request = get(b:, 'himalaya_read_request', 0) + 1
+  let b:himalaya_read_ok = v:false
+  call s:end_job(bufnr)
+  let b:himalaya_header_tag = s:tag(bufnr)
+  call goda_himalaya#header#replace(bufnr, [])
+  let b:himalaya_read_job = goda_himalaya#header#begin(bufnr, 'loading...')
+  let detail = get(b:, 'himalaya_read_detail', v:false)
+  let request = b:himalaya_read_request
+  if !goda_himalaya#async(detail ? 'read' : 'readable',
+        \ [b:himalaya_account, b:himalaya_mailbox, b:himalaya_id, v:true],
+        \ {msg, error -> s:loaded(bufnr, request, detail, msg, error)})
+    call s:end_job(bufnr)
   endif
-  if b:himalaya_read_ok && exists('#User#GodaHimalaya:EmailRead')
+endfunction
+
+" What {bufnr}'s header says: the message's account/mailbox, and which
+" view it is in when not the readable one.
+function! s:tag(bufnr) abort
+  return getbufvar(a:bufnr, 'himalaya_account') . '/' . getbufvar(a:bufnr, 'himalaya_mailbox')
+        \ . (getbufvar(a:bufnr, 'himalaya_read_detail', v:false) ? '  (raw)' : '')
+endfunction
+
+function! s:end_job(bufnr) abort
+  let job = getbufvar(a:bufnr, 'himalaya_read_job', 0)
+  if job
+    call goda_himalaya#header#end(a:bufnr, job)
+    call setbufvar(a:bufnr, 'himalaya_read_job', 0)
+  endif
+endfunction
+
+" reload()'s own answer, for request {request} of {bufnr}.
+function! s:loaded(bufnr, request, detail, msg, error) abort
+  if !bufexists(a:bufnr) || getbufvar(a:bufnr, 'himalaya_read_request', -1) !=# a:request
+    return
+  endif
+  call s:end_job(a:bufnr)
+  if !empty(a:error) || empty(a:msg)
+    echomsg 'himalaya: reading the message failed' . (empty(a:error) ? '' : ': ' . a:error)
+    call goda_himalaya#header#replace(a:bufnr, ['(could not read this message)'])
+    return
+  endif
+  call setbufvar(a:bufnr, 'himalaya_read_ok', v:true)
+  let lines = a:detail ? split(substitute(a:msg, "\r", '', 'g'), "\n")
+        \ : goda_himalaya#format_readable(a:msg)
+  call goda_himalaya#header#replace(a:bufnr, lines)
+  for winid in win_findbuf(a:bufnr)
+    call win_execute(winid, printf('call cursor(%d, 1)', 1 + goda_himalaya#header#lines()))
+  endfor
+  call s:mirror_seen(a:bufnr)
+  for winid in win_findbuf(a:bufnr)[: 0]
+    call win_execute(winid, 'call s:fire_email_read()')
+  endfor
+endfunction
+
+function! s:fire_email_read() abort
+  if exists('#User#GodaHimalaya:EmailRead')
     doautocmd <nomodeline> User GodaHimalaya:EmailRead
+  endif
+endfunction
+
+" Shows the message {bufnr} reads as seen in the list it was opened from,
+" if it is still loaded there: fetching it has just marked it seen
+" server-side, and without this its "N" mark would keep showing until
+" that list happened to be refreshed. Only ever after that fetch
+" succeeded -- otherwise this would show "seen" for a message the server
+" was never told about, which the next refresh would then silently
+" "correct" back.
+function! s:mirror_seen(bufnr) abort
+  let origin = s:locate_in_origin(a:bufnr)
+  if empty(origin)
+    return
+  endif
+  if origin.ft ==# 'goda-himalaya-envelope'
+    call goda_himalaya#envelope#mark_seen_locally(origin.bufnr, origin.idx)
+  elseif origin.ft ==# 'goda-himalaya-mailbox'
+    call goda_himalaya#mailbox#mark_seen_locally(origin.bufnr, origin.idx)
   endif
 endfunction
 
@@ -209,24 +278,14 @@ function! s:jump(dir) abort
   let envelope = envelopes[idx]
   let account = origin_ft ==# 'goda-himalaya-mailbox' ? envelope.account : getbufvar(origin.bufnr, 'himalaya_account')
   let mailbox = origin_ft ==# 'goda-himalaya-mailbox' ? envelope.mailbox : getbufvar(origin.bufnr, 'himalaya_mailbox')
-  let read_bufnr = s:overwrite(account, mailbox, envelope.id,
-        \ #{bufnr: origin.bufnr, idx: idx})
-  " Mirrors the seen state into the origin list right away, same as
-  " goda_himalaya#envelope#open_current()/goda_himalaya#mailbox#open_current() --
-  " and gated the same way, on whether this fetch's own mark-seen
-  " actually succeeded, not unconditionally.
-  if getbufvar(read_bufnr, 'himalaya_read_ok', v:false)
-    if origin_ft ==# 'goda-himalaya-envelope'
-      call goda_himalaya#envelope#mark_seen_locally(origin.bufnr, idx)
-    elseif origin_ft ==# 'goda-himalaya-mailbox'
-      call goda_himalaya#mailbox#mark_seen_locally(origin.bufnr, idx)
-    endif
-  endif
+  " The seen state reaches the origin list once the message has actually
+  " been fetched (see reload()).
+  call s:overwrite(account, mailbox, envelope.id, #{bufnr: origin.bufnr, idx: idx})
   " Keeps a later <C-^>/gO back to the list landing on the same row this
   " navigated to, the same courtesy goda_himalaya#envelope#open_current()'s
   " own cursor position already gives on a plain open.
   for winid in win_findbuf(origin.bufnr)
-    call win_execute(winid, 'call cursor(' . (idx + 1) . ', 1)')
+    call win_execute(winid, 'call cursor(' . (idx + 1 + goda_himalaya#header#lines()) . ', 1)')
   endfor
 endfunction
 
@@ -239,24 +298,24 @@ function! goda_himalaya#read#prev() abort
   call s:jump(-1)
 endfunction
 
-" This message's own position in its own origin list
-" (b:himalaya_read_origin), re-located by identity (see s:jump()'s own
-" comment for why, not just trusted idx) -- {} if there is none, its
+" The position of the message read buffer {bufnr} shows in its own origin
+" list (b:himalaya_read_origin), re-located by identity (see s:jump()'s
+" own comment for why, not just trusted idx) -- {} if there is none, its
 " own list buffer is gone, or this message is no longer loaded there
 " at all. {bufnr, ft, idx} otherwise. Used by flag()/stage()/unstage()
-" below; unlike s:jump(), these have no "fall back to the last known
-" idx" of their own to make sense of -- there being nowhere to jump
-" to, just a specific row to mirror into (or stage) if one still
-" exists.
-function! s:locate_in_origin() abort
-  let origin = get(b:, 'himalaya_read_origin', {})
+" and s:mirror_seen(); unlike s:jump(), these have no "fall back to the
+" last known idx" of their own to make sense of -- there being nowhere to
+" jump to, just a specific row to mirror into (or stage) if one still
+" exists. {bufnr} defaults to the current buffer.
+function! s:locate_in_origin(bufnr = bufnr('%')) abort
+  let origin = getbufvar(a:bufnr, 'himalaya_read_origin', {})
   if empty(origin) || !bufexists(origin.bufnr)
     return {}
   endif
   let envelopes = getbufvar(origin.bufnr, 'himalaya_envelopes', [])
   let ft = getbufvar(origin.bufnr, '&filetype')
-  let idx = s:find_envelope_idx(ft, envelopes,
-        \ b:himalaya_account, b:himalaya_mailbox, b:himalaya_id)
+  let idx = s:find_envelope_idx(ft, envelopes, getbufvar(a:bufnr, 'himalaya_account'),
+        \ getbufvar(a:bufnr, 'himalaya_mailbox'), getbufvar(a:bufnr, 'himalaya_id'))
   if idx < 0
     return {}
   endif
@@ -280,11 +339,12 @@ function! goda_himalaya#read#forward() abort
 endfunction
 
 " Sets ({add} true) or clears ({add} false) flag {iana} on this
-" message, server-side, then mirrors the change into its own origin
-" list's display right away if it still has one loaded (see
-" s:locate_in_origin()) -- the same courtesy mark_seen_locally()-style
-" mirroring already gets elsewhere, generalized to any flag via
-" goda_himalaya#envelope#mark_flag_locally()/goda_himalaya#mailbox#mark_flag_locally().
+" message, server-side and in the background (the header says so
+" meanwhile), then mirrors the change into its own origin list's display
+" if it still has one loaded (see s:locate_in_origin()) -- the same
+" courtesy mark_seen_locally()-style mirroring already gets elsewhere,
+" generalized to any flag via goda_himalaya#envelope#mark_flag_locally()/
+" goda_himalaya#mailbox#mark_flag_locally().
 " An explicit set/clear, not a toggle, unlike a list buffer's own
 " toggle_flag_current(): goda_himalaya#readable()'s own result carries no
 " flags at all, so this buffer has nothing of its own to toggle
@@ -297,10 +357,25 @@ function! goda_himalaya#read#flag(add, iana) abort
   if &filetype !=# 'goda-himalaya-read'
     return
   endif
-  if !goda_himalaya#flag(b:himalaya_account, b:himalaya_mailbox, a:add, [a:iana], [b:himalaya_id])
+  let bufnr = bufnr('%')
+  let add = a:add
+  let iana = a:iana
+  let label = iana ==# 'seen' ? (add ? 'marking seen...' : 'marking unseen...')
+        \ : iana ==# 'flagged' ? (add ? 'flagging...' : 'unflagging...')
+        \ : printf('%s %s...', add ? 'adding' : 'removing', iana)
+  let job = goda_himalaya#header#begin(bufnr, label)
+  if !goda_himalaya#flag_async(b:himalaya_account, b:himalaya_mailbox, add, [iana], [b:himalaya_id],
+        \ {ok -> s:flagged(bufnr, job, ok, iana, add)})
+    call goda_himalaya#header#end(bufnr, job)
+  endif
+endfunction
+
+function! s:flagged(bufnr, job, ok, iana, add) abort
+  call goda_himalaya#header#end(a:bufnr, a:job)
+  if !a:ok || !bufexists(a:bufnr)
     return
   endif
-  let origin = s:locate_in_origin()
+  let origin = s:locate_in_origin(a:bufnr)
   if empty(origin)
     return
   endif
@@ -349,13 +424,21 @@ function! goda_himalaya#read#download_attachments(attachment_ids = [], dir = '')
   if &filetype !=# 'goda-himalaya-read'
     return
   endif
-  let n = goda_himalaya#download_attachments(b:himalaya_account, b:himalaya_mailbox,
-        \ b:himalaya_id, a:attachment_ids, a:dir)
-  if n < 0
-    return
+  let bufnr = bufnr('%')
+  let dir = a:dir
+  let job = goda_himalaya#header#begin(bufnr, 'downloading attachments...')
+  if !goda_himalaya#download_attachments_async(b:himalaya_account, b:himalaya_mailbox,
+        \ b:himalaya_id, a:attachment_ids, a:dir, {n -> s:downloaded(bufnr, job, n, dir)})
+    call goda_himalaya#header#end(bufnr, job)
   endif
-  echomsg printf('himalaya: saved %d attachment(s)%s', n,
-        \ empty(a:dir) ? '' : ' to ' . a:dir)
+endfunction
+
+function! s:downloaded(bufnr, job, n, dir) abort
+  call goda_himalaya#header#end(a:bufnr, a:job)
+  if a:n >= 0
+    echomsg printf('himalaya: saved %d attachment(s)%s', a:n,
+          \ empty(a:dir) ? '' : ' to ' . a:dir)
+  endif
 endfunction
 
 " goda_himalaya#envelope#download_attachments_prompt()'s equivalent here.
@@ -367,8 +450,14 @@ endfunction
 
 " goda_himalaya#envelope#open_in_browser_current()'s goda-himalaya-read equivalent.
 function! goda_himalaya#read#open_in_browser() abort
-  if &filetype ==# 'goda-himalaya-read'
-    call goda_himalaya#open_in_browser(b:himalaya_account, b:himalaya_mailbox, b:himalaya_id)
+  if &filetype !=# 'goda-himalaya-read'
+    return
+  endif
+  let bufnr = bufnr('%')
+  let job = goda_himalaya#header#begin(bufnr, 'opening in the browser...')
+  if !goda_himalaya#open_in_browser_async(b:himalaya_account, b:himalaya_mailbox, b:himalaya_id,
+        \ {_ -> goda_himalaya#header#end(bufnr, job)})
+    call goda_himalaya#header#end(bufnr, job)
   endif
 endfunction
 
@@ -414,7 +503,7 @@ function! goda_himalaya#read#close() abort
   let bufnr = bufnr('%')
   if !empty(origin) && bufexists(origin.bufnr)
     execute 'buffer' origin.bufnr
-    call cursor(origin.idx + 1, 1)
+    call cursor(origin.idx + 1 + goda_himalaya#header#lines(), 1)
   else
     let alt = bufnr('#')
     if alt !=# -1 && alt !=# bufnr && bufexists(alt)
@@ -422,14 +511,4 @@ function! goda_himalaya#read#close() abort
     endif
   endif
   execute 'bwipeout!' bufnr
-endfunction
-
-function! s:set_lines(lines) abort
-  setlocal modifiable
-  silent %delete _
-  call append(0, a:lines)
-  silent $delete _
-  setlocal nomodifiable
-  let &l:modified = 0
-  call cursor(1, 1)
 endfunction

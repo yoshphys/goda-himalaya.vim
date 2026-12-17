@@ -20,7 +20,7 @@ const PluginName = "himalaya"
 // ScriptVersion is the Vim script version this binary goes with (see
 // s:version in autoload/goda_himalaya.vim). Bump both together when they no
 // longer work together.
-const ScriptVersion = 3
+const ScriptVersion = 4
 
 type plugin struct {
 	client   himalayacli.Client
@@ -121,6 +121,7 @@ func (plugin) ScriptVersion() int { return ScriptVersion }
 func (p plugin) Handlers() map[string]sdk.Handler {
 	return map[string]sdk.Handler{
 		"accounts":             sdk.Func0(p.accounts),
+		"async":                sdk.Func4(p.async),
 		"mailboxes":            sdk.Func1(p.mailboxes),
 		"mailboxesAsync":       sdk.Func3(p.mailboxesAsync),
 		"list":                 sdk.Func5(p.list),

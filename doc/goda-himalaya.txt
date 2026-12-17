@@ -50,7 +50,12 @@ Every synchronous call into the Go side (list/read/move/delete/flag/..., most
 of what this plugin does) is bounded by goda.vim's own g:goda#request_timeout
 (default 10000ms); a himalaya invocation slower than that reports failure even
 if it would have succeeded given more time. goda_himalaya#send()/save_draft()
-are the one deliberate exception (see their own doc comments for why).
+are the one deliberate exception (see their own doc comments for why).  What
+the plugin's own buffers do -- loading and refreshing lists, reading, flag/
+move/copy/delete, sending -- mostly runs in the background instead
+(|goda_himalaya#async()| and the other *_async functions), which that timeout
+does not bound; the buffer's header (|goda-himalaya-header|) says what is
+running meanwhile.
 
 ==============================================================================
 FUNCTIONS					*goda-himalaya-functions*
@@ -298,11 +303,12 @@ goda_himalaya#flag_color_highlight({envelopes})
 	Re-applies |goda_himalaya#flag_color()|'s own highlight groups to the
 	current window: one window-match per flagged-and-colored envelope
 	among {envelopes} (in the same order they were just rendered, 1 line
-	each). Not normally called directly -- |goda-himalaya-envelope|'s/
-	|goda-himalaya-mailbox|'s own rendering already calls this on every
-	(re-)render, including a BufWinEnter re-apply for a buffer shown in a
-	fresh window (matches are window-local, unlike the buffer's own
-	already-correct text).
+	each, starting right below the header line,
+	|goda_himalaya#header#lines()|). Not normally called directly --
+	|goda-himalaya-envelope|'s/|goda-himalaya-mailbox|'s own rendering
+	already calls this on every (re-)render, including a BufWinEnter
+	re-apply for a buffer shown in a fresh window (matches are
+	window-local, unlike the buffer's own already-correct text).
 
 goda_himalaya#open_default()			*goda_himalaya#open_default()*
 	Opens whichever mailbox goda_himalaya#config()'s own default_mailbox
@@ -621,6 +627,15 @@ goda_himalaya#open_in_browser({account}, {mailbox}, {id} [, {mark_seen}])
 	`start`, platform-detected) -- this plugin renders no HTML itself.
 	No-op, with a message, if the message has no HTML part.
 
+goda_himalaya#open_in_browser_async({account}, {mailbox}, {id}, {Callback}
+	[, {mark_seen}])		*goda_himalaya#open_in_browser_async()*
+	|goda_himalaya#open_in_browser()|'s background counterpart: the HTML
+	part is fetched without holding Vim up, then opened.
+	{Callback}({ok}) runs once it has been handed to the browser ({ok}
+	true), or there turned out to be nothing to open or the fetch failed
+	({ok} false, the message already given).  Returns false, {Callback}
+	then never called, when it could not even be started.
+
 goda_himalaya#download_attachments({account}, {mailbox}, {id}
 	[, {attachment_ids} [, {dir}]])	*goda_himalaya#download_attachments()*
 	Saves message {id}'s own attachments ({attachment_ids}, all of
@@ -631,8 +646,18 @@ goda_himalaya#download_attachments({account}, {mailbox}, {id}
 	or -1 on failure. A name colliding with an existing file in the
 	destination is suffixed by himalaya itself rather than overwritten.
 
+goda_himalaya#download_attachments_async({account}, {mailbox}, {id},
+	{attachment_ids}, {dir}, {Callback})
+				*goda_himalaya#download_attachments_async()*
+	|goda_himalaya#download_attachments()|'s background counterpart
+	({attachment_ids}/{dir} not optional here; pass [] and '' for the
+	defaults).  {Callback}({n}) gets how many were saved, or -1 on
+	failure (already reported).  Returns false, {Callback} then never
+	called, when it could not even be started.
+
 goda_himalaya#open({account}, {mailbox}, {id} [, {origin}])	*goda_himalaya#open()*
-	Opens a read buffer for message {id} and marks it seen. {origin}
+	Opens a read buffer for message {id} and marks it seen (fetched in
+	the background, see |goda-himalaya-read|). {origin}
 	(optional), when given, is {bufnr, idx}: the goda-himalaya-envelope/
 	goda-himalaya-mailbox buffer and 0-based row this was opened from,
 	letting |goda_himalaya#read#next()|/|goda_himalaya#read#prev()| step
@@ -718,6 +743,47 @@ goda_himalaya#delete({account}, {mailbox}, {ids})	*goda_himalaya#delete()*
 	index -- see auto_index_max_ids there for what happens past a certain
 	number of {ids}.
 
+goda_himalaya#async({method}, {args}, {Callback})	*goda_himalaya#async()*
+	Runs the Go side's {method} with {args} (a List, exactly what
+	goda#request('himalaya', {method}, ...) would take) in the
+	background and returns at once: true once it is running, false (the
+	error printed) when it could not even be started, {Callback} then
+	never called.  {Callback}({result}, {error}) is called when it
+	finishes: {result} what the method answered and {error} '' on
+	success, or v:null and the error message on failure.  Errors are
+	left to {Callback} to report.  The Go side's "async" handler runs
+	any other handler this way, so no operation needs an asynchronous
+	twin of its own; the *_async functions below are thin wrappers over
+	this.
+
+goda_himalaya#flag_async({account}, {mailbox}, {add}, {flags}, {ids}, {Callback})
+						*goda_himalaya#flag_async()*
+goda_himalaya#set_flag_color_async({account}, {mailbox}, {ids}, {color}, {Callback})
+					*goda_himalaya#set_flag_color_async()*
+goda_himalaya#move_async({account}, {from}, {to}, {ids}, {Callback})
+						*goda_himalaya#move_async()*
+goda_himalaya#copy_async({account}, {from}, {to}, {ids}, {Callback})
+						*goda_himalaya#copy_async()*
+goda_himalaya#delete_async({account}, {mailbox}, {ids}, {Callback})
+						*goda_himalaya#delete_async()*
+goda_himalaya#send_async({draft}, {Callback})	*goda_himalaya#send_async()*
+goda_himalaya#save_draft_async({draft}, {Callback})
+						*goda_himalaya#save_draft_async()*
+	The background (|goda_himalaya#async()|) counterparts of
+	|goda_himalaya#flag()|, |goda_himalaya#set_flag_color()|,
+	|goda_himalaya#move()|, |goda_himalaya#copy()|,
+	|goda_himalaya#delete()|, |goda_himalaya#send()| and
+	|goda_himalaya#save_draft()|, same arguments plus {Callback}.  Each
+	returns at once -- false when it could not even be started,
+	{Callback} then never called -- and calls {Callback}({ok}) when the
+	operation finishes, {ok} true on success.  A failure is reported
+	(echoed as an error) by the function itself, so {Callback} only has
+	to act on the outcome.  The follow-ups of the synchronous versions
+	happen here too, after a success: the auto_index follow-up of a move
+	or delete, and set_flag_color_async()'s removal-then-addition order.
+	send_async()/save_draft_async() are not timed out, the same as
+	send()/save_draft().
+
 ------------------------------------------------------------------------------
 Events						*goda-himalaya-events*
 
@@ -725,37 +791,56 @@ Plain `User` autocmds (`:help User`), not a bespoke pub/sub: a listener
 reads the firing buffer's own state (b:himalaya_account and friends, see
 each buffer type's own doc) rather than being handed a payload --
 `autocmd User GodaHimalaya:EnvelopesListed call s:on_listed()`, no different
-from any other autocmd. Fired synchronously, in the buffer whose state
-just changed.
+from any other autocmd. Fired in the buffer whose state just changed, made
+current through a window showing it (win_execute()) -- so not at all while no
+window shows it, which, with most work now landing in the background, can be
+the case.
 
 	GodaHimalaya:EnvelopesListed
 				A goda-himalaya-envelope or
 				goda-himalaya-mailbox buffer's own envelope
 				rows were just (re)drawn into it (reload,
 				refresh, a landed search or load-more, ...).
-				Fired only when there was a real, current
-				buffer to draw into --
-				|goda_himalaya#envelope#show_results_bufnr()|'s
-				own no-window path does not fire it.
-	GodaHimalaya:EmailRead	A goda-himalaya-read buffer's own fetch just
-				succeeded (never on failure -- see
+				Fired once per window showing that buffer.
+	GodaHimalaya:EmailRead	A goda-himalaya-read buffer's own background
+				fetch just succeeded (never on failure -- see
 				|goda_himalaya#read#reload()|).
 	GodaHimalaya:ComposeOpened
-				A goda-himalaya-compose buffer was just opened
-				(compose, reply, or forward alike; never when
-				the underlying draft itself failed to load).
+				A goda-himalaya-compose buffer's draft has
+				just been filled in, once its background fetch
+				landed (compose, reply, or forward alike;
+				never when the underlying draft itself failed
+				to load).
 
 ------------------------------------------------------------------------------
 Envelope-list buffer				*goda-himalaya-envelope*
 
 One buffer per (account, mailbox), filetype |goda-himalaya-envelope|.
-Envelopes load a page at a time, fetching and appending the next one as the
-cursor nears the bottom (see |g:goda_himalaya#envelope_prefetch_margin|), in
-the background (|goda_himalaya#list_more()|, so Vim does not block while it
-runs), a trailing |goda-himalaya-spinner| placeholder appended right after the
-last loaded row meanwhile. The cursor starts on the first (newest) line.
-Defines no keymaps. Fires |goda-himalaya-events|' own
-GodaHimalaya:EnvelopesListed whenever its rows are (re)drawn.
+Line 1 is the header (|goda-himalaya-header|), tagged "{account}/{mailbox}"
+(plus "  search: {query}" while search results are shown); envelope N
+(0-based) is on line N+2.  Envelopes load a page at a time, fetching and
+appending the next one as the cursor nears the bottom (see
+|g:goda_himalaya#envelope_prefetch_margin|).  Every list request -- opening,
+|goda_himalaya#envelope#refresh_all()|,
+|goda_himalaya#envelope#fetch_new_mail()|, loading more, a search -- runs in
+the background, the header saying "loading...", "refreshing...", "fetching
+new mail...", "loading more..." or "searching..." meanwhile; the rows already
+drawn stay on screen and usable until the answer replaces them, and
+"(no messages)" is drawn only once a load has actually found nothing.  A new
+list request supersedes one still in flight, whose answer is then dropped.
+The cursor starts on the first (newest) row.  Defines no keymaps.  Fires
+|goda-himalaya-events|' own GodaHimalaya:EnvelopesListed whenever its rows
+are (re)drawn.
+
+Actions on rows (toggling seen/flagged, a flag color, move, copy, delete,
+downloading attachments, opening in the browser) run in the background too:
+the call (and so the action menu) returns at once, the header shows the
+action's own label ("flagging...", "moving to {to}...", ...) while it runs,
+and the rows change only once the server has made the change.  A move or
+delete drops the rows locally rather than reloading the list (a refresh still
+in flight is let finish, without bringing those rows back); a copy changes
+nothing on screen beyond un-staging.  An action that fails leaves its rows,
+and their staging, as they were.
 
 Each row's own leftmost character is '»' when it is staged (see
 |goda_himalaya#envelope#stage_current()|), else blank -- butting directly
@@ -769,8 +854,10 @@ resolves to one. The sender column right after that is
 Buffer-local: b:himalaya_staged ({key: true}, see
 |goda_himalaya#envelope#stage_current()|) -- independent of what
 fetch_new_mail()/refresh_all()/load-more currently have loaded (none of them
-ever reset it), cleared only by a successful *_staged() action below
-(|goda_himalaya#envelope#clear_staged()|) or by an explicit,
+ever reset it).  A *_staged() action below un-stages the rows it acted on
+once it has succeeded (anything staged while it ran stays staged); the whole
+set is cleared only by |goda_himalaya#envelope#clear_staged()| or by an
+explicit,
 |goda-himalaya-account-picker|-driven switch to a different mailbox -- not simply
 by leaving this buffer, which would also drop it just from opening a
 message to read.
@@ -790,28 +877,31 @@ g:goda_himalaya#read_prefetch_radius
 	loading more ROWS, not message bodies.
 
 goda_himalaya#envelope#open({account}, {mailbox})	*goda_himalaya#envelope#open()*
-	Opens (or reuses) the envelope-list buffer, fetches its first page,
-	and renders it with the cursor on its first line.
+	Opens (or reuses) the envelope-list buffer and starts loading it in
+	the background (|goda_himalaya#envelope#refresh_all()|): a fresh
+	buffer shows only its header, "loading...", until the first rows
+	land.  Returns the buffer number.
 
 goda_himalaya#envelope#fetch_new_mail()
 					*goda_himalaya#envelope#fetch_new_mail()*
-	Fetches whatever arrived above this list's own first row and prepends
-	it, leaving every row already loaded where it is and the cursor on
-	the envelope it was on.  Pages forward from page 1 until the first
-	row it finds that this buffer already holds, and keeps only what sat
-	above that, so the cost follows how much new mail there is rather
-	than how far down the list the cursor has gone.  Reports how many arrived, or that none did.
-	If that row is not in the first
-	|g:goda_himalaya#fetch_new_mail_max_pages| pages -- moved, deleted or
-	expunged from another client, so there is no boundary to stop at --
-	|goda_himalaya#envelope#refresh_all()| takes over instead.  On a
-	|goda-himalaya-search| result it re-runs that search, whose rows are
-	not a prefix of the mailbox at all.
+	Fetches whatever arrived above this list's own first row, in the
+	background, and prepends it, leaving every row already loaded where it
+	is and every window's cursor on the envelope it was on.  Pages forward
+	from page 1 until the first row it finds that this buffer already
+	holds, and keeps only what sat above that, so the cost follows how
+	much new mail there is rather than how far down the list the cursor
+	has gone.  Reports how many arrived, or that none did. If that row is
+	not in the first |g:goda_himalaya#fetch_new_mail_max_pages| pages --
+	moved, deleted or expunged from another client, so there is no
+	boundary to stop at -- |goda_himalaya#envelope#refresh_all()| takes
+	over instead.  On a |goda-himalaya-search| result it re-runs that
+	search, whose rows are not a prefix of the mailbox at all.
 
 goda_himalaya#envelope#refresh_all()	*goda_himalaya#envelope#refresh_all()*
-	Re-fetches every page this buffer currently covers, bypassing the
-	cache, and re-renders with the cursor back on the envelope it was on
-	if that is still there.  Unlike
+	Re-fetches every page this buffer currently covers, in the
+	background, bypassing the cache, and re-renders with every window's
+	cursor back on the envelope it was on if that is still there; the
+	rows already drawn stay until then.  Unlike
 	|goda_himalaya#envelope#fetch_new_mail()| this also picks up what
 	changed in rows already loaded -- flags set from another client,
 	messages that left the mailbox -- at the cost of re-fetching all of
@@ -842,10 +932,10 @@ goda_himalaya#envelope#maybe_load_more()
 	Starts a background fetch (|goda_himalaya#list_more()|) of the next
 	not-yet-loaded page once the cursor is within
 	|g:goda_himalaya#envelope_prefetch_margin| lines of the end of what is
-	loaded, appending it once it comes back. No-op otherwise, if there is
-	no more, a fetch is already underway, or a full-buffer
-	|goda-himalaya-spinner| (or the error message a failed fetch left in
-	its place) is currently showing instead of real envelope rows. Called
+	loaded, appending it once it comes back ("loading more..." in the
+	header meanwhile). No-op otherwise, if there is no more, the first
+	load has not landed yet, or any list request (a refresh, a fetch of
+	new mail, a search, another load-more) is already underway. Called
 	on CursorMoved; not meant to be bound to a key.
 
 goda_himalaya#envelope#maybe_prefetch_body()
@@ -856,9 +946,8 @@ goda_himalaya#envelope#maybe_prefetch_body()
 	cursor not already warmed over this buffer's own lifetime -- so a
 	later |goda-himalaya-preview| (or any other markSeen=false read) of
 	one of these finds it already fetched. No-op once
-	|g:goda_himalaya#read_prefetch_radius| is 0 or below, or a full-buffer
-	|goda-himalaya-spinner| is currently showing. Called on CursorMoved;
-	not meant to be bound to a key.
+	|g:goda_himalaya#read_prefetch_radius| is 0 or below. Called on
+	CursorMoved; not meant to be bound to a key.
 
 goda_himalaya#envelope#open_finder()		*goda_himalaya#envelope#open_finder()*
 	Opens the finder (|goda_himalaya#finder#open()|) over this buffer's
@@ -876,15 +965,16 @@ goda_himalaya#envelope#fulltext_status()	*goda_himalaya#envelope#fulltext_status
 	(|goda_himalaya#fulltext_status_message()|).
 
 goda_himalaya#envelope#current()			*goda_himalaya#envelope#current()*
-	The envelope dict under the cursor, or {} if none.
+	The envelope dict under the cursor, or {} if none (including the
+	cursor on the header line).
 
 goda_himalaya#envelope#open_current()		*goda_himalaya#envelope#open_current()*
-	Opens a read buffer for the envelope under the cursor and marks it
-	seen, locally, in this buffer's own display right away (not only
-	server-side, which |goda_himalaya#open()|'s own markSeen already does)
-	-- but only once that server-side mark-seen has actually succeeded
-	(b:himalaya_read_ok on the opened read buffer, see
-	|goda-himalaya-read|), not unconditionally.
+	Opens a read buffer for the envelope under the cursor, passing this
+	buffer and row as its {origin} (|goda_himalaya#open()|).  The read
+	buffer itself shows the message as seen in this list once its
+	background fetch has marked it seen server-side (see
+	|goda-himalaya-read|) -- never before, and never if that fetch
+	failed.
 
 goda_himalaya#envelope#reply_current()		*goda_himalaya#envelope#reply_current()*
 	Opens a compose buffer replying to the envelope under the cursor
@@ -895,8 +985,9 @@ goda_himalaya#envelope#forward_current()	*goda_himalaya#envelope#forward_current
 
 goda_himalaya#envelope#toggle_flag_current({iana})
 						*goda_himalaya#envelope#toggle_flag_current()*
-	Toggles flag {iana} on the envelope under the cursor, applying the
-	change locally (no re-fetch) once the server call itself succeeds.
+	Toggles flag {iana} on the envelope under the cursor, in the
+	background, applying the change locally (no re-fetch) once the
+	server call itself succeeds.
 
 goda_himalaya#envelope#toggle_seen()		*goda_himalaya#envelope#toggle_seen()*
 	|goda_himalaya#envelope#flag_staged()| (adding "seen") on the staged
@@ -924,9 +1015,9 @@ goda_himalaya#envelope#move({to})			*goda_himalaya#envelope#move()*
 goda_himalaya#envelope#set_flag_color_current({color})
 					*goda_himalaya#envelope#set_flag_color_current()*
 	Sets the envelope under the cursor to |goda_himalaya#flag_color()|'s
-	own colored-flag {color} (see |goda_himalaya#set_flag_color()|),
-	applying the change locally (no re-fetch) once the server call
-	itself succeeds. No-op if none.
+	own colored-flag {color} (see |goda_himalaya#set_flag_color()|), in
+	the background, applying the change locally (no re-fetch) once the
+	server call itself succeeds. No-op if none.
 
 goda_himalaya#envelope#set_flag_color_staged({color})
 					*goda_himalaya#envelope#set_flag_color_staged()*
@@ -1056,11 +1147,11 @@ goda_himalaya#envelope#clear_staged()		*goda_himalaya#envelope#clear_staged()*
 goda_himalaya#envelope#flag_staged({add}, {iana})
 						*goda_himalaya#envelope#flag_staged()*
 	|goda_himalaya#envelope#toggle_flag_current()|'s staged-set equivalent:
-	one |goda_himalaya#flag()| call covering every currently staged
-	envelope, then clears the staged set and applies the change
-	locally to each one (no re-fetch). {add} is explicit, same reason
-	as |goda_himalaya#envelope#flag_range()|'s own. No-op if nothing is
-	staged.
+	one background |goda_himalaya#flag_async()| call covering every
+	currently staged envelope; once it succeeds, those are un-staged and
+	the change is applied locally to each one (no re-fetch). {add} is
+	explicit, same reason as |goda_himalaya#envelope#flag_range()|'s own.
+	No-op if nothing is staged.
 
 goda_himalaya#envelope#move_staged({to})		*goda_himalaya#envelope#move_staged()*
 	|goda_himalaya#envelope#move_current()|'s staged-set equivalent.
@@ -1068,8 +1159,7 @@ goda_himalaya#envelope#move_staged({to})		*goda_himalaya#envelope#move_staged()*
 goda_himalaya#envelope#copy_staged({to})		*goda_himalaya#envelope#copy_staged()*
 	|goda_himalaya#envelope#move_staged()|'s non-destructive equivalent.
 	Unlike move_staged(), nothing about the copied envelopes themselves
-	changes, so this only needs to clear the staged markers (no re-fetch)
-	rather than reload.
+	changes, so once it succeeds this only un-stages them (no re-fetch).
 
 goda_himalaya#envelope#delete_staged()		*goda_himalaya#envelope#delete_staged()*
 	|goda_himalaya#envelope#delete_current()|'s staged-set equivalent.
@@ -1078,9 +1168,10 @@ goda_himalaya#envelope#flag_range({add}, {iana}, {line1}, {line2})
 						*goda_himalaya#envelope#flag_range()*
 	|goda_himalaya#envelope#toggle_flag_current()|'s range equivalent, for a
 	visual selection ({line1}/{line2} 1-based, inclusive, e.g.
-	line("'<")/line("'>")): one |goda_himalaya#flag()| call covering every
-	envelope in the range, then applies the change locally to each one
-	(no re-fetch). {add} is explicit, unlike toggle_flag_current()'s
+	line("'<")/line("'>"); the header line is skipped): one background
+	|goda_himalaya#flag_async()| call covering every envelope in the
+	range, then applies the change locally to each one (no re-fetch).
+	{add} is explicit, unlike toggle_flag_current()'s
 	own per-envelope inference: a multi-row selection has no single
 	"currently has it or not" to toggle from.
 
@@ -1098,29 +1189,50 @@ goda_himalaya#envelope#delete_range({line1}, {line2})
 						*goda_himalaya#envelope#delete_range()*
 	|goda_himalaya#envelope#delete_current()|'s range equivalent.
 
-goda_himalaya#envelope#show_loading({label})	*goda_himalaya#envelope#show_loading()*
-	Replaces this buffer's own content outright with an animated
-	|goda-himalaya-spinner| placeholder. For |goda-himalaya-search| to
-	show while its own background search is in flight; not normally called
-	directly. |goda_himalaya#envelope#current()| returns {} for as long as
-	it (or the error message a failed fetch leaves in its place) is
-	showing.
+goda_himalaya#envelope#start_search({bufnr}, {query})
+					*goda_himalaya#envelope#start_search()*
+	Starts a background search (|goda_himalaya#search_async()|) of
+	{bufnr}'s own account/mailbox for {query} (himalaya's own query
+	language), superseding any list request in flight there; the rows
+	already drawn stay, the header saying "searching...", until the
+	results replace them (|goda_himalaya#envelope#show_results_bufnr()|).
+	Remembers {query}, so that a later refresh or fetch of new mail on
+	the results re-runs it.  Returns false (with a message) when it
+	could not even be started.  For |goda_himalaya#search#submit()|;
+	not normally called directly.
+
+goda_himalaya#envelope#search_current({token})
+					*goda_himalaya#envelope#search_current()*
+goda_himalaya#envelope#search_failed({token})
+					*goda_himalaya#envelope#search_failed()*
+	For the callback of a search start_search() began ({token} being
+	what it passed, {bufnr, requestId}): search_current() says whether
+	its answer is still wanted (the buffer still exists and no later list
+	request superseded it); search_failed() ends its header status after
+	a failure.  Not normally called directly.
 
 goda_himalaya#envelope#show_results({envelopes})
 						*goda_himalaya#envelope#show_results()*
 	Replaces this buffer's own list with {envelopes} outright
 	(one page, nothing more to load) and re-renders, cursor on the
-	first line (stopping any |goda_himalaya#envelope#show_loading()|
-	animation still running). For |goda-himalaya-search| to push search
-	results into the buffer it was opened from, in place; not normally
-	called directly.
+	first row. For |goda-himalaya-search| to push search results into the
+	buffer it was opened from, in place; not normally called directly.
 
 goda_himalaya#envelope#show_results_bufnr({bufnr}, {envelopes})
 					*goda_himalaya#envelope#show_results_bufnr()*
-	goda_himalaya#envelope#show_results()'s own {bufnr}-targeted
-	equivalent, for a caller that needs to apply a search result into a
-	goda-himalaya-envelope buffer no window currently shows, rather than
-	dropping it outright. No-op if {bufnr} is no longer a real buffer.
+	goda_himalaya#envelope#show_results() for {bufnr}, which needs
+	neither to be current nor to be shown in a window (every window that
+	does show it gets its cursor on the first row). No-op if {bufnr} is
+	no longer a real buffer.
+
+goda_himalaya#envelope#mark_flags_by_id({bufnr}, {ids}, {add_flags}, {remove_flags})
+					*goda_himalaya#envelope#mark_flags_by_id()*
+	Adds {add_flags} to and removes {remove_flags} from every row of
+	{bufnr} whose id is in {ids}, locally (no fetch), redrawing just
+	those rows -- wherever they are by now, for an operation whose
+	answer comes back in the background after the list may have grown,
+	shrunk or been refreshed.  Rows no longer in the list are skipped.
+	No-op if {bufnr} is gone.
 
 goda_himalaya#envelope#actions()			*goda_himalaya#envelope#actions()*
 	This buffer's own |goda-himalaya-action| menu items: every
@@ -1137,13 +1249,24 @@ goda_himalaya#envelope#actions()			*goda_himalaya#envelope#actions()*
 Draft/compose buffer				*goda-himalaya-compose*
 
 A plain, directly-editable buffer (no $EDITOR shell-out), filetype
-|goda-himalaya-compose|. Format: From:/To:/Cc:/Bcc:/Subject: header lines, a
-blank line, then the body (From: is informational, never read back). A
-header line starting with a space or tab continues the previous one.
-Addresses are comma-separated; a comma inside a quoted name ("Doe, John"
-<john@example.com>) is kept. Defines no keymaps. Fires |goda-himalaya-events|'
-own GodaHimalaya:ComposeOpened once it is filled in (compose, reply, or
-forward alike).
+|goda-himalaya-compose|. Line 1 is the buffer header (|goda-himalaya-header|),
+tagged "New message  {account}", "Reply  {account}/{mailbox}" or "Forward
+{account}/{mailbox}"; the draft starts on line 2.  The header line is ordinary
+text here, left out when the draft is read back as long as it still reads
+exactly as drawn (if it was deleted, every line counts as draft).  Format:
+From:/To:/Cc:/Bcc:/Subject: header lines, a blank line, then the body (From:
+is informational, never read back). A header line starting with a space or
+tab continues the previous one. Addresses are comma-separated; a comma inside
+a quoted name ("Doe, John" <john@example.com>) is kept. Defines no keymaps.
+
+The buffer opens at once, showing only its header with "loading..." while
+the draft is prepared in the background (a reply's or forward's quote needs
+the source message), and is filled in when that lands -- or says "(could not
+prepare this draft)" if it failed.  Fires |goda-himalaya-events|' own
+GodaHimalaya:ComposeOpened once it is filled in (compose, reply, or forward
+alike).  Sending and saving run in the background too, the header saying so;
+the buffer is 'nomodifiable' while one is in flight, so nothing typed
+meanwhile is lost with it.
 
 goda_himalaya#draft#compose({account})		*goda_himalaya#draft#compose()*
 	Opens a fresh compose buffer prefilled from
@@ -1160,18 +1283,18 @@ goda_himalaya#draft#forward({account}, {mailbox}, {id})
 
 goda_himalaya#draft#send()				*goda_himalaya#draft#send()*
 	Parses the current goda-himalaya-compose buffer
-	(|goda_himalaya#parse_draft()|) and sends it via
-	|goda_himalaya#send()|. Closes the buffer on success (see
+	(|goda_himalaya#parse_draft()|) and sends it in the background via
+	|goda_himalaya#send_async()|. Closes the buffer on success (see
 	|goda_himalaya#draft#discard()|'s own doc comment for why that is more
 	than a bare :bwipeout!); leaves it as is on failure, so nothing
 	written is lost.
 
 goda_himalaya#draft#save()				*goda_himalaya#draft#save()*
 	|goda_himalaya#draft#send()|'s equivalent for saving this buffer to
-	the account's own Drafts mailbox via |goda_himalaya#save_draft()|,
-	WITHOUT sending it. Closes the buffer on success (the draft is now
-	safely persisted server-side); leaves it as is on failure, same as
-	send().
+	the account's own Drafts mailbox via
+	|goda_himalaya#save_draft_async()|, WITHOUT sending it. Closes the
+	buffer on success (the draft is now safely persisted server-side);
+	leaves it as is on failure, same as send().
 
 goda_himalaya#draft#discard()			*goda_himalaya#draft#discard()*
 	Discards this draft without saving or sending it: just closes the
@@ -1201,7 +1324,9 @@ A plain, directly-editable buffer, filetype |goda-himalaya-search|, for
 building one of himalaya's own envelope search queries (`himalaya
 envelope search --help`) without typing the raw query language by
 hand: one "label: value" line per field -- order by, subject, from, to,
-body, flag, date, after, QUERY -- opened as a split below a
+body, flag, date, after, QUERY -- below the buffer header
+(|goda-himalaya-header|, tagged "Search  {account}/{mailbox}"), opened as a
+split below a
 goda-himalaya-envelope buffer (not goda-himalaya-mailbox: a merged view has no
 single (account, mailbox) a search could run against). One independent
 search buffer per target list buffer, not a single one shared across
@@ -1224,18 +1349,17 @@ text) whenever that line is still empty, clearing the moment anything
 is typed there.
 
 |goda_himalaya#search#submit()| builds a query from whatever fields are
-non-empty and runs it in the background (himalaya's own search has no
-bound on how long it takes against a slow backend, so this never
-blocks), showing an animated |goda-himalaya-spinner| placeholder in the
-goda-himalaya-envelope buffer this was opened from meanwhile and, once it
-lands, pushing the result into it in place -- the same list view, not
-a new one. One value per field only, joined with "and"; the labeled
-fields have no way to ask for "or"/"not"/grouping of their own
-(himalaya's own query language supports all of that). The "QUERY"
-field is the escape hatch for that: a non-empty value there is used
-completely verbatim as the whole query, ignoring every other field
-outright rather than combining with it. Defines no keymaps; bind
-<C-s> to |goda_himalaya#search#submit()| yourself, the same key
+non-empty and runs it in the background (himalaya's own search has no bound on
+how long it takes against a slow backend, so this never blocks), the header of
+the goda-himalaya-envelope buffer this was opened from saying "searching..."
+meanwhile (its rows stay until then) and, once it lands, pushing the result
+into it in place -- the same list view, not a new one. One value per field
+only, joined with "and"; the labeled fields have no way to ask for
+"or"/"not"/grouping of their own (himalaya's own query language supports all
+of that). The "QUERY" field is the escape hatch for that: a non-empty value
+there is used completely verbatim as the whole query, ignoring every other
+field outright rather than combining with it. Defines no keymaps; bind <C-s>
+to |goda_himalaya#search#submit()| yourself, the same key
 |goda-himalaya-compose| uses to send a draft.
 
 goda_himalaya#search#render({account}, {mailbox}, {target})
@@ -1275,28 +1399,32 @@ goda_himalaya#search#build_query()			*goda_himalaya#search#build_query()*
 
 goda_himalaya#search#submit()			*goda_himalaya#search#submit()*
 	Starts |goda_himalaya#search#build_query()|'s own query in the
-	background (|goda_himalaya#search_async()|), showing an animated
-	placeholder (|goda_himalaya#envelope#show_loading()|) in {target}'s
-	own goda-himalaya-envelope buffer meanwhile. Once it lands, pushes the
-	result into that buffer in place
-	(|goda_himalaya#envelope#show_results()|), or, on failure, replaces
-	the placeholder with the error instead
-	(|goda_himalaya#spinner#fail()|). No-op, with a message, if {target}
-	is no longer there (e.g. closed while this form stayed open), or no
-	longer shows the same buffer |goda_himalaya#search#render()| last
-	pointed this form at (e.g. a |goda-himalaya-account-picker| selection opened
-	something else into it meanwhile) -- the former checked again when the
-	result actually comes back, in case it closed only after this was
-	already in flight. Leaves this form open either way.
+	background against {target}'s own goda-himalaya-envelope buffer
+	(|goda_himalaya#envelope#start_search()|), whose header says
+	"searching..." meanwhile. Once it lands, pushes the result into that
+	buffer in place (|goda_himalaya#envelope#show_results_bufnr()|,
+	whether or not a window still shows it), or, on failure, says so and
+	leaves its rows as they were. A later list request on that buffer (a
+	refresh, a load-more, another search) supersedes this one, whose
+	answer is then dropped. No-op, with a message, if {target} is no
+	longer there (e.g. closed while this form stayed open), or no longer
+	shows the same buffer |goda_himalaya#search#render()| last pointed
+	this form at (e.g. a |goda-himalaya-account-picker| selection opened
+	something else into it meanwhile). Leaves this form open either way.
 
 ------------------------------------------------------------------------------
 Message-read buffer				*goda-himalaya-read*
 
 One buffer per (account, mailbox, id), filetype |goda-himalaya-read|. Shows
-the readable, user-level view (|goda_himalaya#readable()|) by default. Defines
-no keymaps -- including closing it: bind that to |goda_himalaya#read#close()|,
+the readable, user-level view (|goda_himalaya#readable()|) by default. Line 1
+is the buffer header (|goda-himalaya-header|), tagged "{account}/{mailbox}"
+(plus "  (raw)" in the detail view); the message starts on line 2.  The
+message is fetched in the background, the header saying "loading..."
+meanwhile ("(could not read this message)" if that fails).  Defines no
+keymaps -- including closing it: bind that to |goda_himalaya#read#close()|,
 not a bare :bwipeout (see its own doc below for why). Fires
-|goda-himalaya-events|' own GodaHimalaya:EmailRead on a successful fetch.
+|goda-himalaya-events|' own GodaHimalaya:EmailRead once a fetch has
+succeeded.
 
 |goda_himalaya#read#open()| opens a genuinely separate buffer per
 (account, mailbox, id) (left around, hidden, once some other id is the
@@ -1306,16 +1434,19 @@ opening another one -- stepping through several messages in a row this
 way still only ever adds the one buffer (and the one entry in whichever
 window's own buffer history) that the first, direct open already did.
 
-Buffer-local: b:himalaya_read_ok, whether the most recent fetch (and so
-its own mark-seen request) actually succeeded -- checked by
-|goda_himalaya#envelope#open_current()|/|goda_himalaya#mailbox#open_current()|
-before mirroring that seen state into their own list view.
-b:himalaya_read_origin ({bufnr, idx}, optional), the goda-himalaya-envelope/
-goda-himalaya-mailbox buffer and 0-based row this was opened from, if any --
-see |goda_himalaya#read#next()|/|goda_himalaya#read#prev()|/|goda_himalaya#read#close()|.
-{idx} always tracks the CURRENTLY shown message's own row, kept up to
-date by every next()/prev() along the way, not just whatever it was on
-the very first open.
+Once a fetch (and so its own mark-seen request) has succeeded, the read
+buffer itself shows the message as seen in its origin list, if it is still
+loaded there -- never before, nor after a failed fetch, which would show
+"seen" for a message the server was never told about.
+
+Buffer-local: b:himalaya_read_ok, whether the most recent fetch has succeeded
+(false while it is still running).  b:himalaya_read_origin ({bufnr, idx},
+optional), the goda-himalaya-envelope/goda-himalaya-mailbox buffer and
+0-based row this was opened from, if any -- see
+|goda_himalaya#read#next()|/|goda_himalaya#read#prev()|/|goda_himalaya#read#close()|.
+{idx} always tracks the CURRENTLY shown message's own row, kept up to date by
+every next()/prev() along the way, not just whatever it was on the very first
+open.
 
 goda_himalaya#read#open({account}, {mailbox}, {id} [, {origin}])
 						*goda_himalaya#read#open()*
@@ -1329,8 +1460,11 @@ goda_himalaya#read#open({account}, {mailbox}, {id} [, {origin}])
 
 goda_himalaya#read#reload()				*goda_himalaya#read#reload()*
 	Re-fetches (marking seen again) and re-renders it, in whichever view
-	is currently shown. Sets b:himalaya_read_ok to whether this fetch
-	succeeded.
+	is currently shown, in the background: the header says "loading..."
+	meanwhile, and an answer for a message this buffer has since moved on
+	from (|goda_himalaya#read#next()|, say) is dropped.  Once it
+	succeeds, sets b:himalaya_read_ok, mirrors "seen" into the origin
+	list (see above) and fires GodaHimalaya:EmailRead.
 
 goda_himalaya#read#toggle_detail()			*goda_himalaya#read#toggle_detail()*
 	Toggles between the readable view and the raw RFC 5322 detail view
@@ -1343,11 +1477,10 @@ goda_himalaya#read#next()				*goda_himalaya#read#next()*
 	its own ordering shifted since) by overwriting THIS buffer in place
 	(renamed and reloaded for the new message, never a separate
 	:edit/:buffer the way a direct open is) rather than going back to the
-	list to pick it, and mirrors the seen state into that origin list the
-	same way |goda_himalaya#envelope#open_current()| does (gated on
-	b:himalaya_read_ok the same way). No wrap; a message, no-op, if there
-	is no origin, its own list buffer is gone, or there is no next
-	envelope.
+	list to pick it; the seen state reaches that origin list once the new
+	message's own fetch has succeeded, as for any reload. No wrap; a
+	message, no-op, if there is no origin, its own list buffer is gone, or
+	there is no next envelope.
 
 goda_himalaya#read#prev()				*goda_himalaya#read#prev()*
 	|goda_himalaya#read#next()|'s previous-envelope equivalent.
@@ -1362,8 +1495,9 @@ goda_himalaya#read#forward()			*goda_himalaya#read#forward()*
 	|goda_himalaya#read#reply()|'s forward equivalent.
 
 goda_himalaya#read#flag({add}, {iana})		*goda_himalaya#read#flag()*
-	Sets ({add} true) or clears ({add} false) flag {iana} on this
-	message, server-side, then mirrors the change into its own origin
+	Sets ({add} true) or clears ({add} false) flag {iana} on this message,
+	server-side and in the background (the header says so meanwhile),
+	then, once that succeeded, mirrors the change into its own origin
 	list's display right away if it still has one loaded
 	(b:himalaya_read_origin) -- the same courtesy mark-seen-on-open
 	already gets elsewhere. An explicit set/clear, not a toggle, unlike
@@ -1398,7 +1532,8 @@ goda_himalaya#read#close()				*goda_himalaya#read#close()*
 goda_himalaya#read#download_attachments([{attachment_ids} [, {dir}]])
 					*goda_himalaya#read#download_attachments()*
 	|goda_himalaya#envelope#download_attachments_current()|'s equivalent
-	here, for this buffer's own message.
+	here, for this buffer's own message, in the background (the header
+	says "downloading attachments..." meanwhile).
 
 goda_himalaya#read#download_attachments_prompt()
 				*goda_himalaya#read#download_attachments_prompt()*
@@ -1406,7 +1541,8 @@ goda_himalaya#read#download_attachments_prompt()
 	here.
 
 goda_himalaya#read#open_in_browser()		*goda_himalaya#read#open_in_browser()*
-	|goda_himalaya#envelope#open_in_browser_current()|'s equivalent here.
+	|goda_himalaya#envelope#open_in_browser_current()|'s equivalent here,
+	fetching the HTML part in the background.
 
 goda_himalaya#read#actions()			*goda_himalaya#read#actions()*
 	This buffer's own |goda-himalaya-action| menu items: Reply/Forward/
@@ -1429,6 +1565,12 @@ window instead of a dedicated tab. Defines no keymaps; bind
 (falling back to a plain page down/up in the list itself when no preview is
 open, see |goda_himalaya#preview#active()|) in both goda-himalaya-envelope and
 goda-himalaya-mailbox buffers.
+
+Line 1 of the preview is its buffer header (|goda-himalaya-header|), tagged
+"Preview  {account}/{mailbox}".  A message not cached yet is fetched in the
+background, the header saying "loading..." meanwhile; an answer for an
+envelope the cursor has since left is dropped, and only a successful fetch
+is cached.
 
 Every function below assumes the list window itself is current when
 called (true for a buffer-local keymap on the list buffer, the only
@@ -1465,8 +1607,9 @@ goda_himalaya#preview#active()			*goda_himalaya#preview#active()*
 
 goda_himalaya#preview#schedule()			*goda_himalaya#preview#schedule()*
 	Debounces (120ms) a re-render of the preview for whatever is now under
-	the cursor. No-op if this list window has no preview open at all --
-	cheap, so safe to call unconditionally on every CursorMoved (see
+	the cursor (fetched in the background, see above). No-op if this list
+	window has no preview open at all -- cheap, so safe to call
+	unconditionally on every CursorMoved (see
 	ftplugin/goda-himalaya-envelope.vim and
 	autoload/goda_himalaya/mailbox.vim, alongside their own existing
 	load-more autocmd).
@@ -1483,70 +1626,131 @@ goda_himalaya#preview#close_for({bufnr})		*goda_himalaya#preview#close_for()*
 	(see the file header); not meant to be called directly.
 
 ------------------------------------------------------------------------------
-Shared loading spinner				*goda-himalaya-spinner*
+Buffer header					*goda-himalaya-header*
 
-An animated " {frame} {label}" placeholder,
-autoload/goda_himalaya/spinner.vim, used while something with no bound on how
-long it takes
-(|goda_himalaya#mailbox_view_more()|/|goda_himalaya#search_async()|, both
-uncached operations that can run minutes against a slow backend) is in
-flight -- see |goda-himalaya-mailbox|/|goda-himalaya-search|. Every line this
-starts with one space before anything else, frame glyph included, so
-wherever the buffer's own cursor lands, it sits on that leading space
-rather than directly on top of the frame glyph itself. The frames are
-cli-spinners' own "dots" pattern, the same one fidget.nvim defaults to;
-not buffer-local, so starting or stopping one needs no window showing
-that buffer at all.
+Line 1 of every buffer this plugin draws -- envelope list, registered
+mailbox, read, preview, compose, search form, finder list and preview, and
+every picker (account, move, flag color, action menu) -- is a header,
+autoload/goda_himalaya/header.vim: a tag saying what the buffer is, then,
+while something runs in the background for that buffer, an animated
+" {frame} {label}" status after it (" (+N)" appended when N more jobs are
+running too; the most recent one is the one named).  Content always starts
+on line 2.
 
-goda_himalaya#spinner#start({bufnr}, {label})	*goda_himalaya#spinner#start()*
-	Replaces {bufnr}'s own buffer content outright with an animated "
-	{frame} {label}" line, restarting the animation from its first frame
-	if one was already running there. For an open/reload/search, which
-	replace everything there is to show anyway.
+Tag per buffer kind:
+	envelope list	{account}/{mailbox}, plus "  search: {query}" while
+			search results are shown
+	mailbox		the custom_mailbox entry's display_name (its name
+			when it has none)
+	read		{account}/{mailbox}, plus "  (raw)" in the detail
+			view
+	preview		Preview  {account}/{mailbox}
+	compose		New message  {account}, Reply  {account}/{mailbox}
+			or Forward  {account}/{mailbox}
+	search form	Search  {account}/{mailbox}
+	finder list	Finder  {local|global}: {N} matches
+	finder preview	Preview  {account}/{mailbox}
+	pickers		their title ("Account picker", "Move picker",
+			"Flag color", "Actions")
 
-goda_himalaya#spinner#stop({bufnr})			*goda_himalaya#spinner#stop()*
-	Stops {bufnr}'s own animation, if one is running. Does not touch its
-	current text -- the caller replaces it with real content right after
-	(or, on failure, |goda_himalaya#spinner#fail()|'s own message).
+Only the tag " {tag} " is buffer text.  The status is virtual text (an
+extmark on Neovim, a text property on Vim), so animating it never touches
+the buffer, its undo list or the cursor.  The whole line, including the
+empty space after the text, gets a background: on Neovim an extmark's line
+highlight; on Vim a sign's, which is why every window showing one of these
+buffers has 'signcolumn' set to "no".  All of it is buffer-local, so it
+holds in whichever window shows the buffer.
 
-goda_himalaya#spinner#fail({bufnr}, {label}, {detail})
-						*goda_himalaya#spinner#fail()*
-	Stops {bufnr}'s own animation (if running) and replaces its
-	content outright with a single " ({label}: {detail})" line -- for
-	a failed fetch, in place of the real content that would otherwise
-	have gone there.
+					*GodaHimalayaHeader*
+					*GodaHimalayaHeaderTag*
+					*GodaHimalayaHeaderStatus*
+GodaHimalayaHeader	The whole header line.  Linked to Pmenu by default.
+GodaHimalayaHeaderTag	The tag: bold, on GodaHimalayaHeader's colors.
+GodaHimalayaHeaderStatus
+			The status: Comment's foreground on
+			GodaHimalayaHeader's background.
+	The last two are derived from GodaHimalayaHeader whenever they are
+	not defined already, and derived again on every |ColorScheme|, so
+	linking GodaHimalayaHeader alone restyles all three; define either
+	of the others yourself to override just that one.
+	NOTE: before v0.4.0 the pickers' title line was highlighted as
+	GodaHimalayaPopupTitle.  That group is gone: link GodaHimalayaHeader
+	instead.
 
-goda_himalaya#spinner#start_trailing({bufnr}, {label})
-						*goda_himalaya#spinner#start_trailing()*
-	Appends an animated " {frame} {label}" line right after {bufnr}'s
-	own current last line, as a placeholder for more still loading,
-	without touching anything already there -- for a load-more, which
-	only ever adds to what is shown, never replaces it. The leading
-	space keeps the frame glyph itself from sitting under the cursor's
-	own block, which commonly sits at or near the last line right when
-	a load-more like this starts.
+The functions below are what this plugin's own buffers use; a caller of
+its own needs them only to build a buffer the same way.
 
-goda_himalaya#spinner#stop_trailing({bufnr})
-						*goda_himalaya#spinner#stop_trailing()*
-	Stops {bufnr}'s own trailing animation (see
-	|goda_himalaya#spinner#start_trailing()|), if one is running, and
-	removes the line it occupied. The caller's own real content (if
-	any) goes where that line was, appended normally right after this
-	returns.
+goda_himalaya#header#lines()			*goda_himalaya#header#lines()*
+	How many lines the header takes at the top of a buffer (1).  The one
+	place that offset lives: row N (0-based) of a list is on line
+	N + 1 + lines().
+
+goda_himalaya#header#tag({bufnr})		*goda_himalaya#header#tag()*
+	The tag {bufnr} carries (b:himalaya_header_tag), as
+	|goda_himalaya#header#set()| last gave it.
+
+goda_himalaya#header#text({tag})		*goda_himalaya#header#text()*
+	The text line 1 of a buffer tagged {tag} holds: " {tag} ".
+
+goda_himalaya#header#set({bufnr}, {tag})	*goda_himalaya#header#set()*
+	Sets {bufnr}'s tag and redraws its header, overwriting line 1 (only
+	if its text actually changes) and leaving 'modifiable'/'modified' as
+	they were.  Adds no line: a buffer with no header yet is drawn with
+	|goda_himalaya#header#replace()| instead.
+
+goda_himalaya#header#replace({bufnr}, {lines})
+					*goda_himalaya#header#replace()*
+	Replaces {bufnr}'s whole text with its header (its current tag)
+	followed by {lines}, leaves 'modifiable' as it was and 'modified'
+	off, and redraws the header.  For the buffers drawn
+	programmatically; set b:himalaya_header_tag first.
+
+goda_himalaya#header#draw({bufnr})		*goda_himalaya#header#draw()*
+	(Re-)applies the header's highlighting and status to {bufnr}'s line
+	1.  Anything that rewrites the buffer wholesale other than through
+	|goda_himalaya#header#replace()| has to call this afterwards:
+	deleting every line takes the line highlight with it on Neovim.
+	No-op if {bufnr} does not exist.
+
+goda_himalaya#header#status({bufnr})		*goda_himalaya#header#status()*
+	What the status after the tag says right now ("{frame} {label}",
+	plus " (+N)"), or '' when nothing runs.
+
+goda_himalaya#header#begin({bufnr}, {label})	*goda_himalaya#header#begin()*
+	Starts showing {label} as running for {bufnr}, animated until the id
+	this returns is handed to |goda_himalaya#header#end()|.  Any number
+	may run at once; the most recent is the one shown.
+
+goda_himalaya#header#end({bufnr}, {id})		*goda_himalaya#header#end()*
+	Stops showing job {id} of {bufnr}.  An unknown id (one already
+	ended, by |goda_himalaya#header#clear()| say) is ignored.
+
+goda_himalaya#header#clear({bufnr})		*goda_himalaya#header#clear()*
+	Ends every job of {bufnr} at once.
+
+goda_himalaya#header#busy({bufnr})		*goda_himalaya#header#busy()*
+	Whether any job is running for {bufnr}.
+
+------------------------------------------------------------------------------
+Shared spinner animation			*goda-himalaya-spinner*
+
+autoload/goda_himalaya/spinner.vim holds only the animation itself, shared by
+everything that shows background work: its frames (cli-spinners' own "dots"
+pattern, the same one fidget.nvim defaults to) and its pace.  It draws
+nothing; callers drive their own timers.  NOTE: before v0.4.0 it also drew
+placeholder lines into buffers (goda_himalaya#spinner#start()/stop()/fail()/
+start_trailing()/stop_trailing()).  Those are gone: the buffer header's
+status (|goda-himalaya-header|) replaced them, and old rows now stay on
+screen while something loads.
 
 goda_himalaya#spinner#glyph({n})			*goda_himalaya#spinner#glyph()*
-	The same glyph sequence |goda_himalaya#spinner#start()|/
-	|goda_himalaya#spinner#start_trailing()| themselves animate with, {n}
-	wrapped into it -- for a caller animating several independent lines of
-	its own rather than the single fixed line (or trailing line) this
-	module itself manages, e.g. |goda-himalaya-account-picker|'s own
-	per-account/custom_mailbox spinners (one glyph per still-loading row,
-	each advancing independently of when any other one started).
+	Frame {n} of the animation, {n} wrapped into it -- for the header's
+	status and for |goda-himalaya-account-picker|'s own per-account/
+	custom_mailbox spinners (one glyph per still-loading row, each
+	advancing independently of when any other one started).
 
 goda_himalaya#spinner#interval()			*goda_himalaya#spinner#interval()*
-	The same tick interval (ms) |goda_himalaya#spinner#start()|/
-	|goda_himalaya#spinner#start_trailing()| themselves animate at, for a
-	caller driving its own timer in step with them.
+	How often (ms) a caller's own timer should advance the frame.
 
 ------------------------------------------------------------------------------
 Shared popup rendering and window		*goda-himalaya-popup*
@@ -1554,35 +1758,25 @@ Shared popup rendering and window		*goda-himalaya-popup*
 |goda-himalaya-account-picker|, |goda-himalaya-move| and the action menu (and
 anything else built the same way later) share one rendering convention AND one
 window (see |goda_himalaya#popup#open()| below for the latter),
-autoload/goda_himalaya/popup.vim: line 1 of the buffer is always a fixed
-title, never itself an item, highlighted as GodaHimalayaPopupTitle (linked to
-Pmenu by default -- override it in the user's own config to change that) so it
-reads as the buffer's own chrome rather than something to select, applied with
-matchadd() rather than :syntax match so nothing elsewhere (a lazily-loaded
-syntax/treesitter plugin, a colorscheme reload, ...) can silently undo it
-later by re-triggering this buffer's own FileType/Syntax handling. Callers
-keep their own item list 0-indexed exactly as if line 1 did not exist; the
-functions below are the one place the "+1 line for the title" offset actually
-lives.
-
-					*GodaHimalayaPopupTitle*
-GodaHimalayaPopupTitle	Highlight group for line 1 of a
-			account-picker/move-target-picker buffer (see
-			above). Linked to Pmenu by default.
+autoload/goda_himalaya/popup.vim: line 1 of the buffer is always its title,
+never itself an item -- the buffer header every buffer of this plugin
+carries (|goda-himalaya-header|), tagged with that title, so it reads as the
+buffer's own chrome rather than something to select. Callers keep their own
+item list 0-indexed exactly as if line 1 did not exist; the functions below
+are the one place the "+1 line for the title" offset actually lives.
 
 goda_himalaya#popup#render({title}, {lines} [, {empty_placeholder}])
 						*goda_himalaya#popup#render()*
-	(Re-)draws the current buffer: {title} on line 1, then {lines} (or
-	[{empty_placeholder}] if empty, default '(none)') below it,
-	nomodifiable. A caller deliberately rendering a still-loading, not
-	really-empty list (e.g. |goda_himalaya#move#render()| before its
-	background fetch lands) passes '' here instead, to leave {title} as
-	the last line rather than assert "there is nothing to pick" while
-	that is still unknown -- a trailing spinner
-	(|goda_himalaya#spinner#start_trailing()|) right after it then reads as
-	"loading", not as a second, contradictory empty-list line. Does not
-	move the cursor -- callers position it with |goda_himalaya#popup#goto()|
-	afterward.
+	(Re-)draws the current buffer: the header tagged {title} on line 1,
+	then {lines} (or [{empty_placeholder}] if empty, default '(none)')
+	below it, nomodifiable. A caller deliberately rendering a
+	still-loading, not really-empty list (e.g. |goda_himalaya#move#render()|
+	before its background fetch lands) passes '' here instead, to leave
+	the header as the only line rather than assert "there is nothing to
+	pick" while that is still unknown -- the header's own status says
+	"loading" meanwhile. Clears the window's matches, so a caller's own
+	matchadd() starts from nothing. Does not move the cursor -- callers
+	position it with |goda_himalaya#popup#goto()| afterward.
 
 goda_himalaya#popup#index()				*goda_himalaya#popup#index()*
 	The cursor's own 0-based index into the current buffer's item list
@@ -1661,7 +1855,8 @@ each registered account's own mailboxes are fetched in the background
 drained as earlier ones finish), and a still-pending account/
 custom_mailbox's own row shows an animated glyph right after its name
 (|goda_himalaya#spinner#glyph()|) in place of a badge until its own fetch
-lands.
+lands, the header (|goda-himalaya-header|) saying "loading mailboxes..." for
+as long as any is still pending.
 An account entry can additionally be expanded
 (|goda_himalaya#account_picker#toggle_expand()|, like a directory) into that
 account's own real mailboxes, shown indented right below it, collapsed
@@ -1795,7 +1990,9 @@ the user's own config, not this plugin: none exists unless configured. A
 single real account's own mailbox is a separate concept,
 |goda_himalaya#accounts_registry()| (see |goda-himalaya-account-picker| for how one
 of those expands into that account's own real mailboxes). One buffer per name,
-bufname goda-himalaya://mailbox/{name}. Each row carries its own
+bufname goda-himalaya://mailbox/{name}. Line 1 is the buffer header
+(|goda-himalaya-header|), tagged with the entry's display_name (its name when
+it has none); envelope N (0-based) is on line N+2.  Each row carries its own
 {account}/{mailbox}, since rows may come from different sources. Defines no
 keymaps. Fires |goda-himalaya-events|' own GodaHimalaya:EnvelopesListed
 whenever its rows are (re)drawn.
@@ -1806,7 +2003,10 @@ as |goda-himalaya-envelope|'s own (including its own '!' coloring, see
 |goda-himalaya-flag-color|). Buffer-local: b:himalaya_staged -- see
 goda-himalaya-envelope's own doc for exactly what it is and when it is
 cleared (|goda_himalaya#mailbox#clear_staged()|, via an explicit,
-|goda-himalaya-account-picker|-driven switch to a different mailbox).
+|goda-himalaya-account-picker|-driven switch to a different mailbox).  A
+staged-set action here runs one request per (account, mailbox) group and
+un-stages each group once ITS request has succeeded; a failed group stays
+staged for a retry.
 
 Each row's own account column (naming which account/mailbox it came
 from, as that account's own |goda_himalaya#account_spec()| display_name,
@@ -1844,16 +2044,16 @@ separate, unrelated concern: always that source's own account's own
 time (a later |goda_himalaya#config()| call needs a fresh open to take
 effect).
 
-Opening and reloading are asynchronous: a Query'd source's own search
-can run as long as a slow backend's own IMAP SEARCH takes (minutes, not
-merely seconds, against some real servers), so neither ever blocks
-waiting for it. An animated |goda-himalaya-spinner| placeholder shows while
-one is in flight, replacing the whole buffer; |goda_himalaya#mailbox#current()|
-returns {} for as long as it is showing, the buffer's own text not
-being envelope rows during that window. Loading more, by contrast,
-only ever appends a trailing animated placeholder right after the last
-loaded row, without replacing anything already shown, since it only
-ever adds to that, never replaces it.
+Opening, refreshing, fetching new mail and loading more are all
+asynchronous: a Query'd source's own search can run as long as a slow
+backend's own IMAP SEARCH takes (minutes, not merely seconds, against some
+real servers), so none of them ever blocks waiting for it. The header says
+what is running ("loading...", "refreshing...", "fetching new mail...",
+"loading more...") meanwhile; the rows already drawn stay on screen and
+usable, replaced only when the answer lands, and "(no messages)" is drawn
+only once a load has actually found nothing.  Actions on rows run in the
+background the same way as in |goda-himalaya-envelope| (see there): a move
+or delete drops the rows locally once it succeeds, rather than reloading.
 
 				*g:goda_himalaya#mailbox_load_more_lines*
 g:goda_himalaya#mailbox_load_more_lines
@@ -1874,17 +2074,16 @@ goda_himalaya#mailbox#open({name} [, {pages}])	*goda_himalaya#mailbox#open()*
 	Once the cursor comes within |g:goda_himalaya#mailbox_load_more_lines|
 	rows of the last loaded one, one more page per source is fetched
 	automatically, in the background (|goda_himalaya#mailbox_view_more()|,
-	so Vim does not block while it runs) -- scrolling past what is
-	loaded so far reveals older mail instead of running out, without
-	an explicit "load more" action to invoke. Stops retrying once a
-	fetch comes back with nothing new, until the next
-	|goda_himalaya#mailbox#refresh_all()|; also does nothing while an open/
-	reload's own full-buffer placeholder (or the error message a
-	failed one left in its place) is showing, or if the open/reload
-	itself already came back known-exhausted (every source already
-	had nothing more than what it loaded, as a small merged view --
-	e.g. a handful of unseen messages across every account -- often
-	does), skipping even the first such automatic fetch outright
+	so Vim does not block while it runs) -- scrolling past what is loaded
+	so far reveals older mail instead of running out, without an explicit
+	"load more" action to invoke. Stops retrying once a fetch comes back
+	with nothing new, until the next
+	|goda_himalaya#mailbox#refresh_all()|; also does nothing before the
+	first load has landed, while any list request is already in flight, or
+	if the open/reload itself already came back known-exhausted (every
+	source already had nothing more than what it loaded, as a small merged
+	view -- e.g. a handful of unseen messages across every account --
+	often does), skipping even the first such automatic fetch outright
 	rather than starting one only to have it come back empty.
 
 	Also warms the message-body cache in the background for every
@@ -1897,38 +2096,34 @@ goda_himalaya#mailbox#open({name} [, {pages}])	*goda_himalaya#mailbox#open()*
 goda_himalaya#mailbox#fetch_new_mail()
 					*goda_himalaya#mailbox#fetch_new_mail()*
 	Starts fetching whatever arrived above what this view already holds,
-	per source, and prepends it -- leaving every row already merged where
-	it is.  Returns immediately (see above), with a placeholder meanwhile.
-	The cheap half: it reads only as far down each source as that
-	source's own boundary, where
+	per source, and merges it in by date -- leaving every row already
+	merged where it is, and every window's cursor on its envelope. Returns
+	immediately (see above), "fetching new mail..." in the header
+	meanwhile. The cheap half: it reads only as far down each source as
+	that source's own boundary, where
 	|goda_himalaya#mailbox#refresh_all()| re-merges every page the view
 	covers across every source.  Reports how many arrived, or that none
 	did.  Falls back to refresh_all() when a source's boundary is not
-	within |g:goda_himalaya#fetch_new_mail_max_pages| pages, when nothing
-	is held yet, or while a placeholder is showing instead of rows: in
-	each case there is nothing to prepend onto.  See
-	|goda-himalaya-prefix| for what a merged list is and is not.
+	within |g:goda_himalaya#fetch_new_mail_max_pages| pages, or when
+	nothing is held yet: in either case there is nothing to merge onto.
+	See |goda-himalaya-prefix| for what a merged list is and is not.
 
 goda_himalaya#mailbox#refresh_all()	*goda_himalaya#mailbox#refresh_all()*
 	Starts re-fetching every page this view covers (bypassing the cache),
-	returning immediately (see above); shows an animated placeholder
-	meanwhile and, once it lands, re-renders with the cursor restored
-	onto the same envelope (by id and account) if it is still there --
-	or, if called again before an already-running one lands, the envelope
-	that one is itself trying to restore onto.
+	returning immediately (see above); the rows already drawn stay, the
+	header saying "refreshing...", until the answer lands, which then
+	re-renders with every window's cursor restored onto the envelope
+	(by account, mailbox and id) it is on at that moment, if that is
+	still there.
 
 goda_himalaya#mailbox#current()			*goda_himalaya#mailbox#current()*
 	The envelope (with its own {account}/{mailbox}) under the cursor, or
-	{} if none -- including while |goda_himalaya#mailbox#refresh_all()|'s own
-	placeholder (or the error message a failed fetch leaves in its place)
-	is showing.
+	{} if none (including the cursor on the header line).
 
 goda_himalaya#mailbox#open_current()		*goda_himalaya#mailbox#open_current()*
-	Opens a read buffer for the envelope under the cursor and marks it
-	seen, locally, in this buffer's own display right away (not only
-	server-side, which |goda_himalaya#open()|'s own markSeen already does)
-	-- but only once that server-side mark-seen has actually succeeded,
-	not unconditionally -- see |goda_himalaya#envelope#open_current()|.
+	|goda_himalaya#envelope#open_current()|'s equivalent here: the read
+	buffer shows the message as seen in this view once its own fetch has
+	succeeded.
 
 goda_himalaya#mailbox#reply_current()		*goda_himalaya#mailbox#reply_current()*
 	Opens a compose buffer replying to the envelope under the cursor.
@@ -1938,8 +2133,9 @@ goda_himalaya#mailbox#forward_current()		*goda_himalaya#mailbox#forward_current(
 
 goda_himalaya#mailbox#toggle_flag_current({iana})
 						*goda_himalaya#mailbox#toggle_flag_current()*
-	Toggles flag {iana} on the envelope under the cursor, applying the
-	change locally (no re-fetch) once the server call itself succeeds.
+	Toggles flag {iana} on the envelope under the cursor, in the
+	background, applying the change locally (no re-fetch) once the
+	server call itself succeeds.
 
 goda_himalaya#mailbox#toggle_seen()			*goda_himalaya#mailbox#toggle_seen()*
 	|goda_himalaya#envelope#toggle_seen()|'s equivalent here.
@@ -1949,8 +2145,8 @@ goda_himalaya#mailbox#toggle_flagged()		*goda_himalaya#mailbox#toggle_flagged()*
 
 goda_himalaya#mailbox#move_current({to})		*goda_himalaya#mailbox#move_current()*
 	Moves the envelope under the cursor to mailbox {to} in its own
-	account, then reloads. See |goda-himalaya-move| for picking {to}
-	rather than typing it blind.
+	account, in the background, then drops its row from this view. See
+	|goda-himalaya-move| for picking {to} rather than typing it blind.
 
 goda_himalaya#mailbox#move({to})			*goda_himalaya#mailbox#move()*
 	|goda_himalaya#envelope#move()|'s equivalent here.
@@ -1958,9 +2154,9 @@ goda_himalaya#mailbox#move({to})			*goda_himalaya#mailbox#move()*
 goda_himalaya#mailbox#set_flag_color_current({color})
 					*goda_himalaya#mailbox#set_flag_color_current()*
 	Sets the envelope under the cursor to |goda_himalaya#flag_color()|'s
-	own colored-flag {color} (see |goda_himalaya#set_flag_color()|),
-	applying the change locally (no re-fetch) once the server call
-	itself succeeds. No-op if none.
+	own colored-flag {color} (see |goda_himalaya#set_flag_color()|), in
+	the background, applying the change locally (no re-fetch) once the
+	server call itself succeeds. No-op if none.
 
 goda_himalaya#mailbox#set_flag_color_staged({color})
 					*goda_himalaya#mailbox#set_flag_color_staged()*
@@ -1990,7 +2186,8 @@ goda_himalaya#mailbox#move_picker_params()	*goda_himalaya#mailbox#move_picker_pa
 	instead.
 
 goda_himalaya#mailbox#delete_current()		*goda_himalaya#mailbox#delete_current()*
-	Deletes the envelope under the cursor, then reloads.
+	Deletes the envelope under the cursor, in the background, then drops
+	its row from this view.
 
 goda_himalaya#mailbox#delete()			*goda_himalaya#mailbox#delete()*
 	|goda_himalaya#envelope#delete()|'s equivalent here.
@@ -2024,9 +2221,7 @@ goda_himalaya#mailbox#open_in_browser_staged()
 	|goda_himalaya#envelope#open_in_browser_staged()|'s equivalent here.
 
 goda_himalaya#mailbox#jump_unread({dir})		*goda_himalaya#mailbox#jump_unread()*
-	|goda_himalaya#envelope#jump_unread()|'s equivalent here. No-op while
-	|goda_himalaya#mailbox#current()| would itself return {} (a
-	placeholder or error message showing instead of real rows).
+	|goda_himalaya#envelope#jump_unread()|'s equivalent here.
 
 goda_himalaya#mailbox#jump_read({dir})		*goda_himalaya#mailbox#jump_read()*
 	|goda_himalaya#mailbox#jump_unread()|'s read equivalent.
@@ -2081,10 +2276,9 @@ goda_himalaya#mailbox#fulltext_status()	*goda_himalaya#mailbox#fulltext_status()
 
 goda_himalaya#mailbox#clear_staged()		*goda_himalaya#mailbox#clear_staged()*
 	|goda_himalaya#envelope#clear_staged()|'s equivalent here: un-stages
-	everything and reloads (not a bare re-render: this view's own
-	envelopes can only be (re)drawn through
-	|goda_himalaya#mailbox#refresh_all()|) so every '»' marker disappears.
-	No-op if nothing is staged.
+	everything and redraws locally (no fetch) so every '»' marker
+	disappears, the cursor staying on its envelope. No-op if nothing is
+	staged.
 
 goda_himalaya#mailbox#staged_envelopes()	*goda_himalaya#mailbox#staged_envelopes()*
 	This buffer's own currently staged envelopes, in buffer order, for a
@@ -2095,9 +2289,9 @@ goda_himalaya#mailbox#staged_envelopes()	*goda_himalaya#mailbox#staged_envelopes
 goda_himalaya#mailbox#flag_staged({add}, {iana})
 						*goda_himalaya#mailbox#flag_staged()*
 	|goda_himalaya#mailbox#flag_range()|'s staged-set equivalent: one
-	|goda_himalaya#flag()| call per (account, mailbox) group among the
-	currently staged envelopes, un-staging only the groups that
-	actually succeed and applying the change locally to them (no
+	background |goda_himalaya#flag_async()| call per (account, mailbox)
+	group among the currently staged envelopes, un-staging only the groups
+	that actually succeed and applying the change locally to them (no
 	re-fetch). No-op if nothing is staged.
 
 goda_himalaya#mailbox#move_staged({to})		*goda_himalaya#mailbox#move_staged()*
@@ -2112,12 +2306,12 @@ goda_himalaya#mailbox#delete_staged()		*goda_himalaya#mailbox#delete_staged()*
 
 goda_himalaya#mailbox#flag_range({add}, {iana}, {line1}, {line2})
 						*goda_himalaya#mailbox#flag_range()*
-	|goda_himalaya#mailbox#toggle_flag_current()|'s range equivalent, for a
-	visual selection: one |goda_himalaya#flag()| call per (account, mailbox)
-	group within {line1}/{line2} (rows may come from different ones in
-	this merged view), applying the change locally to each group that
-	actually succeeds (no re-fetch). {add} is explicit, same reason as
-	|goda_himalaya#envelope#flag_range()|'s own.
+	|goda_himalaya#mailbox#toggle_flag_current()|'s range equivalent, for
+	a visual selection: one background |goda_himalaya#flag_async()| call
+	per (account, mailbox) group within {line1}/{line2} (rows may come
+	from different ones in this merged view), applying the change locally
+	to each group that actually succeeds (no re-fetch). {add} is explicit,
+	same reason as |goda_himalaya#envelope#flag_range()|'s own.
 
 goda_himalaya#mailbox#move_range({to}, {line1}, {line2})
 						*goda_himalaya#mailbox#move_range()*
@@ -2138,6 +2332,14 @@ goda_himalaya#mailbox#delete_range({line1}, {line2})
 						*goda_himalaya#mailbox#delete_range()*
 	|goda_himalaya#mailbox#delete_current()|'s range equivalent -- grouped
 	the same way flag_range() is, no account restriction.
+
+goda_himalaya#mailbox#mark_flags_by_id({bufnr}, {account}, {mailbox}, {ids},
+	{add_flags}, {remove_flags})
+					*goda_himalaya#mailbox#mark_flags_by_id()*
+	|goda_himalaya#envelope#mark_flags_by_id()|'s equivalent here: every
+	row of {bufnr} that is one of {ids} of {account}/{mailbox} (ids are
+	only unique within one mailbox, and this view may merge several),
+	wherever it is by now.  Rows no longer in the view are skipped.
 
 goda_himalaya#mailbox#actions()			*goda_himalaya#mailbox#actions()*
 	|goda_himalaya#envelope#actions()|'s equivalent here.
@@ -2253,8 +2455,8 @@ the user's eyes go.
 
 goda_himalaya#move#render({account}, {exclude}, {callback} [, {anchor}])
 						*goda_himalaya#move#render()*
-	Renders the title line (see |goda-himalaya-popup|) plus a trailing
-	spinner (|goda_himalaya#spinner#start_trailing()|) right away, then
+	Renders the title line (see |goda-himalaya-popup|), its header status
+	saying "loading mailboxes...", right away, then
 	{account}'s own real mailboxes (fetched in the background,
 	|goda_himalaya#mailboxes_async()|), {exclude} (case-insensitive,
 	typically the mailbox being moved out of) left out, with the cursor
@@ -2285,7 +2487,7 @@ A buffer, filetype goda-himalaya-flag-picker, for picking one of
 |goda_himalaya#envelope#set_flag_color()|/|goda_himalaya#mailbox#set_flag_color()|'s
 own caller. Built on |goda-himalaya-picker|, same as |goda-himalaya-move| (see
 there for a worked example) -- unlike it, there is nothing to fetch (a
-fixed, local list), so this renders synchronously, no spinner involved,
+fixed, local list), so this renders synchronously, nothing to wait for,
 and the list itself is not colored (plain text, like goda-himalaya-move's
 own mailbox names: the point is picking a name, not a preview of it).
 
@@ -2378,10 +2580,13 @@ reaches into the full-text index as well as subject/sender, which a
 generic picker UI does not give for free. The preview is an ordinary
 split window, always below the list, on both Neovim and plain Vim: no
 floating window and nothing drawn into its own buffer content to fake
-a border. Both it and the list frame themselves the same way, with
-their own window-local 'statusline' (a right-aligned label: "preview"
-for the preview, "local"/"global" plus the match count for the list)
-and 'fillchars' (a dashed line filling whatever the label does not).
+a border. Each starts with the buffer header (|goda-himalaya-header|): the
+list's tagged "Finder  {local|global}: {N} matches", the preview's
+"Preview  {account}/{mailbox}".  Below each, the window-local 'statusline'
+is empty and 'fillchars' draws it as a dashed rule.  The preview fetches a
+message not cached yet in the background, its header saying "loading..."
+meanwhile; an answer for an envelope the selection has since left is
+dropped.
 
 Like this plugin's other buffers, the finder defines no keymaps itself,
 only functions; binding them is left to the user's own config. <CR>

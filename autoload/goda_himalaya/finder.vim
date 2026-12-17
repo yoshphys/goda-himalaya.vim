@@ -65,9 +65,10 @@
 " The preview always sits below the list, as a plain, ordinary split
 " window (not a floating one, and nothing drawn into its own buffer
 " content to fake a border): both the list and the preview frame
-" themselves the same way, via their own window-local 'statusline' (a
-" right-aligned label) and 'fillchars' (a dashed line filling whatever
-" the label does not, see s:setup_list_buffer()/s:setup_preview_buffer()).
+" themselves the same way: a header on line 1 (autoload/goda_himalaya/
+" header.vim; the list's says the search mode and match count) and a
+" window-local 'fillchars' dashed 'statusline' under each, see
+" s:setup_list_buffer()/s:setup_preview_buffer().
 " A hand-drawn-in-buffer-content border was tried and dropped: besides
 " not resizing itself to a short message, a statusline plugin
 " (lualine.nvim here) can override what a window's own 'statusline'
@@ -318,7 +319,7 @@ function! s:move(delta) abort
   endif
   let t:himalaya_finder_selected = (t:himalaya_finder_selected + a:delta + n) % n
   call win_execute(t:himalaya_finder_list_winid,
-        \ 'call cursor(' . (t:himalaya_finder_selected + 1) . ', 1)')
+        \ 'call cursor(' . s:lnum(t:himalaya_finder_selected) . ', 1)')
   call s:schedule_preview()
   redraw
 endfunction
@@ -373,6 +374,9 @@ function! s:setup_list_buffer() abort
   setlocal nonumber norelativenumber
   setlocal filetype=goda-himalaya-finder-list
   let &l:fillchars = 'stl:╌,stlnc:╌'
+  " The mode and match count are in the header (s:update_list_label());
+  " the status line is only the dashed rule under the list.
+  let &l:statusline = '%='
 endfunction
 
 function! s:setup_preview_buffer() abort
@@ -382,7 +386,7 @@ function! s:setup_preview_buffer() abort
   setlocal nonumber norelativenumber
   setlocal filetype=goda-himalaya-finder-preview
   let &l:fillchars = 'stl:╌,stlnc:╌'
-  let &l:statusline = '%= preview '
+  let &l:statusline = '%='
 endfunction
 
 " Builds the plain split window that holds the preview, below the list.
@@ -401,6 +405,12 @@ function! s:relayout() abort
   call win_gotoid(t:himalaya_finder_list_winid)
 endfunction
 
+" The list line match {idx} (0-based) is drawn on: line 1 is the header
+" (autoload/goda_himalaya/header.vim).
+function! s:lnum(idx) abort
+  return a:idx + 1 + goda_himalaya#header#lines()
+endfunction
+
 function! s:render_list() abort
   let lines = empty(t:himalaya_finder_matches) ? ['(no matches)']
         \ : map(copy(t:himalaya_finder_matches), {_, e -> s:render_line(e)})
@@ -409,25 +419,17 @@ function! s:render_list() abort
   call win_execute(t:himalaya_finder_list_winid,
         \ 'call s:apply_highlights(' . string(t:himalaya_finder_matches) . ')')
   call win_execute(t:himalaya_finder_list_winid,
-        \ 'call cursor(' . (t:himalaya_finder_selected + 1) . ', 1)')
+        \ 'call cursor(' . s:lnum(t:himalaya_finder_selected) . ', 1)')
 endfunction
 
-" Replaces the current buffer's content with {lines}. Run via
-" win_execute() against the list/preview window, never called directly
-" against a window that isn't one of this finder's own.
+" Replaces the current buffer's content with its header (tagged with
+" whatever b:himalaya_header_tag already says) and then {lines}, cursor on
+" the first of those. Run via win_execute() against the list/preview
+" window, never called directly against a window that isn't one of this
+" finder's own.
 function! s:render_lines(lines) abort
-  setlocal modifiable
-  silent %delete _
-  call append(0, a:lines)
-  silent $delete _
-  setlocal nomodifiable
-  let &l:modified = 0
-  " append(0, ...) leaves the cursor sitting on the old (now last) line
-  " of whatever content existed before, not on the new content just
-  " inserted above it -- without this, the preview opens scrolled to
-  " its own bottom. s:render_list() moves it again right after, to the
-  " selected entry, so this is only ever visible in the preview.
-  call cursor(1, 1)
+  call goda_himalaya#header#replace(bufnr('%'), a:lines)
+  call cursor(1 + goda_himalaya#header#lines(), 1)
 endfunction
 
 " Layout: always an {account} column (every entry is normalized to carry
@@ -453,7 +455,7 @@ endfunction
 function! s:apply_highlights(envelopes) abort
   call clearmatches()
   for i in range(len(a:envelopes))
-    call s:highlight_entry(i + 1, a:envelopes[i])
+    call s:highlight_entry(s:lnum(i), a:envelopes[i])
   endfor
 endfunction
 
@@ -505,16 +507,17 @@ function! s:update_list_label() abort
   let text = printf('%s: %d match%s', mode, n, n ==# 1 ? '' : 'es')
   " A fixed string, not the raw error itself (see
   " goda_himalaya#finder#open()'s own echomsg of that, once, after this
-  " tab is gone): the statusline is no place for one that might
-  " contain a literal '%' (would need its own escaping) or simply run
-  " long enough to crowd the match count out.
+  " tab is gone): it might simply run long enough to crowd the match
+  " count out.
   if !empty(get(t:, 'himalaya_finder_index_error', ''))
     let text .= ' (body search unavailable)'
   endif
-  call setwinvar(t:himalaya_finder_list_winid, '&statusline', '%= ' . text . ' ')
+  let bufnr = winbufnr(t:himalaya_finder_list_winid)
+  call setbufvar(bufnr, 'himalaya_header_tag', 'Finder  ' . text)
+  call goda_himalaya#header#set(bufnr, 'Finder  ' . text)
 endfunction
 
-" Debounces the preview fetch (goda_himalaya#readable() shells out to
+" Debounces the preview fetch (reading a message shells out to
 " himalaya): restarts a short timer on every call, so rapid typing or
 " <C-n>/<C-p> presses only ever fetch for the selection they settle on.
 function! s:schedule_preview() abort
@@ -540,31 +543,88 @@ function! s:render_preview(preview_winid) abort
 endfunction
 
 " Runs with the preview window (and so its tab's t: vars) current; see
-" s:render_preview(). Fetches (without marking seen, and caching by
+" s:render_preview(). Renders the selected envelope's readable body
+" exactly as the read buffer would -- fetched in the background without
+" marking it seen, the header saying "loading..." meanwhile, and cached by
 " account/mailbox/id so moving the selection back and forth does not
-" re-fetch) the selected envelope's readable body and renders it exactly
-" as the read buffer would, then highlights whichever query word(s)
-" appear in it (see the file header; a body match's exact matched
-" characters, unlike a subject/sender one's, are not known).
+" re-fetch -- then highlights whichever query word(s) appear in it (see
+" the file header; a body match's exact matched characters, unlike a
+" subject/sender one's, are not known). An answer for an envelope the
+" selection has since left is dropped (t:himalaya_finder_preview_request).
 function! s:render_preview_in_context() abort
+  let t:himalaya_finder_preview_request = get(t:, 'himalaya_finder_preview_request', 0) + 1
+  call s:end_preview_job()
   let envelope = get(t:himalaya_finder_matches, t:himalaya_finder_selected, {})
   if empty(envelope)
+    let b:himalaya_header_tag = 'Preview'
     call s:render_lines(['(nothing selected)'])
     call clearmatches()
     redraw
     return
   endif
+  let b:himalaya_header_tag = 'Preview  ' . envelope.account . '/' . envelope.mailbox
   let key = envelope.account . "\x01" . envelope.mailbox . "\x01" . envelope.id
   if has_key(t:himalaya_finder_preview_cache, key)
-    let msg = t:himalaya_finder_preview_cache[key]
-  else
-    let msg = goda_himalaya#readable(envelope.account, envelope.mailbox, envelope.id, v:false)
-    let t:himalaya_finder_preview_cache[key] = msg
+    call s:show_preview(t:himalaya_finder_preview_cache[key])
+    return
   endif
-  call s:render_lines(goda_himalaya#format_readable(msg))
+  call s:render_lines([])
+  call clearmatches()
+  let bufnr = bufnr('%')
+  let b:himalaya_finder_preview_job = goda_himalaya#header#begin(bufnr, 'loading...')
+  let winid = win_getid()
+  let request = t:himalaya_finder_preview_request
+  if !goda_himalaya#async('readable', [envelope.account, envelope.mailbox, envelope.id, v:false],
+        \ {msg, error -> s:preview_loaded(winid, request, key, empty(error) && msg isnot v:null ? msg : {})})
+    call s:end_preview_job()
+  endif
+  redraw
+endfunction
+
+" Ends the preview's "loading..." header status, if it is showing. Run
+" with the preview window current.
+function! s:end_preview_job() abort
+  let job = get(b:, 'himalaya_finder_preview_job', 0)
+  if job
+    call goda_himalaya#header#end(bufnr('%'), job)
+    let b:himalaya_finder_preview_job = 0
+  endif
+endfunction
+
+" s:render_preview_in_context()'s own answer, for request {request} of the
+" preview window {winid}.
+function! s:preview_loaded(winid, request, key, msg) abort
+  if win_id2win(a:winid) ==# 0
+    return
+  endif
+  let s:incoming_preview = a:msg
+  call win_execute(a:winid, printf('call s:apply_preview(%d, %s)', a:request, string(a:key)))
+  unlet s:incoming_preview
+endfunction
+
+" Run via win_execute() against the preview window; not meant to be
+" called directly.
+function! s:apply_preview(request, key) abort
+  if get(t:, 'himalaya_finder_preview_request', -1) !=# a:request
+    return
+  endif
+  call s:end_preview_job()
+  " Only a successful fetch is cached: a failure cached would keep showing
+  " for this message, even past a transient error.
+  if !empty(s:incoming_preview)
+    let t:himalaya_finder_preview_cache[a:key] = s:incoming_preview
+  endif
+  call s:show_preview(s:incoming_preview)
+endfunction
+
+" Draws {msg} into the current (preview) window, with the query words
+" highlighted.
+function! s:show_preview(msg) abort
+  call s:render_lines(goda_himalaya#format_readable(a:msg))
   call clearmatches()
   for word in split(t:himalaya_finder_query)
-    call matchadd('GodaHimalayaFinderMatch', '\V\c' . escape(word, '\'))
+    " Below the header only: the tag is no part of the message.
+    call matchadd('GodaHimalayaFinderMatch', '\%>' . goda_himalaya#header#lines() . 'l\V\c' . escape(word, '\'))
   endfor
   redraw
 endfunction
