@@ -11,7 +11,7 @@
 " The version of this Vim script that the binary goes with (ScriptVersion of
 " its Go side): goda.vim refuses a binary of another one, and says to build
 " it again. Bumped with it when they no longer work together.
-let s:version = #{version: 2, module: 'github.com/yoshphys/goda-himalaya.vim'}
+let s:version = #{version: 3, module: 'github.com/yoshphys/goda-himalaya.vim'}
 
 " This file's own directory, two levels up from
 " autoload/goda_himalaya.vim: the repository root, where go.mod and
@@ -578,6 +578,13 @@ function! s:print_error(msg) abort
   echohl None
 endfunction
 
+" Whether the most recent s:request() threw: goda.vim could not reach the
+" binary, the method itself failed, the request timed out. Callers that
+" cannot otherwise tell a failed request from a legitimately empty answer
+" -- goda_himalaya#list() hands back [] for both -- read it through
+" goda_himalaya#last_request_failed() immediately afterwards.
+let s:request_failed = v:false
+
 " Runs goda#request('himalaya', {method}, {...}) and returns whatever it
 " returns, or {default} if it throws (printed via s:print_error(), never
 " left to propagate) -- shared by every goda_himalaya#X() below that is
@@ -586,12 +593,21 @@ endfunction
 " goda_himalaya#fulltext_status()'s own {error: v:exception}), which stays a
 " plain try/catch of its own instead.
 function! s:request(default, method, ...) abort
+  let s:request_failed = v:false
   try
     return call('goda#request', ['himalaya', a:method] + a:000)
   catch
+    let s:request_failed = v:true
     call s:print_error(v:exception)
     return a:default
   endtry
+endfunction
+
+" Whether the synchronous request just made failed rather than answering
+" with nothing. Only meaningful immediately after one: any further call
+" resets it.
+function! goda_himalaya#last_request_failed() abort
+  return s:request_failed
 endfunction
 
 " s:request()'s own "fire and succeed/fail" variant, for a goda_himalaya#X()
@@ -697,11 +713,16 @@ endfunction
 " error-less {envelopes} is a legitimate "no more pages" answer, not a
 " failure). {callback} runs via goda.vim's own Notify mechanism,
 " deferred to a timer the same way any other asynchronous Vim-side
-" callback is. Fetched at {account}'s own goda_himalaya#account_page_size(),
-" same as goda_himalaya#list() itself.
-function! goda_himalaya#list_more(callback, token, account, mailbox, page) abort
+" callback is.
+"
+" The page is the window [{page_size}*({page}-1), {page_size}*{page}).
+" {page_size} is the CALLER's to choose, which is what lets an envelope list
+" ask for a window overlapping the rows it already holds (see
+" goda_himalaya#envelope#maybe_load_more()); omitted (0), that account's own
+" goda_himalaya#account_page_size() answers, as for goda_himalaya#list().
+function! goda_himalaya#list_more(callback, token, account, mailbox, page, page_size = 0) abort
   return s:request(v:false, 'listMore', a:callback, a:token, a:account, a:mailbox, a:page,
-        \ goda_himalaya#account_page_size(a:account))
+        \ a:page_size > 0 ? a:page_size : goda_himalaya#account_page_size(a:account))
 endfunction
 
 " Starts a background search of {mailbox}'s envelopes matching {query}
@@ -840,6 +861,39 @@ endfunction
 function! goda_himalaya#mailbox_view_more(callback, token, sources, pages, refresh = v:false, page_size = 0) abort
   return s:request(v:false, 'mailboxViewMore', a:callback, a:token, a:sources, a:pages,
         \ a:refresh ? v:true : v:false, goda_himalaya#max_concurrent_requests(), a:page_size)
+endfunction
+
+" Starts a background fetch of whatever arrived ABOVE the rows {held} says
+" the caller already has, per source, and hands {callback} only those --
+" not a re-merged whole list the way goda_himalaya#mailbox_view_more() does.
+" {held} is a List PARALLEL TO {sources}: {held}[i] is source i's own held
+" ids, newest first, and only the newest few are ever looked at, so there is
+" no need to send them all. By index rather than by (account, mailbox),
+" because two sources may share a mailbox and must not share a boundary --
+" every row carries the index it came from.
+" {since} is the date of the OLDEST row the caller holds, which is how far
+" down a QUERY source is re-evaluated when the list is not complete: a
+" query's result set is a filter that messages enter at any date, so it has
+" no "above" to walk to and is re-run over the list's own range instead.
+" {complete} says the caller's list holds EVERYTHING its sources have, not
+" just their newest slice (b:himalaya_mailbox_exhausted). Only then can a
+" source with no held id be bounded -- everything it has is above a list
+" that was already complete without it; against a truncated list it cannot
+" be, and comes back in {unbounded}. {max_pages} bounds how far each source
+" is paged looking for its boundary.
+"
+" The answer carries {unbounded}: every source whose boundary was not
+" found within that budget -- nothing held for it yet, its newest rows all
+" gone from those pages. Any entry there means
+" the arrivals cannot be bounded and the caller should refresh the whole
+" view rather than prepend a set that would leave a gap behind it.
+"
+" Shares its cancellation key with goda_himalaya#mailbox_view_more(), so
+" starting either supersedes the other.
+function! goda_himalaya#mailbox_view_new(callback, token, sources, held, complete, since, max_pages) abort
+  return s:request(v:false, 'mailboxViewNew', a:callback, a:token, a:sources, a:held,
+        \ a:complete ? v:true : v:false, a:since, a:max_pages,
+        \ goda_himalaya#max_concurrent_requests())
 endfunction
 
 " Starts warming the Go side's own body cache (keyed the same way,

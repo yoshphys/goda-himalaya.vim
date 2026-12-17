@@ -354,7 +354,7 @@ goda_himalaya#list({account}, {mailbox} [, {page} [, {refresh}]])
 	of flag names ('seen', 'flagged', 'answered', 'draft', or a raw
 	keyword).
 
-goda_himalaya#list_more({callback}, {token}, {account}, {mailbox}, {page})
+goda_himalaya#list_more({callback}, {token}, {account}, {mailbox}, {page} [, {page_size}])
 						*goda_himalaya#list_more()*
 	|goda_himalaya#list()|'s asynchronous equivalent: starts a background
 	fetch of page {page}, at {account}'s own
@@ -364,9 +364,17 @@ goda_himalaya#list_more({callback}, {token}, {account}, {mailbox}, {page})
 	once it finishes, asynchronously (via goda.vim's own Notify
 	mechanism, deferred to a timer): {callback}({token}, {result}),
 	{token} never interpreted here, only carried back verbatim,
-	{result} a dict {envelopes, error} ({error} non-empty on failure;
-	an empty but error-less {envelopes} is a legitimate "no more
-	pages" answer, not a failure).
+	{result} a dict {envelopes, error} ({error} non-empty on failure; an
+	empty but error-less {envelopes} is a legitimate "no more pages"
+	answer, not a failure).
+	{page_size} is the CALLER's to choose per call, rather than that
+	account's own |goda_himalaya#account_page_size()|: himalaya pages by
+	[{page_size}*({page}-1), {page_size}*{page}), so picking both lands
+	the window where the caller wants it -- which is how
+	|goda_himalaya#envelope#maybe_load_more()| asks for one that OVERLAPS
+	the rows it already holds, and so needs nothing else to tell whether
+	the mailbox still lines up with its list.  Not cached, unlike
+	|goda_himalaya#list()|'s own pages.
 
 goda_himalaya#search_async({callback}, {token}, {account}, {mailbox}, {query})
 						*goda_himalaya#search_async()*
@@ -519,6 +527,43 @@ goda_himalaya#mailbox_view_more({callback}, {token}, {sources}, {pages} [, {refr
 	plain-listing source. A source whose mailbox cannot be resolved,
 	or whose request errors outright, is left out rather than failing
 	the whole thing.
+
+goda_himalaya#last_request_failed()	*goda_himalaya#last_request_failed()*
+	Whether the synchronous request just made FAILED rather than
+	answering with nothing.  Only meaningful immediately after one: any
+	further call resets it.  |goda_himalaya#list()| hands back an empty
+	List for both cases, so a caller that must tell them apart -- an
+	empty page is the end of a mailbox, a failed fetch is not -- reads
+	this right after.
+
+goda_himalaya#mailbox_view_new({callback}, {token}, {sources}, {held}, {complete}, {since}, {max_pages})
+					*goda_himalaya#mailbox_view_new()*
+	Starts a background fetch of whatever arrived ABOVE the rows {held}
+	says the caller already has, per source, and hands {callback} only
+	those -- not a re-merged whole list the way
+	|goda_himalaya#mailbox_view_more()| does.  {held} is a List PARALLEL TO
+	{sources}: {held}[i] is source i's own held ids, newest first, and only
+	the newest few are looked at.  By index rather than by
+	(account, mailbox), because two sources may share a mailbox and must
+	not share a boundary -- every row carries the index it came from.
+	{since} is the Date of the OLDEST row the caller holds, which is how
+	far down a QUERY source is re-evaluated when the list is not
+	complete.  {complete} says that list holds everything its sources
+	have rather than only their newest slice
+	(b:himalaya_mailbox_exhausted): only then can a source with nothing
+	held be bounded, everything it has being above a list already complete
+	without it.  {max_pages} bounds the walk per source.
+	The answer carries {unbounded}, every source whose boundary was not
+	found within that budget, and {failed}, every source whose own fetch
+	errored rather than answering (NOT in {unbounded}: the caller's rows
+	from it stay valid and its boundary has not moved, so the next fetch
+	picks its arrivals up).  An entry in {unbounded} means that source's
+	arrivals cannot be bounded and the caller should refresh the whole
+	view rather than prepend a set that would leave a gap behind it; an
+	entry in {failed} only means that source contributed nothing this
+	time.  Shares its
+	cancellation with |goda_himalaya#mailbox_view_more()|, so starting
+	either supersedes the other.
 
 goda_himalaya#prefetch_read({items})		*goda_himalaya#prefetch_read()*
 	Starts warming the message-body cache (Go side), in the background,
@@ -722,8 +767,8 @@ resolves to one. The sender column right after that is
 |goda_himalaya#config()|).
 
 Buffer-local: b:himalaya_staged ({key: true}, see
-|goda_himalaya#envelope#stage_current()|) -- independent of what reload()/
-refresh_current_page()/load-more currently have loaded (none of them
+|goda_himalaya#envelope#stage_current()|) -- independent of what
+fetch_new_mail()/refresh_all()/load-more currently have loaded (none of them
 ever reset it), cleared only by a successful *_staged() action below
 (|goda_himalaya#envelope#clear_staged()|) or by an explicit,
 |goda-himalaya-account-picker|-driven switch to a different mailbox -- not simply
@@ -748,27 +793,49 @@ goda_himalaya#envelope#open({account}, {mailbox})	*goda_himalaya#envelope#open()
 	Opens (or reuses) the envelope-list buffer, fetches its first page,
 	and renders it with the cursor on its first line.
 
-goda_himalaya#envelope#reload()			*goda_himalaya#envelope#reload()*
-	Re-fetches (bypassing the cache) and re-renders it, restoring the
-	cursor onto the same envelope if it is still shown. Deliberately
-	partial, to avoid disturbing whatever the cursor is on: with the
-	cursor on the first (newest) page, only that page is re-fetched;
-	otherwise only the pages newer than (above) the cursor's own page are,
-	leaving its page and anything older untouched -- unless a
-	|goda-himalaya-search| result is currently shown instead, which this
-	always throws away and starts fully over from, there being no real
-	pagination state in it to resume. See
-	|goda_himalaya#envelope#refresh_current_page()| for refreshing the
-	cursor's own page.
+goda_himalaya#envelope#fetch_new_mail()
+					*goda_himalaya#envelope#fetch_new_mail()*
+	Fetches whatever arrived above this list's own first row and prepends
+	it, leaving every row already loaded where it is and the cursor on
+	the envelope it was on.  Pages forward from page 1 until the first
+	row it finds that this buffer already holds, and keeps only what sat
+	above that, so the cost follows how much new mail there is rather
+	than how far down the list the cursor has gone.  Reports how many arrived, or that none did.
+	If that row is not in the first
+	|g:goda_himalaya#fetch_new_mail_max_pages| pages -- moved, deleted or
+	expunged from another client, so there is no boundary to stop at --
+	|goda_himalaya#envelope#refresh_all()| takes over instead.  On a
+	|goda-himalaya-search| result it re-runs that search, whose rows are
+	not a prefix of the mailbox at all.
 
-goda_himalaya#envelope#refresh_current_page()
-					*goda_himalaya#envelope#refresh_current_page()*
-	Re-fetches just the page the cursor is on and re-renders, restoring
-	the cursor the same way |goda_himalaya#envelope#reload()| does. Used
-	after a mutating action on the envelope under the cursor, which
-	reload() itself deliberately leaves alone. If a |goda-himalaya-search|
-	result is currently shown instead, re-runs that same search in the
-	background rather than fetching a real "page 1" over it.
+goda_himalaya#envelope#refresh_all()	*goda_himalaya#envelope#refresh_all()*
+	Re-fetches every page this buffer currently covers, bypassing the
+	cache, and re-renders with the cursor back on the envelope it was on
+	if that is still there.  Unlike
+	|goda_himalaya#envelope#fetch_new_mail()| this also picks up what
+	changed in rows already loaded -- flags set from another client,
+	messages that left the mailbox -- at the cost of re-fetching all of
+	them.  On a |goda-himalaya-search| result it re-runs that search.
+
+							*goda-himalaya-prefix*
+NOTE: |goda_himalaya#envelope#fetch_new_mail()|, and a merged view's own
+PLAIN sources, walk the listing from the top and stop at the first row
+already held -- which takes that listing to be ordered by arrival.  A plain
+IMAP mailbox is, so the walk is sound there.  A plain maildir one is ordered
+by date instead, and a message whose Date: is older than the newest row held
+then sits below the boundary and is not picked up; gmail, jmap and msgraph
+have not been checked.  A QUERY source is re-evaluated over the view's own
+range rather than walked (see |goda_himalaya#mailbox_view_new()|) and has no
+such limit.  |goda_himalaya#envelope#refresh_all()| and
+|goda_himalaya#mailbox#refresh_all()| recover either way.
+
+g:goda_himalaya#fetch_new_mail_max_pages
+				*g:goda_himalaya#fetch_new_mail_max_pages*
+	How many pages |goda_himalaya#envelope#fetch_new_mail()| and
+	|goda_himalaya#mailbox#fetch_new_mail()| page through, per source for
+	the latter, looking for a boundary before giving up and refreshing
+	everything instead.  Default 10.  This is also what stops either of
+	them paging forever when that boundary is gone.
 
 goda_himalaya#envelope#maybe_load_more()
 					*goda_himalaya#envelope#maybe_load_more()*
@@ -843,7 +910,8 @@ goda_himalaya#envelope#toggle_flagged()	*goda_himalaya#envelope#toggle_flagged()
 
 goda_himalaya#envelope#move_current({to})		*goda_himalaya#envelope#move_current()*
 	Moves the envelope under the cursor (not this buffer/mailbox itself)
-	to mailbox {to}, then refreshes its page. See |goda-himalaya-move| for
+	to mailbox {to}, then drops its row from this list. See
+	|goda-himalaya-move| for
 	picking {to} rather than typing it blind.
 
 goda_himalaya#envelope#move({to})			*goda_himalaya#envelope#move()*
@@ -875,7 +943,8 @@ goda_himalaya#envelope#set_flag_color({color})
 	|goda-himalaya-flagcolor|).
 
 goda_himalaya#envelope#delete_current()		*goda_himalaya#envelope#delete_current()*
-	Deletes the envelope under the cursor, then refreshes its page.
+	Deletes the envelope under the cursor, then drops its row from this
+	list.
 
 goda_himalaya#envelope#delete()			*goda_himalaya#envelope#delete()*
 	Confirms (input(), "y"/anything else) then deletes the staged set if
@@ -1039,7 +1108,7 @@ goda_himalaya#envelope#show_loading({label})	*goda_himalaya#envelope#show_loadin
 
 goda_himalaya#envelope#show_results({envelopes})
 						*goda_himalaya#envelope#show_results()*
-	Replaces this buffer's own loaded pages with {envelopes} outright
+	Replaces this buffer's own list with {envelopes} outright
 	(one page, nothing more to load) and re-renders, cursor on the
 	first line (stopping any |goda_himalaya#envelope#show_loading()|
 	animation still running). For |goda-himalaya-search| to push search
@@ -1056,7 +1125,8 @@ goda_himalaya#envelope#show_results_bufnr({bufnr}, {envelopes})
 goda_himalaya#envelope#actions()			*goda_himalaya#envelope#actions()*
 	This buffer's own |goda-himalaya-action| menu items: every
 	item-targeted key this file's own functions above already provide
-	(plus "Refresh", the one list-level action worth including), for
+	(plus "Fetch new mail"/"Refresh all", the list-level actions worth
+	including), for
 	discoverability -- not new behavior of its own. "Move"'s own entry is
 	a Chain (see |goda-himalaya-action|), not an Action:
 	|goda_himalaya#move#render()| takes over this same already-open action
@@ -1797,7 +1867,7 @@ goda_himalaya#mailbox#open({name} [, {pages}])	*goda_himalaya#mailbox#open()*
 	first {pages} pages worth of its own page_size (the entry's own
 	"pages" unless {pages} overrides it -- see this entry's own
 	"page_size" above for what {pages}*page_size actually targets, and
-	|goda_himalaya#mailbox#reload()| for how, asynchronously). {pages}
+	|goda_himalaya#mailbox#refresh_all()| for how, asynchronously). {pages}
 	only takes effect on a fresh open; an already-open buffer keeps
 	however many pages it has already grown to (see below).
 
@@ -1808,7 +1878,7 @@ goda_himalaya#mailbox#open({name} [, {pages}])	*goda_himalaya#mailbox#open()*
 	loaded so far reveals older mail instead of running out, without
 	an explicit "load more" action to invoke. Stops retrying once a
 	fetch comes back with nothing new, until the next
-	|goda_himalaya#mailbox#reload()|; also does nothing while an open/
+	|goda_himalaya#mailbox#refresh_all()|; also does nothing while an open/
 	reload's own full-buffer placeholder (or the error message a
 	failed one left in its place) is showing, or if the open/reload
 	itself already came back known-exhausted (every source already
@@ -1824,17 +1894,32 @@ goda_himalaya#mailbox#open({name} [, {pages}])	*goda_himalaya#mailbox#open()*
 	account/mailbox (this buffer may merge several), not a single
 	buffer-wide one.
 
-goda_himalaya#mailbox#reload()			*goda_himalaya#mailbox#reload()*
-	Starts re-fetching (bypassing the cache), returning immediately (see
-	above); shows an animated placeholder meanwhile and, once it lands,
-	re-renders with the cursor restored onto the same envelope (by id and
-	account) if it is still there -- or, if called again before an
-	already-running reload lands, the envelope that one is itself trying
-	to restore onto.
+goda_himalaya#mailbox#fetch_new_mail()
+					*goda_himalaya#mailbox#fetch_new_mail()*
+	Starts fetching whatever arrived above what this view already holds,
+	per source, and prepends it -- leaving every row already merged where
+	it is.  Returns immediately (see above), with a placeholder meanwhile.
+	The cheap half: it reads only as far down each source as that
+	source's own boundary, where
+	|goda_himalaya#mailbox#refresh_all()| re-merges every page the view
+	covers across every source.  Reports how many arrived, or that none
+	did.  Falls back to refresh_all() when a source's boundary is not
+	within |g:goda_himalaya#fetch_new_mail_max_pages| pages, when nothing
+	is held yet, or while a placeholder is showing instead of rows: in
+	each case there is nothing to prepend onto.  See
+	|goda-himalaya-prefix| for what a merged list is and is not.
+
+goda_himalaya#mailbox#refresh_all()	*goda_himalaya#mailbox#refresh_all()*
+	Starts re-fetching every page this view covers (bypassing the cache),
+	returning immediately (see above); shows an animated placeholder
+	meanwhile and, once it lands, re-renders with the cursor restored
+	onto the same envelope (by id and account) if it is still there --
+	or, if called again before an already-running one lands, the envelope
+	that one is itself trying to restore onto.
 
 goda_himalaya#mailbox#current()			*goda_himalaya#mailbox#current()*
 	The envelope (with its own {account}/{mailbox}) under the cursor, or
-	{} if none -- including while |goda_himalaya#mailbox#reload()|'s own
+	{} if none -- including while |goda_himalaya#mailbox#refresh_all()|'s own
 	placeholder (or the error message a failed fetch leaves in its place)
 	is showing.
 
@@ -1998,7 +2083,7 @@ goda_himalaya#mailbox#clear_staged()		*goda_himalaya#mailbox#clear_staged()*
 	|goda_himalaya#envelope#clear_staged()|'s equivalent here: un-stages
 	everything and reloads (not a bare re-render: this view's own
 	envelopes can only be (re)drawn through
-	|goda_himalaya#mailbox#reload()|) so every '»' marker disappears.
+	|goda_himalaya#mailbox#refresh_all()|) so every '»' marker disappears.
 	No-op if nothing is staged.
 
 goda_himalaya#mailbox#staged_envelopes()	*goda_himalaya#mailbox#staged_envelopes()*

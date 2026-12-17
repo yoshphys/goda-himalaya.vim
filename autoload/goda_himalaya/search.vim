@@ -317,9 +317,9 @@ endfunction
 " this form stayed open) -- checked again when the result actually
 " comes back, in case it closed only after this was already in flight.
 " Reuses that buffer's own b:himalaya_load_more_request_id (bumping it
-" here, before starting, the same way goda_himalaya#envelope#reload() bumps
+" here, before starting, the same way goda_himalaya#envelope#refresh_all() bumps
 " it before its own fetch) to recognize a stale answer: one for a
-" buffer already gone, or superseded by a reload, a load-more, or
+" buffer already gone, or superseded by a refresh, a load-more, or
 " another search started after this one -- discarded the same way
 " goda_himalaya#envelope#_more_loaded() already discards its own.  Leaves
 " this form open either way.
@@ -359,7 +359,7 @@ function! goda_himalaya#search#submit() abort
   " does for everything else this writes into the target buffer.
   call goda_himalaya#envelope#invalidate_inflight(bufnr)
   let request_id = b:himalaya_load_more_request_id
-  " For goda_himalaya#envelope#refresh_current_page()'s own s:refresh_search()
+  " For goda_himalaya#envelope#refresh_all()'s own s:refresh_search()
   " to re-run this exact query later, after a mutating action on one of
   " this search's own result rows -- see that function's own comment.
   let b:himalaya_search_query = query
@@ -399,9 +399,9 @@ function! goda_himalaya#search#_result_loaded(token, result) abort
   " merely no better: b:himalaya_spinner_active alone going false
   " would make the frozen spinner frame still sitting in the buffer's
   " own text look like real content the moment a window shows it
-  " again (no goda_himalaya#envelope#open() call, and so no reload(),
+  " again (no goda_himalaya#envelope#open() call, and so no refresh,
   " necessarily happens on the way back, e.g. via <C-^>), with
-  " b:himalaya_envelopes/b:himalaya_pages still the pre-search state
+  " b:himalaya_envelopes still the pre-search state
   " underneath it -- exactly the stale text/data mismatch
   " goda_himalaya#mailbox#_more_loaded()'s own analogous case takes care to
   " avoid. The one thing show_results_bufnr() itself cannot do without

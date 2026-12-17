@@ -72,7 +72,13 @@
 " this[N], meaningless while b:himalaya_mailbox_spinner_active is true),
 " b:himalaya_mailbox_loading (a fetch -- open, reload, or load-more --
 " is in flight; load-more itself also checks this, so only one ever
-" runs at a time), b:himalaya_mailbox_spinner_active (specifically an
+" runs at a time; b:himalaya_mailbox_loading_more narrows that to a LOAD-MORE
+" specifically, which is the only one of them that counts a page in advance
+" and so the only one fetch_new_mail() has to hand a page back to when it
+" supersedes one -- goda_himalaya#mailbox#fetch_new_mail() included, which
+" unlike the others leaves the rows on screen and animates a TRAILING
+" spinner instead, so goda_himalaya#mailbox#current() keeps answering while
+" it runs), b:himalaya_mailbox_spinner_active (specifically an
 " open/reload's own fetch, the one that shows a spinner and replaces
 " everything, as opposed to a load-more), b:himalaya_mailbox_exhausted
 " (the most recent open/reload/load-more's own mergeSources() result
@@ -91,12 +97,13 @@
 " which cannot always tell that happened on its own -- e.g. the same
 " count by coincidence), b:himalaya_mailbox_last_prev (the envelope the
 " most recently started reload is itself trying to restore the cursor
-" onto; goda_himalaya#mailbox#reload() falls back to this when called again
+" onto; goda_himalaya#mailbox#refresh_all() falls back to this when called again
 " before that one lands, since goda_himalaya#mailbox#current() returns {}
 " for as long as its own spinner is still showing).
 " b:himalaya_staged: {key: true}, the envelopes currently staged (see
 " goda_himalaya#mailbox#stage_current()), keyed by s:staged_key() (account,
-" mailbox, id) -- independent of what reload()/load-more currently have
+" mailbox, id) -- independent of what fetch_new_mail()/refresh_all()/
+" load-more currently have
 " loaded (never reset by either), cleared only by a successful
 " *_staged() action (see goda_himalaya#mailbox#clear_staged()) or by an
 " explicit, account-picker-driven switch to a different mailbox (see
@@ -206,7 +213,7 @@ function! goda_himalaya#mailbox#open(name, pages = 0) abort
       autocmd BufEnter <buffer> call s:resync_if_stale()
     augroup END
   endif
-  call goda_himalaya#mailbox#reload()
+  call goda_himalaya#mailbox#refresh_all()
   return bufnr('%')
 endfunction
 
@@ -218,7 +225,7 @@ endfunction
 " account) if it is still there. Also clears "exhausted" (see the file
 " header): a reload may well turn up more than there was, even at the
 " same page count, if new mail arrived.
-function! goda_himalaya#mailbox#reload() abort
+function! goda_himalaya#mailbox#refresh_all() abort
   if &filetype !=# 'goda-himalaya-mailbox'
     return
   endif
@@ -242,6 +249,7 @@ function! goda_himalaya#mailbox#reload() abort
   " it does arrive.
   let b:himalaya_mailbox_request_id += 1
   let b:himalaya_mailbox_loading = v:true
+  let b:himalaya_mailbox_loading_more = v:false
   let b:himalaya_mailbox_exhausted = v:false
   let b:himalaya_mailbox_spinner_active = v:true
   let bufnr = bufnr('%')
@@ -255,8 +263,260 @@ function! goda_himalaya#mailbox#reload() abort
   endif
 endfunction
 
+" How many of each source's own newest held ids goda_himalaya#mailbox#
+" fetch_new_mail() sends along as its boundary. More than one so that rows
+" another client deleted do not cost the walk its boundary; a page's worth
+" is plenty, since anything past that means the arrivals are not boundable
+" from here anyway.
+const s:held_ids_per_source = 25
+
+" Every source's own newest held ids, as a List PARALLEL TO
+" b:himalaya_mailbox_sources: entry i is source i's own ids, newest first.
+" By index, not by (account, mailbox): two sources may share a mailbox (a
+" plain listing and a query over it, say) and must not share a boundary.
+" Every row carries the index it came from (UnifiedEnvelope.Source).
+function! s:held_ids() abort
+  let held = map(range(len(b:himalaya_mailbox_sources)), '[]')
+  for envelope in get(b:, 'himalaya_envelopes', [])
+    let i = get(envelope, 'source', -1)
+    if i < 0 || i >= len(held) || len(held[i]) >= s:held_ids_per_source
+      continue
+    endif
+    call add(held[i], envelope.id)
+  endfor
+  return held
+endfunction
+
+" {new} merged into {old}, both already newest-first, by date.
+"
+" NOT a plain prepend any more: a query source is re-evaluated over this
+" view's own range rather than walked (see goda_himalaya#mailbox_view_new()),
+" so a message that newly matches one comes back with whatever Date: it has
+" always had -- which may belong anywhere in the list, not on top of it.
+"
+" Ordered the way the Go side orders a merge (byDateDesc): date descending,
+" ties broken by account, then mailbox, then id, so a row lands in the same
+" place here as it would after a refresh. A row whose date does not parse
+" carries {at} 0 and sorts last, as a zero time does there.
+function! s:merge_by_date(new, old) abort
+  if empty(a:new)
+    return a:old
+  endif
+  let out = []
+  let i = 0
+  let j = 0
+  while i < len(a:new) && j < len(a:old)
+    if s:newer(a:new[i], a:old[j])
+      call add(out, a:new[i])
+      let i += 1
+    else
+      call add(out, a:old[j])
+      let j += 1
+    endif
+  endwhile
+  return out + a:new[i :] + a:old[j :]
+endfunction
+
+" Whether {a} sorts before {b} in a newest-first merge.
+function! s:newer(a, b) abort
+  let at_a = get(a:a, 'at', 0)
+  let at_b = get(a:b, 'at', 0)
+  if at_a != at_b
+    return at_a > at_b
+  endif
+  if a:a.account !=# a:b.account
+    return a:a.account <# a:b.account
+  endif
+  if a:a.mailbox !=# a:b.mailbox
+    return a:a.mailbox <# a:b.mailbox
+  endif
+  return a:a.id <# a:b.id
+endfunction
+
+" Fetches whatever arrived above what this view already holds, per source,
+" and merges it in by date (s:merge_by_date(), not a plain prepend: a
+" re-evaluated query source can answer with rows belonging anywhere in the
+" list) -- leaving every row already merged where it is and the cursor on
+" the envelope it was on. The cheap half of refreshing:
+" goda_himalaya#mailbox#refresh_all() re-merges every page this view covers
+" across every source, whereas this reads only as far down each source as
+" its own boundary (see goda_himalaya#mailbox_view_new()).
+"
+" Falls back to refresh_all() when any source's boundary could not be
+" found, when nothing is held yet, or while a spinner is showing rather
+" than rows -- in each case there is nothing to prepend onto.
+function! goda_himalaya#mailbox#fetch_new_mail() abort
+  if &filetype !=# 'goda-himalaya-mailbox'
+    return
+  endif
+  if empty(get(b:, 'himalaya_envelopes', []))
+        \ || get(b:, 'himalaya_mailbox_spinner_active', v:false)
+    call goda_himalaya#mailbox#refresh_all()
+    return
+  endif
+  let prev = goda_himalaya#mailbox#current()
+  let b:himalaya_mailbox_last_prev = prev
+  if get(b:, 'himalaya_mailbox_loading_more', v:false)
+    " A LOAD-MORE is in flight and about to be discarded. It already counted
+    " its own page in b:himalaya_page_count (s:maybe_load_more() increments
+    " before asking), so leaving that there would put this view's own fetch
+    " depth one page ahead of what it actually holds -- the next load-more
+    " would then ask for the page after the one nobody ever got.
+    "
+    " NOT b:himalaya_mailbox_loading: this function sets that itself, so
+    " pressing the key twice would read the first press as a load-more and
+    " take a page off the count each time.
+    let b:himalaya_page_count = max([1, b:himalaya_page_count - 1])
+    let b:himalaya_mailbox_loading_more = v:false
+  endif
+  " As refresh_all() does: supersede anything already in flight, which was
+  " computed against a list this is about to grow at the top.
+  let b:himalaya_mailbox_request_id += 1
+  let b:himalaya_mailbox_loading = v:true
+  let bufnr = bufnr('%')
+  " Trailing, not goda_himalaya#spinner#start(): that one replaces the whole
+  " buffer with one animated line, which for a fetch that leaves every
+  " loaded row in place would blank the list for the duration -- and make
+  " goda_himalaya#mailbox#current() answer {} (so every item action a
+  " no-op) meanwhile. refresh_all() does replace the rows, so it keeps the
+  " full-buffer one.
+  call goda_himalaya#spinner#start_trailing(bufnr, 'fetching new mail...')
+  " Whether this view holds everything its sources have: only then can a
+  " source contributing no rows at all be bounded (see
+  " goda_himalaya#mailbox_view_new()).
+  let complete = get(b:, 'himalaya_mailbox_exhausted', v:false)
+  " The oldest DATED row on screen dates the bottom of this view, which is
+  " how far down a query source has to be re-evaluated (see
+  " goda_himalaya#mailbox_view_new()). Not simply the last row: one whose
+  " own date is missing or unparseable carries {at} 0 and sorts last of all,
+  " and taking its empty date as the bound would leave every query source
+  " unbounded and send every fetch into a full refresh.
+  let since = ''
+  let floor_at = 0
+  for envelope in reverse(copy(b:himalaya_envelopes))
+    if get(envelope, 'at', 0) > 0
+      let since = get(envelope, 'date', '')
+      let floor_at = envelope.at
+      break
+    endif
+  endfor
+  " {complete}/{floorAt} travel so the callback can drop what the bound's own
+  " slack let through (see goda_himalaya#mailbox#_new_loaded()).
+  let token = #{bufnr: bufnr, requestId: b:himalaya_mailbox_request_id,
+        \ prev: prev, complete: complete, floorAt: floor_at}
+  if !goda_himalaya#mailbox_view_new('goda_himalaya#mailbox#_new_loaded', token,
+        \ b:himalaya_mailbox_sources, s:held_ids(), complete, since,
+        \ max([1, get(g:, 'goda_himalaya#fetch_new_mail_max_pages', 10)]))
+    let b:himalaya_mailbox_loading = v:false
+    call goda_himalaya#spinner#stop_trailing(bufnr)
+    echomsg 'himalaya: could not start the request'
+  endif
+endfunction
+
+" goda_himalaya#mailbox_view_new()'s own callback for the above.
+function! goda_himalaya#mailbox#_new_loaded(token, result) abort
+  let bufnr = a:token.bufnr
+  if !bufexists(bufnr) || getbufvar(bufnr, 'himalaya_mailbox_request_id', -1) !=# a:token.requestId
+    return
+  endif
+  call setbufvar(bufnr, 'himalaya_mailbox_loading', v:false)
+  call goda_himalaya#spinner#stop_trailing(bufnr)
+  if !empty(get(a:result, 'error', ''))
+    " The rows stay: nothing was prepended, so what is drawn is still
+    " exactly this view's own list (the envelope side reports a failed
+    " fetch the same way rather than replacing the list with the error).
+    echomsg 'himalaya: fetch new mail failed: ' . a:result.error
+    return
+  endif
+  if !empty(get(a:result, 'failed', []))
+    " A source that errored outright rather than answering. Its own rows
+    " stay (they are still this view's own), and its boundary has not
+    " moved, so the next fetch picks its arrivals up -- but saying nothing
+    " at all would read as "no new mail" for it.
+    echomsg 'himalaya: could not reach ' . join(a:result.failed, ', ')
+  endif
+  if !empty(get(a:result, 'unbounded', []))
+    " At least one source could not say where its arrivals stop, so
+    " prepending what did come back would leave a gap under it. Re-merge
+    " everything instead.
+    "
+    " Exactly once, and in ONE window: refresh_all() works entirely off b:
+    " variables, so running it per window would fire a whole fetch per
+    " window and invalidate every source's cache again for each. With the
+    " buffer in no window at all there is nothing to win_execute() against
+    " and the spinner this started would be left ticking forever, so stop
+    " it and leave the rows to the next render.
+    let wins = win_findbuf(bufnr)
+    if empty(wins)
+      " refresh_all() needs a window to run in (it reads b: through the
+      " current buffer and draws into it). Say so rather than drop it in
+      " silence: what is on screen when this view comes back is the list as
+      " it was, and only another fetch will move it on.
+      echomsg 'himalaya: could not bound what arrived; refresh this view when you return to it'
+      call setbufvar(bufnr, 'himalaya_mailbox_needs_render', v:true)
+      return
+    endif
+    echomsg 'himalaya: cannot bound what arrived; refreshing all of it'
+    call win_execute(wins[0], 'call goda_himalaya#mailbox#refresh_all()')
+    return
+  endif
+  let envelopes = getbufvar(bufnr, 'himalaya_envelopes')
+  let arrived = get(a:result, 'envelopes', [])
+  " Deduplicated against what is held, for the same reason the envelope
+  " list does it: a boundary row another client removed can let a row
+  " already held come back as an arrival.
+  let seen = {}
+  for envelope in envelopes
+    let seen[s:staged_key(envelope)] = v:true
+  endfor
+  " A query source bounded against a truncated view is asked for two days
+  " more than the view covers, because `after` reads the Date: header's own
+  " calendar day and a sender's offset can put a genuinely newer message on
+  " an earlier one (see boundedQuery, merge.go). What that slack lets
+  " through is older than this view's last row and belongs BELOW it, not in
+  " it: keeping it would show one source's rows over a stretch the others
+  " contribute nothing to. A row with no usable date ({at} 0) is never
+  " dropped -- there is nothing to compare it against.
+  let floor_at = get(a:token, 'floorAt', 0)
+  let bounded = !get(a:token, 'complete', v:false) && floor_at > 0
+  let prepend = []
+  for envelope in arrived
+    if has_key(seen, s:staged_key(envelope))
+      continue
+    endif
+    if bounded && get(envelope, 'at', 0) > 0 && envelope.at < floor_at
+      continue
+    endif
+    let seen[s:staged_key(envelope)] = v:true
+    call add(prepend, envelope)
+  endfor
+  " Each window's own CURRENT row, BEFORE the list is replaced below: the
+  " rows stayed on screen for the whole fetch (see the trailing spinner
+  " above), so the cursor may well have moved since a:token.prev was taken.
+  " It has to be read while the buffer text and b:himalaya_envelopes still
+  " agree -- goda_himalaya#mailbox#current() indexes the list by line
+  " number, so asking after the swap would read whatever row the cursor's
+  " OLD line number points at in the NEW list, which is off by exactly the
+  " number of rows about to be prepended.
+  let wins = win_findbuf(bufnr)
+  for winid in wins
+    call win_execute(winid, 'let w:himalaya_mailbox_prev = goda_himalaya#mailbox#current()')
+  endfor
+  call setbufvar(bufnr, 'himalaya_envelopes', s:merge_by_date(prepend, envelopes))
+  if empty(wins)
+    call setbufvar(bufnr, 'himalaya_mailbox_needs_render', v:true)
+    return
+  endif
+  for winid in wins
+    let prev = getwinvar(winid, 'himalaya_mailbox_prev', {})
+    call win_execute(winid, 'call s:render(' . string(prev) . ')')
+  endfor
+  echomsg empty(prepend) ? 'himalaya: no new mail'
+        \ : printf('himalaya: %d new', len(prepend))
+endfunction
+
 " goda_himalaya#mailbox_view_more()'s own callback for goda_himalaya#mailbox#
-" reload()'s own fetch (open included; see the file header). {token} is
+" refresh_all()'s own fetch (open included; see the file header). {token} is
 " exactly what that call passed: {bufnr, requestId, prev}. Discarded as
 " stale (not applied) by the same rule as goda_himalaya#mailbox#
 " _more_loaded().
@@ -285,7 +545,7 @@ function! goda_himalaya#mailbox#_reload_loaded(token, result) abort
   " See goda_himalaya#mailbox_view_more()'s own doc comment for
   " {exhausted}: skips s:maybe_load_more() ever starting one for a
   " merged view already known to have nothing more, rather than
-  " reload() unconditionally resetting this to v:false (above) and
+  " refresh_all() unconditionally resetting this to v:false (above) and
   " leaving the very first CursorMoved after open/reload to discover
   " that itself, one needless round trip later -- the common case for
   " a small merged view (e.g. a handful of unseen messages).
@@ -368,7 +628,7 @@ endfunction
 " small merged view, e.g. a handful of unseen messages, often does;
 " see goda_himalaya#mailbox#_reload_loaded()), or from an earlier
 " load-more's own fetch having found nothing new -- either way until
-" the next goda_himalaya#mailbox#reload().
+" the next goda_himalaya#mailbox#refresh_all().
 function! s:maybe_load_more() abort
   if b:himalaya_mailbox_loading || b:himalaya_mailbox_exhausted
         \ || get(b:, 'himalaya_mailbox_spinner_active', v:false)
@@ -385,6 +645,11 @@ function! s:maybe_load_more() abort
     return
   endif
   let b:himalaya_mailbox_loading = v:true
+  " Specifically a LOAD-MORE, which is the only fetch that counts a page in
+  " advance: goda_himalaya#mailbox#fetch_new_mail() hands that page back when
+  " it supersedes one, and cannot use b:himalaya_mailbox_loading to tell,
+  " having set that itself.
+  let b:himalaya_mailbox_loading_more = v:true
   let b:himalaya_mailbox_request_id += 1
   let b:himalaya_page_count += 1
   let token = #{bufnr: bufnr('%'), requestId: b:himalaya_mailbox_request_id}
@@ -394,6 +659,7 @@ function! s:maybe_load_more() abort
     " Could not even start (e.g. the RPC call itself failed): undo the
     " bookkeeping above so the next approach to the bottom retries.
     let b:himalaya_mailbox_loading = v:false
+    let b:himalaya_mailbox_loading_more = v:false
     let b:himalaya_page_count -= 1
     call goda_himalaya#spinner#stop_trailing(bufnr('%'))
   endif
@@ -449,6 +715,7 @@ function! goda_himalaya#mailbox#_more_loaded(token, result) abort
   endif
   call goda_himalaya#spinner#stop_trailing(bufnr)
   call setbufvar(bufnr, 'himalaya_mailbox_loading', v:false)
+  call setbufvar(bufnr, 'himalaya_mailbox_loading_more', v:false)
   if !empty(get(a:result, 'error', ''))
     echomsg 'himalaya: load more failed: ' . a:result.error
     return
@@ -935,10 +1202,10 @@ endfunction
 
 " goda_himalaya#envelope#clear_staged()'s equivalent here: un-stages
 " everything and redraws so every '»' marker disappears. A local
-" s:render() (not goda_himalaya#mailbox#reload()): nothing about
+" s:render() (not goda_himalaya#mailbox#refresh_all()): nothing about
 " b:himalaya_envelopes itself changed, only the staged overlay on top
 " of it, so there is nothing here that actually needs a fresh network
-" fetch -- reload() would start one anyway (wastefully, and leaving a
+" fetch -- refresh_all() would start one anyway (wastefully, and leaving a
 " spinner animation running for no reason) every time this runs, which
 " matters since goda-himalaya-account-picker's own s:open_and_close() calls this
 " right before switching the anchor window away to a different
@@ -988,7 +1255,8 @@ endfunction
 function! goda_himalaya#mailbox#actions() abort
   return [
         \ #{label: 'Open', Action: {-> goda_himalaya#mailbox#open_current()}},
-        \ #{label: 'Refresh (fetch new mail)', Action: {-> goda_himalaya#mailbox#reload()}},
+        \ #{label: 'Fetch new mail', Action: {-> goda_himalaya#mailbox#fetch_new_mail()}},
+        \ #{label: 'Refresh all', Action: {-> goda_himalaya#mailbox#refresh_all()}},
         \ #{label: 'Index full-text', Action: {-> goda_himalaya#mailbox#fulltext_index()}},
         \ #{label: 'Index status', Action: {-> goda_himalaya#mailbox#fulltext_status()}},
         \ #{label: 'Reply', Action: {-> goda_himalaya#mailbox#reply_current()}},
@@ -1245,7 +1513,7 @@ function! goda_himalaya#mailbox#move_current(to) abort
     return
   endif
   if goda_himalaya#move(envelope.account, envelope.mailbox, a:to, [envelope.id])
-    call goda_himalaya#mailbox#reload()
+    call goda_himalaya#mailbox#refresh_all()
   endif
 endfunction
 
@@ -1272,7 +1540,7 @@ function! goda_himalaya#mailbox#move_range(to, line1, line2) abort
     endif
   endfor
   if changed
-    call goda_himalaya#mailbox#reload()
+    call goda_himalaya#mailbox#refresh_all()
   endif
 endfunction
 
@@ -1296,7 +1564,7 @@ function! goda_himalaya#mailbox#move_staged(to) abort
     endif
   endfor
   if changed
-    call goda_himalaya#mailbox#reload()
+    call goda_himalaya#mailbox#refresh_all()
   endif
 endfunction
 
@@ -1416,7 +1684,7 @@ function! goda_himalaya#mailbox#copy_range(to, line1, line2) abort
     endif
   endfor
   if changed
-    call goda_himalaya#mailbox#reload()
+    call goda_himalaya#mailbox#refresh_all()
   endif
 endfunction
 
@@ -1438,7 +1706,7 @@ function! goda_himalaya#mailbox#copy_staged(to) abort
     endif
   endfor
   if changed
-    call goda_himalaya#mailbox#reload()
+    call goda_himalaya#mailbox#refresh_all()
   endif
 endfunction
 
@@ -1449,7 +1717,7 @@ function! goda_himalaya#mailbox#delete_current() abort
     return
   endif
   if goda_himalaya#delete(envelope.account, envelope.mailbox, [envelope.id])
-    call goda_himalaya#mailbox#reload()
+    call goda_himalaya#mailbox#refresh_all()
   endif
 endfunction
 
@@ -1467,7 +1735,7 @@ function! goda_himalaya#mailbox#delete_range(line1, line2) abort
     endif
   endfor
   if changed
-    call goda_himalaya#mailbox#reload()
+    call goda_himalaya#mailbox#refresh_all()
   endif
 endfunction
 
@@ -1486,7 +1754,7 @@ function! goda_himalaya#mailbox#delete_staged() abort
     endif
   endfor
   if changed
-    call goda_himalaya#mailbox#reload()
+    call goda_himalaya#mailbox#refresh_all()
   endif
 endfunction
 

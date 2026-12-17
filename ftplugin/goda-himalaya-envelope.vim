@@ -26,7 +26,7 @@ setlocal nowrap
 setlocal nonumber norelativenumber
 setlocal cursorline
 " This buffer's own text is always a wholesale, programmatic rebuild
-" (goda_himalaya#envelope#reload()/refresh_current_page()/show_results(),
+" (goda_himalaya#envelope#fetch_new_mail()/refresh_all()/show_results(),
 " the spinner's own ~10/s animation included), never something to undo
 " back through -- piling each of those onto the undo stack by default
 " would otherwise grow it unboundedly for as long as this buffer stays

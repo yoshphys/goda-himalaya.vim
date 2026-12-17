@@ -93,3 +93,72 @@ func (p plugin) mailboxViewMore(ctx context.Context, h sdk.Host, params []any) (
 	}()
 	return true, nil
 }
+
+// mailboxViewNewResult is what mailboxViewNew's background fetch pushes
+// back: Envelopes is only what ARRIVED above what the caller said it
+// holds, merged newest-first across sources, for the caller to prepend --
+// not a re-merged whole list the way mailboxViewMoreResult carries one.
+// Unbounded names every source whose boundary could not be found within
+// the page budget (nothing held for it yet, its newest rows all gone from
+// those pages); any entry there means the
+// arrivals cannot be bounded, and the caller should refresh the whole
+// view instead of prepending a set that would leave a gap behind it.
+type mailboxViewNewResult struct {
+	Envelopes []UnifiedEnvelope `json:"envelopes"`
+	Error     string            `json:"error"`
+	Unbounded []string          `json:"unbounded"`
+	// Failed names every source whose own fetch errored rather than
+	// answering -- including one whose mailbox could not be resolved at
+	// all. Such a source is NOT in Unbounded: the caller's own rows from it
+	// stay valid and its boundary has not moved, so the next fetch picks
+	// its arrivals up. Reported so that it is not silently read as "no new
+	// mail" for that source.
+	Failed []string `json:"failed"`
+}
+
+// mailboxViewNew starts a background fetch of whatever arrived above the
+// rows {held} says the caller already has, per source (see fetchNewSince),
+// and pushes the result to {callback} with {token}. {held} is a list
+// PARALLEL TO {sources}: {held}[i] is source i's own held ids, newest
+// first, and only the newest few matter, so a caller need not send the
+// whole list. By index rather than by (account, mailbox), because two
+// sources may share a mailbox and must not share a boundary.
+// {complete} says that list holds everything its sources have rather than
+// only their newest slice, which is what lets a source with nothing held be
+// bounded at all (see fetchNewSince). {since} is the Date of the OLDEST row
+// that list holds, which is how far down a QUERY source is re-evaluated
+// when the list is not complete (see fetchNewQuery). {maxPages} bounds the
+// walk per source, {limit} how many sources are fetched at once.
+//
+// Shares goda-himalaya's own per-view cancellation key with
+// mailboxViewMore, so starting either supersedes the other: both rewrite
+// the same buffer's own rows, and the loser landing afterwards would apply
+// over a list it was never computed against.
+func (p plugin) mailboxViewNew(ctx context.Context, h sdk.Host, params []any) (any, error) {
+	var callback string
+	var token any
+	var sources []MailboxSource
+	var held [][]string
+	var complete bool
+	var since string
+	var maxPages int
+	var limit int
+	if err := sdk.DecodeArgs(params, &callback, &token, &sources, &held, &complete, &since, &maxPages,
+		sdk.Optional(&limit)); err != nil {
+		return nil, err
+	}
+	reqCtx, done := p.cancels.start(p.bg, "mailboxView\x00"+mailboxSourcesKey(sources))
+	go func() {
+		defer done()
+		envelopes, unbounded, failed, errMsg := p.fetchNewSince(reqCtx, sources, held, complete, since, maxPages, limit)
+		if reqCtx.Err() != nil {
+			return // superseded; Vim has already moved on
+		}
+		// p.bg, not reqCtx: that one belongs to this request/response round
+		// trip, already over by the time this goroutine gets here (the same
+		// reasoning as mailboxViewMore's own notify).
+		h.Notify(p.bg, callback, token, mailboxViewNewResult{
+			Envelopes: envelopes, Error: errMsg, Unbounded: unbounded, Failed: failed})
+	}()
+	return true, nil
+}

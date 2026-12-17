@@ -52,6 +52,15 @@ surface should only require editing that one package.
   time; a second one's own searches/indexing against the same account
   wait briefly, then fail with a clear error (never a silent hang)
   until the first one closes.
+- "Fetch new mail" walks a PLAIN listing from the top and stops at the
+  first row it already holds, which assumes that listing is ordered by
+  arrival. A plain IMAP mailbox is (so the walk is sound), a plain
+  maildir one is ordered by date instead, where a message whose `Date:`
+  is older than the newest row held sits below the boundary and is not
+  picked up. The other backends (gmail, jmap, msgraph) have not been
+  checked. A query source has no such problem -- it is re-evaluated
+  over the view's own range rather than walked -- and "refresh all"
+  recovers either way.
 - Composing/replying/forwarding has no attachment support.
 - "Open in browser" hands an HTML message to your system's default
   browser via a `file://` URL as is -- remote images and any script
@@ -210,7 +219,8 @@ endfunction
 ### Keymaps
 
 Five buffer kinds, one `FileType` autocmd each. `<CR>`/`gc`/`gr`/`gf`
-(open/compose/reply/forward), `>>`/`<<` (stage/unstage), `gR` (reload),
+(open/compose/reply/forward), `>>`/`<<` (stage/unstage), `gR` (fetch new
+mail) and `<C-l>` (refresh all),
 `p`/`<C-d>`/`<C-u>` (preview), `]u`/`[u`/`]r`/`[r` (jump to the next/
 previous unread/read envelope), `gS` (finder) and `gs`
 (account picker)/`ga` (action menu) cover what gets used constantly;
@@ -271,7 +281,8 @@ function! s:init_envelope() abort
   nnoremap <buffer> <<   <Cmd>call goda_himalaya#envelope#unstage_current()<CR>
   xnoremap <buffer> >>   :<C-u>call goda_himalaya#envelope#stage_visual_range()<CR>
   xnoremap <buffer> <<   :<C-u>call goda_himalaya#envelope#unstage_visual_range()<CR>
-  nnoremap <buffer> gR   <Cmd>call goda_himalaya#envelope#reload()<CR>
+  nnoremap <buffer> gR    <Cmd>call goda_himalaya#envelope#fetch_new_mail()<CR>
+  nnoremap <buffer> <C-l> <Cmd>call goda_himalaya#envelope#refresh_all()<CR>
   nnoremap <buffer> g/   <Cmd>call <SID>search_envelope()<CR>
   nnoremap <buffer> p    <Cmd>call goda_himalaya#preview#toggle()<CR>
   nnoremap <buffer> <C-d> <Cmd>call <SID>scroll_or_preview(1)<CR>
@@ -304,7 +315,8 @@ function! s:init_mailbox() abort
   nnoremap <buffer> <<   <Cmd>call goda_himalaya#mailbox#unstage_current()<CR>
   xnoremap <buffer> >>   :<C-u>call goda_himalaya#mailbox#stage_visual_range()<CR>
   xnoremap <buffer> <<   :<C-u>call goda_himalaya#mailbox#unstage_visual_range()<CR>
-  nnoremap <buffer> gR   <Cmd>call goda_himalaya#mailbox#reload()<CR>
+  nnoremap <buffer> gR    <Cmd>call goda_himalaya#mailbox#fetch_new_mail()<CR>
+  nnoremap <buffer> <C-l> <Cmd>call goda_himalaya#mailbox#refresh_all()<CR>
   nnoremap <buffer> p    <Cmd>call goda_himalaya#preview#toggle()<CR>
   nnoremap <buffer> <C-d> <Cmd>call <SID>scroll_or_preview(1)<CR>
   nnoremap <buffer> <C-u> <Cmd>call <SID>scroll_or_preview(-1)<CR>

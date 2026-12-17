@@ -1,0 +1,87 @@
+{
+  "_": "Shared by TestMergeOrderGolden (Go, byDateDesc) and test/mailbox_cases.vim (Vim, s:newer via s:merge_by_date). Both must produce \"order\" from \"envelopes\". Ties on the instant break by account, then mailbox, then id; a row with no usable date carries at 0 and sorts last.",
+  "envelopes": [
+    {
+      "id": "n1",
+      "account": "a",
+      "mailbox": "INBOX",
+      "date": "2026-01-03T10:00:00+09:00",
+      "at": 1767402000
+    },
+    {
+      "id": "n2",
+      "account": "b",
+      "mailbox": "INBOX",
+      "date": "2026-01-03T09:00:00+00:00",
+      "at": 1767430800
+    },
+    {
+      "id": "t3",
+      "account": "b",
+      "mailbox": "Arch",
+      "date": "2026-01-02T00:00:00Z",
+      "at": 1767312000
+    },
+    {
+      "id": "t1",
+      "account": "a",
+      "mailbox": "INBOX",
+      "date": "2026-01-02T00:00:00Z",
+      "at": 1767312000
+    },
+    {
+      "id": "t2",
+      "account": "b",
+      "mailbox": "INBOX",
+      "date": "2026-01-02T00:00:00Z",
+      "at": 1767312000
+    },
+    {
+      "id": "t4",
+      "account": "b",
+      "mailbox": "INBOX",
+      "date": "2026-01-02T00:00:00Z",
+      "at": 1767312000
+    },
+    {
+      "id": "z1",
+      "account": "a",
+      "mailbox": "INBOX",
+      "date": "2026-01-01T09:00:00+09:00",
+      "at": 1767225600
+    },
+    {
+      "id": "z2",
+      "account": "a",
+      "mailbox": "INBOX",
+      "date": "2026-01-01T00:00:00Z",
+      "at": 1767225600
+    },
+    {
+      "id": "u2",
+      "account": "a",
+      "mailbox": "INBOX",
+      "date": "",
+      "at": 0
+    },
+    {
+      "id": "u1",
+      "account": "b",
+      "mailbox": "INBOX",
+      "date": "not a date",
+      "at": 0
+    }
+  ],
+  "order": [
+    "n2",
+    "n1",
+    "t1",
+    "t3",
+    "t2",
+    "t4",
+    "z1",
+    "z2",
+    "u2",
+    "u1"
+  ]
+}

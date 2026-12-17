@@ -20,7 +20,7 @@ const PluginName = "himalaya"
 // ScriptVersion is the Vim script version this binary goes with (see
 // s:version in autoload/goda_himalaya.vim). Bump both together when they no
 // longer work together.
-const ScriptVersion = 2
+const ScriptVersion = 3
 
 type plugin struct {
 	client   himalayacli.Client
@@ -132,6 +132,7 @@ func (p plugin) Handlers() map[string]sdk.Handler {
 		"html":                 sdk.Func4(p.html),
 		"downloadAttachments":  sdk.Func5(p.downloadAttachments),
 		"mailboxViewMore":      p.mailboxViewMore,
+		"mailboxViewNew":       p.mailboxViewNew,
 		"prefetchRead":         sdk.Func1(p.prefetchRead),
 		"composeDraft":         sdk.Func1(p.composeDraft),
 		"replyDraft":           sdk.Func3(p.replyDraft),
@@ -273,11 +274,18 @@ type listMoreResult struct {
 // without waiting for it. See mailboxViewMore (mailboxview.go) for
 // {callback}/{token}'s own meaning; identical here.
 //
+// {pageSize} is the caller's to choose per call, which is how an
+// envelope-list buffer asks for a window that OVERLAPS the rows it already
+// holds (see goda_himalaya#envelope#maybe_load_more()): himalaya pages by
+// [size*(page-1), size*page), so a caller that picks both can land the
+// window's top inside its own list and have the answer say for itself
+// whether the two still line up.
+//
 // Keyed (see cancelGroup) by (account, mailbox) alone, not page: this
 // account/mailbox's own envelope-list buffer only ever has one
 // load-more in flight at a time (Vim's own b:himalaya_loading_more
 // guards that), so a second call here for the same account/mailbox is
-// always a supersession -- the one real case being a reload, which
+// always a supersession -- the one real case being a refresh, which
 // also bumps b:himalaya_load_more_request_id and discards this one's
 // own answer as stale even without this cancellation -- never two
 // genuinely concurrent, both-wanted requests.
@@ -287,10 +295,10 @@ func (p plugin) listMore(ctx context.Context, h sdk.Host, params []any) (any, er
 	var account, mailbox string
 	var page int
 	var pageSize int
-	if err := sdk.DecodeArgs(params, &callback, &token, &account, &mailbox, &page, sdk.Optional(&pageSize)); err != nil {
+	if err := sdk.DecodeArgs(params, &callback, &token, &account, &mailbox, &page,
+		sdk.Optional(&pageSize)); err != nil {
 		return nil, err
 	}
-	gen := p.cache.generation(account, mailbox)
 	reqCtx, done := p.cancels.start(p.bg, "listMore\x00"+account+"\x00"+mailbox)
 	go func() {
 		defer done()
@@ -301,9 +309,13 @@ func (p plugin) listMore(ctx context.Context, h sdk.Host, params []any) (any, er
 		result := listMoreResult{Envelopes: envelopes}
 		if err != nil {
 			result.Error = err.Error()
-		} else {
-			p.cache.set(account, mailbox, page, pageSize, envelopes, gen)
+			h.Notify(p.bg, callback, token, result)
+			return
 		}
+		// Deliberately NOT cached: a load-more asks for an overlapping
+		// window of its own size, and the cache is keyed by (page, size), so
+		// every such window would only ever add an entry nothing reads
+		// again. list()'s own pages are what the cache is for.
 		h.Notify(p.bg, callback, token, result)
 	}()
 	return true, nil

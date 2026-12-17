@@ -22,4 +22,11 @@ jobs:
           fi
       - run: go vet ./...
       - run: go build ./...
+      # test/envelope_model.vim drives the envelope list's own Vim side
+      # against a mailbox that changes underneath it. GODA_HIMALAYA_REQUIRE_VIM
+      # turns the "no vim on PATH" skip into a failure, so that it cannot
+      # quietly stop running here.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends vim
       - run: go test -race ./...
+        env:
+          GODA_HIMALAYA_REQUIRE_VIM: "1"
