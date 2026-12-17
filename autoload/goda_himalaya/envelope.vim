@@ -1093,24 +1093,20 @@ function! goda_himalaya#envelope#toggle_flag_current(iana) abort
   call s:flag_ids(bufnr('%'), [envelope.id], index(envelope.flags, a:iana) < 0, a:iana, v:false)
 endfunction
 
-" {iana} on the staged set if it is non-empty (flag_staged() always
-" ADDS -- a mixed staged set has no single current state to toggle
-" against), else {iana} toggled on the envelope under the cursor
-" (toggle_flag_current(), which does).
-function! s:toggle_or_stage_flag(iana) abort
+" Adds ({add} true) or removes flag {iana} on the staged set if it is
+" non-empty, else on the envelope under the cursor -- the same
+" staged-set-first dispatch move()/delete() use. Explicit rather than a
+" toggle: a staged set's rows may each be in a different state, and the
+" menu entry says which way it goes either way. No-op with neither.
+function! goda_himalaya#envelope#mark(add, iana) abort
   if !empty(goda_himalaya#envelope#staged_envelopes())
-    call goda_himalaya#envelope#flag_staged(v:true, a:iana)
-  else
-    call goda_himalaya#envelope#toggle_flag_current(a:iana)
+    call goda_himalaya#envelope#flag_staged(a:add, a:iana)
+    return
   endif
-endfunction
-
-function! goda_himalaya#envelope#toggle_seen() abort
-  call s:toggle_or_stage_flag('seen')
-endfunction
-
-function! goda_himalaya#envelope#toggle_flagged() abort
-  call s:toggle_or_stage_flag('flagged')
+  let envelope = goda_himalaya#envelope#current()
+  if !empty(envelope)
+    call s:flag_ids(bufnr('%'), [envelope.id], a:add, a:iana, v:false)
+  endif
 endfunction
 
 " {line1}..{line2} (1-based buffer lines, inclusive, e.g. line("'<")/
@@ -1375,7 +1371,7 @@ endfunction
 " own configured downloads-dir) once, then downloads the staged set's
 " own attachments if it is non-empty, else the envelope under the
 " cursor's -- the same staged-set-first dispatch
-" goda_himalaya#envelope#move()/toggle_seen() use. The prompt itself
+" goda_himalaya#envelope#move()/mark() use. The prompt itself
 " happens only once either way, {dir} applying to every message
 " downloaded.
 function! goda_himalaya#envelope#download_attachments_prompt() abort
@@ -1438,7 +1434,7 @@ endfunction
 " Opens the staged set's own text/html parts in the browser if it is
 " non-empty (open_in_browser_staged()), else the envelope under the
 " cursor's (open_in_browser_current()) -- the same staged-set-first
-" dispatch goda_himalaya#envelope#move()/toggle_seen() use.
+" dispatch goda_himalaya#envelope#move()/mark() use.
 function! goda_himalaya#envelope#open_in_browser() abort
   if !empty(goda_himalaya#envelope#staged_envelopes())
     call goda_himalaya#envelope#open_in_browser_staged()
@@ -1491,7 +1487,7 @@ endfunction
 
 " Moves {to} the staged set if it is non-empty, else the envelope
 " under the cursor -- the same staged-set-first dispatch
-" goda_himalaya#envelope#toggle_seen()/toggle_flagged() use. {to} itself
+" goda_himalaya#envelope#mark() uses. {to} itself
 " (picking the destination mailbox) is always the caller's own job --
 " see goda_himalaya#envelope#actions()'s own "Move" entry, which opens
 " goda_himalaya#move#render() for it.
@@ -1622,7 +1618,7 @@ endfunction
 
 " Confirms (input(), "y"/anything else) then deletes the staged set if
 " non-empty, else the envelope under the cursor -- the same
-" staged-set-first dispatch goda_himalaya#envelope#toggle_seen()/move() use.
+" staged-set-first dispatch goda_himalaya#envelope#move()/mark() use.
 " No prompt at all, with nothing deleted, if there is neither a staged
 " set nor anything under the cursor (e.g. an empty mailbox) -- nothing
 " a "y" could delete either way.
@@ -1689,7 +1685,7 @@ endfunction
 " Unstages the ENTIRE staged set if non-empty (via clear_staged(),
 " which also restores the cursor), else unstages just the envelope
 " under the cursor (unstage_current()) -- the same staged-set-first
-" dispatch toggle_seen()/toggle_flagged()/move()/delete() use. Used by
+" dispatch mark()/move()/delete() use. Used by
 " goda_himalaya#envelope#actions()'s own "Unstage" entry; the direct <<
 " keymap stays unstage_current() alone (always just the cursor/
 " selection, by design -- stage()/unstage() build up or prune the
@@ -1772,10 +1768,10 @@ function! goda_himalaya#envelope#actions() abort
         \ #{label: 'Index status', Action: {-> goda_himalaya#envelope#fulltext_status()}},
         \ #{label: 'Reply', Action: {-> goda_himalaya#envelope#reply_current()}},
         \ #{label: 'Forward', Action: {-> goda_himalaya#envelope#forward_current()}},
-        \ #{label: 'Toggle seen', Action: {-> goda_himalaya#envelope#toggle_seen()}},
-        \ #{label: 'Mark unseen (staged)', Action: {-> goda_himalaya#envelope#flag_staged(v:false, 'seen')}},
-        \ #{label: 'Toggle flagged', Action: {-> goda_himalaya#envelope#toggle_flagged()}},
-        \ #{label: 'Mark unflagged (staged)', Action: {-> goda_himalaya#envelope#flag_staged(v:false, 'flagged')}},
+        \ #{label: 'Mark seen', Action: {-> goda_himalaya#envelope#mark(v:true, 'seen')}},
+        \ #{label: 'Mark unseen', Action: {-> goda_himalaya#envelope#mark(v:false, 'seen')}},
+        \ #{label: 'Mark flagged', Action: {-> goda_himalaya#envelope#mark(v:true, 'flagged')}},
+        \ #{label: 'Mark unflagged', Action: {-> goda_himalaya#envelope#mark(v:false, 'flagged')}},
         \ #{label: 'Stage', Action: {-> goda_himalaya#envelope#stage_current()}},
         \ #{label: 'Unstage', Action: {-> goda_himalaya#envelope#unstage()}},
         \ #{label: 'Move', Chain: {anchor -> goda_himalaya#move#render(

@@ -255,9 +255,9 @@ function! s:case_gone() abort
     call s:fail('gone', printf('%d lines for one row', line('$')))
   endif
   call cursor(1 + goda_himalaya#header#lines(), 1)
-  silent call goda_himalaya#bundle#toggle_seen()
+  silent call goda_himalaya#bundle#mark(v:true, 'seen')
   if index(b:himalaya_envelopes[0].flags, 'seen') < 0
-    call s:fail('gone', 'toggle seen did not mark the row seen')
+    call s:fail('gone', 'mark seen did not mark the row seen')
   elseif getline(1 + goda_himalaya#header#lines())[1] !=# ' '
     call s:fail('gone', 'the row still shows N: ' . string(getline(1 + goda_himalaya#header#lines())))
   endif

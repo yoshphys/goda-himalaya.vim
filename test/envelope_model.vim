@@ -282,7 +282,7 @@ function! s:apply(op) abort
     if !empty(b:himalaya_envelopes)
       let h = goda_himalaya#header#lines()
       call cursor(h + 1 + a:op[1] % (line('$') - h), 1)
-      call goda_himalaya#envelope#toggle_seen()
+      call goda_himalaya#envelope#toggle_flag_current('seen')
     endif
   elseif kind ==# 'more'
     call s:more()

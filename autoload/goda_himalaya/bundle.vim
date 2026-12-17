@@ -944,21 +944,18 @@ function! goda_himalaya#bundle#toggle_flag_current(iana) abort
         \ index(envelope.flags, a:iana) < 0, a:iana, v:false)
 endfunction
 
-" See goda_himalaya#envelope#'s own s:toggle_or_stage_flag() for why.
-function! s:toggle_or_stage_flag(iana) abort
+" goda_himalaya#envelope#mark()'s equivalent here: adds ({add} true) or
+" removes flag {iana} on the staged set if it is non-empty, else on the
+" envelope under the cursor.
+function! goda_himalaya#bundle#mark(add, iana) abort
   if !empty(goda_himalaya#bundle#staged_envelopes())
-    call goda_himalaya#bundle#flag_staged(v:true, a:iana)
-  else
-    call goda_himalaya#bundle#toggle_flag_current(a:iana)
+    call goda_himalaya#bundle#flag_staged(a:add, a:iana)
+    return
   endif
-endfunction
-
-function! goda_himalaya#bundle#toggle_seen() abort
-  call s:toggle_or_stage_flag('seen')
-endfunction
-
-function! goda_himalaya#bundle#toggle_flagged() abort
-  call s:toggle_or_stage_flag('flagged')
+  let envelope = goda_himalaya#bundle#current()
+  if !empty(envelope)
+    call s:flag_groups(bufnr('%'), s:group_by_mailbox([envelope]), a:add, a:iana, v:false)
+  endif
 endfunction
 
 " {envelopes}' own grouping by (account, mailbox): one entry
@@ -1194,10 +1191,10 @@ function! goda_himalaya#bundle#actions() abort
         \ #{label: 'Index status', Action: {-> goda_himalaya#bundle#fulltext_status()}},
         \ #{label: 'Reply', Action: {-> goda_himalaya#bundle#reply_current()}},
         \ #{label: 'Forward', Action: {-> goda_himalaya#bundle#forward_current()}},
-        \ #{label: 'Toggle seen', Action: {-> goda_himalaya#bundle#toggle_seen()}},
-        \ #{label: 'Mark unseen (staged)', Action: {-> goda_himalaya#bundle#flag_staged(v:false, 'seen')}},
-        \ #{label: 'Toggle flagged', Action: {-> goda_himalaya#bundle#toggle_flagged()}},
-        \ #{label: 'Mark unflagged (staged)', Action: {-> goda_himalaya#bundle#flag_staged(v:false, 'flagged')}},
+        \ #{label: 'Mark seen', Action: {-> goda_himalaya#bundle#mark(v:true, 'seen')}},
+        \ #{label: 'Mark unseen', Action: {-> goda_himalaya#bundle#mark(v:false, 'seen')}},
+        \ #{label: 'Mark flagged', Action: {-> goda_himalaya#bundle#mark(v:true, 'flagged')}},
+        \ #{label: 'Mark unflagged', Action: {-> goda_himalaya#bundle#mark(v:false, 'flagged')}},
         \ #{label: 'Stage', Action: {-> goda_himalaya#bundle#stage_current()}},
         \ #{label: 'Unstage', Action: {-> goda_himalaya#bundle#unstage()}},
         \ #{label: 'Move', Chain: function('s:move_chain')},
@@ -1557,7 +1554,7 @@ endfunction
 
 " Moves {to} the staged set if it is non-empty, else the envelope
 " under the cursor -- the same staged-set-first dispatch
-" goda_himalaya#bundle#toggle_seen()/toggle_flagged() use.
+" goda_himalaya#bundle#mark() uses.
 function! goda_himalaya#bundle#move(to) abort
   if !empty(goda_himalaya#bundle#staged_envelopes())
     call goda_himalaya#bundle#move_staged(a:to)

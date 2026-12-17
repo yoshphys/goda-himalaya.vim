@@ -1117,15 +1117,15 @@ goda_himalaya#envelope#toggle_flag_current({iana})
 	background, applying the change locally (no re-fetch) once the
 	server call itself succeeds.
 
-goda_himalaya#envelope#toggle_seen()		*goda_himalaya#envelope#toggle_seen()*
-	|goda_himalaya#envelope#flag_staged()| (adding "seen") on the staged
-	set if it is non-empty (a mixed staged set has no single current state
-	to toggle against), else
-	|goda_himalaya#envelope#toggle_flag_current()| ("seen") on the
-	envelope under the cursor.
-
-goda_himalaya#envelope#toggle_flagged()	*goda_himalaya#envelope#toggle_flagged()*
-	|goda_himalaya#envelope#toggle_seen()|'s equivalent for "flagged".
+goda_himalaya#envelope#mark({add}, {iana})	*goda_himalaya#envelope#mark()*
+	Adds ({add} true) or removes flag {iana} ("seen", "flagged", ...) on
+	the staged set if it is non-empty
+	(|goda_himalaya#envelope#flag_staged()|), else on the envelope under
+	the cursor.  Explicit rather than a toggle: the rows of a staged set
+	may each be in a different state.  The action menu's "Mark seen",
+	"Mark unseen", "Mark flagged" and "Mark unflagged".
+	NOTE: replaces toggle_seen()/toggle_flagged() and the "(staged)"
+	menu entries before v0.4.0.
 
 goda_himalaya#envelope#move_current({to})		*goda_himalaya#envelope#move_current()*
 	Moves the envelope under the cursor (not this buffer/mailbox itself)
@@ -1136,7 +1136,7 @@ goda_himalaya#envelope#move_current({to})		*goda_himalaya#envelope#move_current(
 goda_himalaya#envelope#move({to})			*goda_himalaya#envelope#move()*
 	|goda_himalaya#envelope#move_staged()| if the staged set is non-empty,
 	else |goda_himalaya#envelope#move_current()| -- the same staged-vs-
-	cursor dispatch |goda_himalaya#envelope#toggle_seen()| uses. Picking
+	cursor dispatch |goda_himalaya#envelope#mark()| uses. Picking
 	{to} itself is always the caller's own job (see
 	|goda_himalaya#envelope#actions()|'s own "Move" entry).
 
@@ -1241,7 +1241,7 @@ goda_himalaya#envelope#unstage()			*goda_himalaya#envelope#unstage()*
 	Unstages the ENTIRE staged set if non-empty (via
 	|goda_himalaya#envelope#clear_staged()|, which also restores the
 	cursor), else |goda_himalaya#envelope#unstage_current()| -- the same
-	staged-set-first dispatch |goda_himalaya#envelope#toggle_seen()| uses.
+	staged-set-first dispatch |goda_himalaya#envelope#mark()| uses.
 	Used by |goda_himalaya#envelope#actions()|'s own "Unstage" entry; the
 	direct << keymap stays unstage_current() alone (always just the
 	cursor/selection, by design).
@@ -2404,11 +2404,8 @@ goda_himalaya#bundle#toggle_flag_current({iana})
 	background, applying the change locally (no re-fetch) once the
 	server call itself succeeds.
 
-goda_himalaya#bundle#toggle_seen()			*goda_himalaya#bundle#toggle_seen()*
-	|goda_himalaya#envelope#toggle_seen()|'s equivalent here.
-
-goda_himalaya#bundle#toggle_flagged()		*goda_himalaya#bundle#toggle_flagged()*
-	|goda_himalaya#envelope#toggle_flagged()|'s equivalent here.
+goda_himalaya#bundle#mark({add}, {iana})	*goda_himalaya#bundle#mark()*
+	|goda_himalaya#envelope#mark()|'s equivalent here.
 
 goda_himalaya#bundle#move_current({to})		*goda_himalaya#bundle#move_current()*
 	Moves the envelope under the cursor to mailbox {to} in its own
