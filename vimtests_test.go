@@ -41,12 +41,12 @@ func vimTest(t *testing.T, script, outVar string, env ...string) string {
 	return text
 }
 
-// TestMailboxViewCases runs test/mailbox_cases.vim: what the merged view's
+// TestBundleCases runs test/bundle_cases.vim: what the merged view's
 // Vim side does with an answer once it has one. The answers themselves are
 // fixed here -- what they MEAN is mergeSources' and fetchNewSince' own
 // business, tested in merge_test.go and fetchnew_test.go.
-func TestMailboxViewCases(t *testing.T) {
-	t.Log(vimTest(t, "test/mailbox_cases.vim", "GH_CASES_OUT"))
+func TestBundleCases(t *testing.T) {
+	t.Log(vimTest(t, "test/bundle_cases.vim", "GH_CASES_OUT"))
 }
 
 // TestEnvelopeListModel runs test/envelope_model.vim: the envelope list's

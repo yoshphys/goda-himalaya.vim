@@ -18,7 +18,7 @@ import (
 // to still be in flight when a mutating action's own invalidate runs
 // would otherwise land after it and resurrect exactly the stale data
 // that invalidate was meant to drop (a real risk for the background
-// fetches -- warmInboxes, listMore, mailboxViewMore -- this plugin
+// fetches -- warmInboxes, listMore, bundleMore -- this plugin
 // already starts without waiting for them; any set() done synchronously
 // right after its own fetch, before anything else could possibly
 // invalidate it, is unaffected either way).
@@ -53,7 +53,7 @@ type cache struct {
 
 // pageSize is part of the key (not just page) so that two callers
 // asking for the same (account, mailbox, page) under different
-// page_size settings -- e.g. a custom_mailbox source overriding it
+// page_size settings -- e.g. a bundle source overriding it
 // while that account's own envelope-list buffer uses its own default
 // -- never collide: each page_size gets its own, independently
 // correct, cached slice instead of one clobbering the other's.

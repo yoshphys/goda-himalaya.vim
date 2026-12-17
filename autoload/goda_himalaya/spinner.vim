@@ -10,7 +10,7 @@ let s:interval = 100
 
 " Frame {n} of the animation, {n} wrapped into it -- for the buffer
 " header's status (autoload/goda_himalaya/header.vim) and for
-" goda-himalaya-account-picker's own per-account/custom_mailbox spinners
+" goda-himalaya-account-picker's own per-account/per-bundle spinners
 " (one glyph per still-loading row, each advancing independently of when
 " any other one started).
 function! goda_himalaya#spinner#glyph(n) abort

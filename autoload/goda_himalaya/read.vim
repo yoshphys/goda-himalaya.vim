@@ -26,7 +26,7 @@
 " answer for a message this buffer has since moved on from is dropped),
 " b:himalaya_read_job (that reload's header status),
 " b:himalaya_read_origin ({bufnr, idx}, the goda-himalaya-envelope/
-" goda-himalaya-mailbox buffer and 0-based row this was opened from, if any
+" goda-himalaya-bundle buffer and 0-based row this was opened from, if any
 " -- see goda_himalaya#read#open()/next()/prev()/close()). {idx} always
 " tracks the CURRENTLY shown message's own row, kept up to date by
 " every next()/prev() along the way, not just whatever it was on the
@@ -38,7 +38,7 @@
 " is no longer the one being read), fetching and marking it seen.
 " {origin} ({bufnr, idx}, optional) becomes b:himalaya_read_origin when
 " given, or is cleared otherwise: every caller that actually has one
-" (goda_himalaya#envelope#open_current()/goda_himalaya#mailbox#open_current(),
+" (goda_himalaya#envelope#open_current()/goda_himalaya#bundle#open_current(),
 " and s:jump() below) always passes it, so a direct open with none
 " (e.g. via the finder) means this particular visit genuinely has no
 " list to step next()/prev() through -- leaving a stale origin from an
@@ -168,8 +168,8 @@ function! s:mirror_seen(bufnr) abort
   endif
   if origin.ft ==# 'goda-himalaya-envelope'
     call goda_himalaya#envelope#mark_seen_locally(origin.bufnr, origin.idx)
-  elseif origin.ft ==# 'goda-himalaya-mailbox'
-    call goda_himalaya#mailbox#mark_seen_locally(origin.bufnr, origin.idx)
+  elseif origin.ft ==# 'goda-himalaya-bundle'
+    call goda_himalaya#bundle#mark_seen_locally(origin.bufnr, origin.idx)
   endif
 endfunction
 
@@ -227,7 +227,7 @@ endfunction
 
 " {envelopes} (an origin list's own b:himalaya_envelopes)'s own index
 " whose identity matches ({account}, {mailbox}, {id}), or -1 if none
-" does. goda-himalaya-mailbox's own rows carry their own account/mailbox
+" does. goda-himalaya-bundle's own rows carry their own account/mailbox
 " fields (it is a merged, multi-account view, see mailbox.vim's own
 " UnifiedEnvelope); a goda-himalaya-envelope origin's rows do not -- that
 " buffer has only one account/mailbox of its own (a plain
@@ -241,7 +241,7 @@ function! s:find_envelope_idx(origin_ft, envelopes, account, mailbox, id) abort
     if e.id !=# a:id
       continue
     endif
-    if a:origin_ft ==# 'goda-himalaya-mailbox' && (e.account !=# a:account || e.mailbox !=# a:mailbox)
+    if a:origin_ft ==# 'goda-himalaya-bundle' && (e.account !=# a:account || e.mailbox !=# a:mailbox)
       continue
     endif
     return i
@@ -270,7 +270,7 @@ function! s:jump(dir) abort
   " Re-locate the currently open message's own position by identity
   " first, rather than trusting the stored origin.idx blindly: the
   " origin list's own ordering can shift between opens (e.g. a
-  " load-more re-merging a goda-himalaya-mailbox view), which would
+  " load-more re-merging a goda-himalaya-bundle view), which would
   " otherwise silently land one off, or back on the same message,
   " after that happens. Falls back to the stored idx only if this
   " message is no longer found there at all (e.g. it just moved out).
@@ -283,8 +283,8 @@ function! s:jump(dir) abort
     return
   endif
   let envelope = envelopes[idx]
-  let account = origin_ft ==# 'goda-himalaya-mailbox' ? envelope.account : getbufvar(origin.bufnr, 'himalaya_account')
-  let mailbox = origin_ft ==# 'goda-himalaya-mailbox' ? envelope.mailbox : getbufvar(origin.bufnr, 'himalaya_mailbox')
+  let account = origin_ft ==# 'goda-himalaya-bundle' ? envelope.account : getbufvar(origin.bufnr, 'himalaya_account')
+  let mailbox = origin_ft ==# 'goda-himalaya-bundle' ? envelope.mailbox : getbufvar(origin.bufnr, 'himalaya_mailbox')
   " The seen state reaches the origin list once the message has actually
   " been fetched (see reload()).
   call s:overwrite(account, mailbox, envelope.id, #{bufnr: origin.bufnr, idx: idx})
@@ -351,7 +351,7 @@ endfunction
 " if it still has one loaded (see s:locate_in_origin()) -- the same
 " courtesy mark_seen_locally()-style mirroring already gets elsewhere,
 " generalized to any flag via goda_himalaya#envelope#mark_flag_locally()/
-" goda_himalaya#mailbox#mark_flag_locally().
+" goda_himalaya#bundle#mark_flag_locally().
 " An explicit set/clear, not a toggle, unlike a list buffer's own
 " toggle_flag_current(): goda_himalaya#readable()'s own result carries no
 " flags at all, so this buffer has nothing of its own to toggle
@@ -388,15 +388,15 @@ function! s:flagged(bufnr, job, ok, iana, add) abort
   endif
   if origin.ft ==# 'goda-himalaya-envelope'
     call goda_himalaya#envelope#mark_flag_locally(origin.bufnr, origin.idx, a:iana, a:add)
-  elseif origin.ft ==# 'goda-himalaya-mailbox'
-    call goda_himalaya#mailbox#mark_flag_locally(origin.bufnr, origin.idx, a:iana, a:add)
+  elseif origin.ft ==# 'goda-himalaya-bundle'
+    call goda_himalaya#bundle#mark_flag_locally(origin.bufnr, origin.idx, a:iana, a:add)
   endif
 endfunction
 
 " Stages ({stage} true) or unstages ({stage} false) this message in
 " its own origin list (see goda_himalaya#envelope#stage_current()/
-" goda_himalaya#mailbox#stage_current() for what "staged" means) via
-" goda_himalaya#envelope#stage_at()/goda_himalaya#mailbox#stage_at(). Unlike
+" goda_himalaya#bundle#stage_current() for what "staged" means) via
+" goda_himalaya#envelope#stage_at()/goda_himalaya#bundle#stage_at(). Unlike
 " flag() above, this is meaningless without an origin -- there being
 " no staged set of its own to add this message to otherwise -- so,
 " unlike flag(), says so rather than quietly doing nothing.
@@ -411,8 +411,8 @@ function! s:stage(stage) abort
   endif
   if origin.ft ==# 'goda-himalaya-envelope'
     call goda_himalaya#envelope#stage_at(origin.bufnr, origin.idx, a:stage)
-  elseif origin.ft ==# 'goda-himalaya-mailbox'
-    call goda_himalaya#mailbox#stage_at(origin.bufnr, origin.idx, a:stage)
+  elseif origin.ft ==# 'goda-himalaya-bundle'
+    call goda_himalaya#bundle#stage_at(origin.bufnr, origin.idx, a:stage)
   endif
 endfunction
 

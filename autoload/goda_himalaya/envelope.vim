@@ -1626,12 +1626,12 @@ function! goda_himalaya#envelope#delete() abort
 endfunction
 
 " {envelope}'s own key into {bufnr}'s own b:himalaya_staged: an
-" (account, mailbox, id) composite, the same shape goda_himalaya#mailbox#'s
+" (account, mailbox, id) composite, the same shape goda_himalaya#bundle#'s
 " own equivalent uses -- kept the same here too for the two to stay
 " directly comparable, even though a single goda-himalaya-envelope buffer
 " only ever has one (account, mailbox) of its own. {account}/{mailbox}
 " come from {bufnr}'s own b:himalaya_account/_mailbox, NOT
-" {envelope}'s: unlike goda-himalaya-mailbox's own UnifiedEnvelope, a plain
+" {envelope}'s: unlike goda-himalaya-bundle's own UnifiedEnvelope, a plain
 " goda_himalaya#list()/list_more()/search_async() envelope (himalayacli.
 " Envelope, Go side) carries no account/mailbox fields of its own at
 " all -- referencing a:envelope.account here would be an immediate
@@ -1655,7 +1655,7 @@ endfunction
 " staged count) without knowing s:staged_key()'s own format, or
 " without counting a staged key whose own envelope is no longer among
 " what is currently loaded. Mirrors
-" goda_himalaya#mailbox#staged_envelopes().
+" goda_himalaya#bundle#staged_envelopes().
 function! goda_himalaya#envelope#staged_envelopes() abort
   let staged = get(b:, 'himalaya_staged', {})
   if empty(staged)

@@ -1,4 +1,4 @@
-" A toggleable preview split for a goda-himalaya-envelope/goda-himalaya-mailbox
+" A toggleable preview split for a goda-himalaya-envelope/goda-himalaya-bundle
 " list buffer: shows the readable body of whatever envelope is under
 " the cursor, updating live as the cursor moves (debounced), WITHOUT
 " marking it seen. This is a passive "just looking" view, unlike
@@ -45,7 +45,7 @@ endfunction
 
 " Closes {bufnr}'s own attached preview window, if it has one open --
 " meant for
-" ftplugin/goda-himalaya-envelope.vim's/autoload/goda_himalaya/mailbox.vim's
+" ftplugin/goda-himalaya-envelope.vim's/autoload/goda_himalaya/bundle.vim's
 " own BufWipeout/BufDelete autocmd, so a preview pane never outlives
 " the list view it belongs to (bufhidden=hide means merely switching
 " away from, or hiding, {bufnr} leaves it -- and so this -- alone;
@@ -68,7 +68,7 @@ function! goda_himalaya#preview#close_for(bufnr) abort
     return
   endif
   " BufDelete and BufWipeout both fire for one :bwipeout (see
-  " ftplugin/goda-himalaya-envelope.vim's/autoload/goda_himalaya/mailbox.vim's
+  " ftplugin/goda-himalaya-envelope.vim's/autoload/goda_himalaya/bundle.vim's
   " own autocmd, registered on both), so this runs twice per buffer
   " destruction. Clearing the bufvar right away makes the second call a
   " plain no-op (win_id2win(0) is always 0) instead of re-running the
@@ -85,27 +85,27 @@ endfunction
 
 " {list_winid}'s own currently selected envelope, without needing to
 " make it current -- the same (bufnr, idx)-explicit style
-" goda_himalaya#envelope#mark_seen_locally()/goda_himalaya#mailbox#mark_seen_locally()
+" goda_himalaya#envelope#mark_seen_locally()/goda_himalaya#bundle#mark_seen_locally()
 " already use for exactly this reason (this runs from a debounce timer
 " callback, by which point the list window may no longer be current,
 " or even still be the window last active when schedule() was called).
-" Mirrors goda_himalaya#envelope#current()/goda_himalaya#mailbox#current()'s own
+" Mirrors goda_himalaya#envelope#current()/goda_himalaya#bundle#current()'s own
 " guards (filetype, the header line) exactly, just read via getbufvar()
 " instead of requiring currentness. Returns {} (nothing to preview) if
 " {list_winid} is gone, is not actually a goda-himalaya-envelope/
-" goda-himalaya-mailbox window, or its cursor is on no row (the header,
+" goda-himalaya-bundle window, or its cursor is on no row (the header,
 " say) -- otherwise {ft, account, mailbox, envelope}. {account}/
 " {mailbox} are resolved per filetype, NOT read off the envelope
 " itself: a plain goda-himalaya-envelope row carries neither of its own (see
 " autoload/goda_himalaya/read.vim's s:jump(), the same split for the same
-" reason) -- only goda-himalaya-mailbox's own merged-view rows do.
+" reason) -- only goda-himalaya-bundle's own merged-view rows do.
 function! s:target_at(list_winid) abort
   if win_id2win(a:list_winid) ==# 0
     return {}
   endif
   let bufnr = winbufnr(a:list_winid)
   let ft = getbufvar(bufnr, '&filetype')
-  if ft !=# 'goda-himalaya-envelope' && ft !=# 'goda-himalaya-mailbox'
+  if ft !=# 'goda-himalaya-envelope' && ft !=# 'goda-himalaya-bundle'
     return {}
   endif
   let envelopes = getbufvar(bufnr, 'himalaya_envelopes', [])
@@ -115,8 +115,8 @@ function! s:target_at(list_winid) abort
   if empty(envelope)
     return {}
   endif
-  let account = ft ==# 'goda-himalaya-mailbox' ? envelope.account : getbufvar(bufnr, 'himalaya_account')
-  let mailbox = ft ==# 'goda-himalaya-mailbox' ? envelope.mailbox : getbufvar(bufnr, 'himalaya_mailbox')
+  let account = ft ==# 'goda-himalaya-bundle' ? envelope.account : getbufvar(bufnr, 'himalaya_account')
+  let mailbox = ft ==# 'goda-himalaya-bundle' ? envelope.mailbox : getbufvar(bufnr, 'himalaya_mailbox')
   return #{account: account, mailbox: mailbox, envelope: envelope}
 endfunction
 

@@ -25,7 +25,7 @@
 "   endfunction
 "
 " Deliberately scoped to one (account, mailbox) at a time, the same
-" thing goda_himalaya#search_async() itself searches: a goda-himalaya-mailbox
+" thing goda_himalaya#search_async() itself searches: a goda-himalaya-bundle
 " buffer's own merged view has no single (account, mailbox) a search
 " like this could run against, so this is only ever opened from a
 " goda-himalaya-envelope buffer. One field per value only (no "from alice or

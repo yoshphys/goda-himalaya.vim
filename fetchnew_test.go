@@ -60,7 +60,7 @@ func TestFetchNewSinceBoundary(t *testing.T) {
 	})
 	held := [][]string{{"h1"}}
 	got, unbounded, failed, errMsg := p.fetchNewSince(context.Background(),
-		[]MailboxSource{{Account: "a", Mailbox: "INBOX"}}, held, false, "", 5, 1)
+		[]BundleSource{{Account: "a", Mailbox: "INBOX"}}, held, false, "", 5, 1)
 	if errMsg != "" || len(unbounded) != 0 || len(failed) != 0 {
 		t.Fatalf("err=%q unbounded=%v failed=%v", errMsg, unbounded, failed)
 	}
@@ -77,7 +77,7 @@ func TestFetchNewSinceRanDryTruncated(t *testing.T) {
 		"INBOX-1": `{"envelopes":[` + walkEnv("old9", "2026-01-01T09:00:00+09:00") + `]}`,
 	})
 	held := [][]string{{"gone"}}
-	src := []MailboxSource{{Account: "a", Mailbox: "INBOX"}}
+	src := []BundleSource{{Account: "a", Mailbox: "INBOX"}}
 
 	got, unbounded, _, _ := p.fetchNewSince(context.Background(), src, held, false, "", 5, 1)
 	if len(unbounded) != 1 {
@@ -101,7 +101,7 @@ func TestFetchNewSinceNothingHeld(t *testing.T) {
 	p := newWalkPlugin(t, map[string]string{
 		"INBOX-1": `{"envelopes":[` + walkEnv("x1", "2026-01-02T03:00:00+09:00") + `]}`,
 	})
-	src := []MailboxSource{{Account: "a", Mailbox: "INBOX"}}
+	src := []BundleSource{{Account: "a", Mailbox: "INBOX"}}
 	if _, unbounded, _, _ := p.fetchNewSince(context.Background(), src,
 		[][]string{nil}, false, "", 5, 1); len(unbounded) != 1 {
 		t.Fatalf("truncated: unbounded = %v, want the source named", unbounded)
@@ -123,7 +123,7 @@ func TestFetchNewSinceCapExceeded(t *testing.T) {
 	p := newWalkPlugin(t, pages)
 	held := [][]string{{"deep"}}
 	_, unbounded, _, _ := p.fetchNewSince(context.Background(),
-		[]MailboxSource{{Account: "a", Mailbox: "INBOX"}}, held, true, "", 2, 1)
+		[]BundleSource{{Account: "a", Mailbox: "INBOX"}}, held, true, "", 2, 1)
 	if len(unbounded) != 1 {
 		t.Fatalf("unbounded = %v, want the source named", unbounded)
 	}
@@ -150,7 +150,7 @@ func TestFetchNewSinceQueryReevaluated(t *testing.T) {
 			walkEnv("h1", "2026-01-02T04:00:00+09:00") + `,` +
 			walkEnv("rejoined", "2026-01-01T09:00:00+09:00") + `]}`,
 	})
-	src := []MailboxSource{{Account: "a", Mailbox: "INBOX", Query: "not flag seen"}}
+	src := []BundleSource{{Account: "a", Mailbox: "INBOX", Query: "not flag seen"}}
 	held := [][]string{{"h1"}}
 	got, unbounded, failed, errMsg := p.fetchNewSince(context.Background(),
 		src, held, true, "", 5, 1)
@@ -184,7 +184,7 @@ func TestFetchNewSinceQueryNeedsSince(t *testing.T) {
 	p := newWalkPlugin(t, map[string]string{
 		"INBOX-1": `{"envelopes":[` + walkEnv("x", "2026-01-02T05:00:00+09:00") + `]}`,
 	})
-	src := []MailboxSource{{Account: "a", Mailbox: "INBOX", Query: "flag flagged"}}
+	src := []BundleSource{{Account: "a", Mailbox: "INBOX", Query: "flag flagged"}}
 	_, unbounded, _, _ := p.fetchNewSince(context.Background(),
 		src, [][]string{{"h"}}, false, "", 5, 1)
 	if len(unbounded) != 1 {

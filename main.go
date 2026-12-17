@@ -20,14 +20,14 @@ const PluginName = "himalaya"
 // ScriptVersion is the Vim script version this binary goes with (see
 // s:version in autoload/goda_himalaya.vim). Bump both together when they no
 // longer work together.
-const ScriptVersion = 4
+const ScriptVersion = 5
 
 type plugin struct {
 	client   himalayacli.Client
 	cache    *cache
 	bodies   *bodyCache
 	fulltext *fulltext.Store
-	// cancels tracks searchAsync/listMore/mailboxViewMore's own
+	// cancels tracks searchAsync/listMore/bundleMore's own
 	// in-flight background fetch per key, so a later call for the same
 	// key (see each handler's own doc comment) cancels the earlier
 	// one's still-running himalaya subprocess instead of leaving it to
@@ -79,7 +79,7 @@ const startupInboxPages = 1
 // warmInboxes prefetches every account's own inbox (its first
 // startupInboxPages pages) into the cache as soon as the plugin starts,
 // so the first real request for it (goda_himalaya#list() on an account's own
-// inbox, or a registered mailbox view whose own sources include it)
+// inbox, or a bundle view whose own sources include it)
 // finds it already cached instead of waiting on himalaya itself. An account
 // whose inbox cannot be found is left out rather than failing the whole
 // thing. Errors are not reported anywhere: a slow or failed warm-up
@@ -132,8 +132,8 @@ func (p plugin) Handlers() map[string]sdk.Handler {
 		"readable":             sdk.Func4(p.readable),
 		"html":                 sdk.Func4(p.html),
 		"downloadAttachments":  sdk.Func5(p.downloadAttachments),
-		"mailboxViewMore":      p.mailboxViewMore,
-		"mailboxViewNew":       p.mailboxViewNew,
+		"bundleMore":           p.bundleMore,
+		"bundleNew":            p.bundleNew,
 		"prefetchRead":         sdk.Func1(p.prefetchRead),
 		"composeDraft":         sdk.Func1(p.composeDraft),
 		"replyDraft":           sdk.Func3(p.replyDraft),
@@ -184,7 +184,7 @@ type mailboxesAsyncResult struct {
 // (true) without waiting for it. See searchAsync for {callback}/{token}'s
 // own meaning; identical here.
 //
-// Unlike listMore/searchAsync/mailboxViewMore, this runs with no
+// Unlike listMore/searchAsync/bundleMore, this runs with no
 // cancelGroup key: those exist for a single buffer's own self-
 // superseding fetch, where a second call for the same key is always a
 // deliberate "the first answer is now stale, drop it." Here, independent
@@ -260,8 +260,8 @@ func (p plugin) list(ctx context.Context, h sdk.Host, account, mailbox string, p
 }
 
 // listMoreResult is what listMore's background fetch pushes back via
-// sdk.Host.Notify once it finishes: see mailboxViewMoreResult
-// (mailboxview.go) for the same shape and the same meaning of an empty,
+// sdk.Host.Notify once it finishes: see bundleMoreResult
+// (bundle.go) for the same shape and the same meaning of an empty,
 // error-less Envelopes.
 type listMoreResult struct {
 	Envelopes []himalayacli.Envelope `json:"envelopes"`
@@ -272,7 +272,7 @@ type listMoreResult struct {
 // buffer's own "load more as the cursor nears the bottom": starts a
 // background fetch of {account}/{mailbox}'s page {page} (cached the
 // same as list, once it lands), then returns immediately (true)
-// without waiting for it. See mailboxViewMore (mailboxview.go) for
+// without waiting for it. See bundleMore (bundle.go) for
 // {callback}/{token}'s own meaning; identical here.
 //
 // {pageSize} is the caller's to choose per call, which is how an
@@ -448,7 +448,7 @@ type prefetchReadItem struct {
 
 // prefetchReadConcurrency sizes p.prefetchSem (see its own doc comment
 // on plugin): a fixed, small cap of its own, not
-// goda_himalaya#max_concurrent_requests(): unlike mailboxViewMore (one
+// goda_himalaya#max_concurrent_requests(): unlike bundleMore (one
 // call per source, each mattering to what the caller is actively
 // waiting to show), this is pure, lower-priority background warming
 // the Vim side never waits on, so it has no reason to share that
@@ -480,7 +480,7 @@ const prefetchBacklogLimit = 32
 // goda_himalaya#prefetch_read() (Vim side) for who calls this and when
 // -- never itself reported back to Vim, there being nothing for it to
 // do with the result. Returns immediately (true), same as
-// mailboxViewMore/listMore/searchAsync.
+// bundleMore/listMore/searchAsync.
 //
 // Every fetch this starts draws from p.prefetchSem -- shared across
 // every call to this handler, not a fresh semaphore per call -- since

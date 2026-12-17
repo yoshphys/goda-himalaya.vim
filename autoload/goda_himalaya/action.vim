@@ -6,7 +6,7 @@
 " no opinion at all about which actions exist: {actions} (a list of
 " {label, Action}/{label, Chain}) is entirely the caller's own
 " responsibility -- see goda_himalaya#envelope#actions()/
-" goda_himalaya#mailbox#actions()/goda_himalaya#read#actions()/
+" goda_himalaya#bundle#actions()/goda_himalaya#read#actions()/
 " goda_himalaya#draft#actions() for this plugin's own, one per buffer kind.
 "
 " Each item is one of:

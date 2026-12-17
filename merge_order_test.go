@@ -9,7 +9,7 @@ import (
 
 // orderGolden is test/merge_order.json: the one place the Go side's own
 // merge order and the Vim side's are written down together. s:newer() in
-// autoload/goda_himalaya/mailbox.vim has to agree with byDateDesc here,
+// autoload/goda_himalaya/bundle.vim has to agree with byDateDesc here,
 // because a row merged in Vim must land where a re-merge on the Go side
 // would have put it -- and nothing else checks that across the two.
 type orderGolden struct {

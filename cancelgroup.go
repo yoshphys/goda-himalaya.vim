@@ -8,7 +8,7 @@ import (
 // cancelGroup tracks at most one in-flight cancelable operation per key,
 // canceling whichever one is currently registered for a key before a new
 // one replaces it. Used by the async RPCs a later call of the same shape
-// can supersede (searchAsync, listMore, mailboxViewMore): a second call
+// can supersede (searchAsync, listMore, bundleMore): a second call
 // for the same key (same account/mailbox, or same mailbox view's own
 // sources) kills the first one's still-running himalaya subprocess
 // (himalayacli.Client runs every command via exec.CommandContext, which
@@ -62,7 +62,7 @@ func (g *cancelGroup) start(parent context.Context, key string) (context.Context
 		// affects the one context start() handed back for this id) --
 		// skipping it would leak this context's own registration in its
 		// parent (p.bg) for the rest of the process's life, one more
-		// entry per listMore/searchAsync/mailboxViewMore call ever made.
+		// entry per listMore/searchAsync/bundleMore call ever made.
 		cancel()
 	}
 	return ctx, done

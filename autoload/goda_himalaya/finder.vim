@@ -32,11 +32,11 @@
 " it, |GodaHimalaya:FinderEnter| and |GodaHimalaya:FinderLeave|.
 "
 " Entry point: goda_himalaya#finder#open({envelopes}), {envelopes} already
-" carrying their own {account}/{mailbox} each (as goda_himalaya#mailbox_view_more()'s
+" carrying their own {account}/{mailbox} each (as goda_himalaya#bundle_more()'s
 " own result.envelopes carries them; a plain goda_himalaya#list() envelope does
 " not, on its own, so goda_himalaya#envelope#open_finder() annotates each with
 " this buffer's own one account/mailbox first -- see
-" goda_himalaya#mailbox#open_finder() for the mailbox-buffer equivalent,
+" goda_himalaya#bundle#open_finder() for the mailbox-buffer equivalent,
 " which needs no such annotating).
 "
 " Two search modes, toggled with goda_himalaya#finder#toggle_global():
@@ -80,7 +80,7 @@
 " and goda-himalaya-finder://preview (goda-himalaya-finder-preview), same naming
 " convention as this plugin's other buffers; a fresh pair each time the
 " finder opens (bufhidden=wipe, not reused across sessions like
-" goda-himalaya-envelope/goda-himalaya-mailbox are).
+" goda-himalaya-envelope/goda-himalaya-bundle are).
 "
 " Tab-local state (one finder session per tab):
 "   t:himalaya_finder_source           {envelopes}, unfiltered
@@ -435,7 +435,7 @@ endfunction
 
 " Layout: always an {account} column (every entry is normalized to carry
 " one, whether this session started from a single mailbox or
-" goda_himalaya#mailbox_view_more()). A global-mode entry with no known flags
+" goda_himalaya#bundle_more()). A global-mode entry with no known flags
 " (synthesized from the full-text index, which does not carry them)
 " shows "?" rather than guessing seen or unseen.
 function! s:render_line(envelope) abort

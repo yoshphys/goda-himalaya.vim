@@ -1,5 +1,5 @@
 {
-  "_": "Shared by TestMergeOrderGolden (Go, byDateDesc) and test/mailbox_cases.vim (Vim, s:newer via s:merge_by_date). Both must produce \"order\" from \"envelopes\". Ties on the instant break by account, then mailbox, then id; a row with no usable date carries at 0 and sorts last.",
+  "_": "Shared by TestMergeOrderGolden (Go, byDateDesc) and test/bundle_cases.vim (Vim, s:newer via s:merge_by_date). Both must produce \"order\" from \"envelopes\". Ties on the instant break by account, then mailbox, then id; a row with no usable date carries at 0 and sorts last.",
   "envelopes": [
     {
       "id": "n1",

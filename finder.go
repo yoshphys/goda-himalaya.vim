@@ -56,7 +56,7 @@ func envelopeKey(account, mailbox, id string) string {
 }
 
 // findMatches ranks envelopes (each already carrying its own account/
-// mailbox, the same shape goda_himalaya#mailbox_view() uses) against query,
+// mailbox, the same shape goda_himalaya#bundle_more() uses) against query,
 // for the finder (see goda-himalaya-finder): first a subject/sender fuzzy
 // match among them (sahilm/fuzzy, see unifiedFuzzyMatch), then any other
 // of envelopes whose body the full-text index already covers and

@@ -1,7 +1,7 @@
 " Example tests for the merged mailbox view's own Vim side
-" (autoload/goda_himalaya/mailbox.vim), which nothing else exercises.
+" (autoload/goda_himalaya/bundle.vim), which nothing else exercises.
 "
-"   vim -u NONE -i NONE -N -es -S test/mailbox_cases.vim
+"   vim -u NONE -i NONE -N -es -S test/bundle_cases.vim
 "
 " Environment:
 "   GH_CASES_OUT  where the report goes (default /dev/stdout)
@@ -34,7 +34,7 @@ endfunction
 
 " --------------------------------------------------------------------------
 " The seam: every request the view makes lands here. s:answer holds what the
-" next mailboxViewMore/mailboxViewNew will be told, and s:calls records what
+" next bundleMore/bundleNew will be told, and s:calls records what
 " was asked, so a case can assert on both.
 
 let s:answer = {}
@@ -43,7 +43,7 @@ let s:held = {}
 
 function! s:serve(method, args) abort
   call add(s:calls, a:method)
-  if a:method ==# 'mailboxViewMore' || a:method ==# 'mailboxViewNew'
+  if a:method ==# 'bundleMore' || a:method ==# 'bundleNew'
     let reply = get(s:answer, a:method, #{envelopes: [], error: ''})
     if get(reply, '_hold', 0)
       let s:held = #{cb: a:args[0], token: a:args[1], reply: reply}
@@ -70,7 +70,7 @@ endfunction
 
 " Opens the view with {envelopes} already in it, nothing in flight.
 "
-" A fresh registry name per case, never a reused one: goda_himalaya#mailbox#
+" A fresh registry name per case, never a reused one: goda_himalaya#bundle#
 " open() keeps an existing buffer's state when one of that name is already
 " around, so a case that reused the name would inherit the previous case's
 " b:himalaya_* and silently test the wrong thing.
@@ -78,11 +78,11 @@ let s:cases = 0
 function! s:open_with(envelopes, exhausted) abort
   let s:cases += 1
   let name = 'cases' . s:cases
-  call goda_himalaya#config(#{custom_mailbox: [
+  call goda_himalaya#config(#{bundles: [
         \ #{name: name, sources: [#{account: 'a', mailbox: 'INBOX'}]}]})
-  let s:answer = #{mailboxViewMore: #{envelopes: a:envelopes, error: '', exhausted: a:exhausted}}
+  let s:answer = #{bundleMore: #{envelopes: a:envelopes, error: '', exhausted: a:exhausted}}
   let s:calls = []
-  silent call goda_himalaya#mailbox#open(name)
+  silent call goda_himalaya#bundle#open(name)
   return bufnr('%')
 endfunction
 
@@ -117,8 +117,8 @@ function! s:case_order() abort
     call add(i % 2 ? old : new, by_id[golden.order[i]])
   endfor
   let bufnr = s:open_with(old, v:true)
-  let s:answer = #{mailboxViewNew: #{envelopes: new, error: '', unbounded: [], failed: []}}
-  silent call goda_himalaya#mailbox#fetch_new_mail()
+  let s:answer = #{bundleNew: #{envelopes: new, error: '', unbounded: [], failed: []}}
+  silent call goda_himalaya#bundle#fetch_new_mail()
   if s:ids() !=# golden.order
     call s:fail('order', printf("merged %s, golden says %s", string(s:ids()), string(golden.order)))
   elseif line('$') != len(golden.order) + goda_himalaya#header#lines()
@@ -139,17 +139,17 @@ function! s:case_cursor() abort
         \ s:envelope('o3', 'a', 'INBOX', '2025-12-31T00:00:00Z', 1767139200)]
   let bufnr = s:open_with(old, v:true)
   call cursor(2 + goda_himalaya#header#lines(), 1)
-  if get(goda_himalaya#mailbox#current(), 'id', '') !=# 'o2'
+  if get(goda_himalaya#bundle#current(), 'id', '') !=# 'o2'
     call s:fail('cursor', 'the case did not start on o2')
     call s:cleanup(bufnr)
     return
   endif
-  let s:answer = #{mailboxViewNew: #{envelopes: [
+  let s:answer = #{bundleNew: #{envelopes: [
         \ s:envelope('n1', 'a', 'INBOX', '2026-01-04T00:00:00Z', 1767484800),
         \ s:envelope('n2', 'a', 'INBOX', '2026-01-03T00:00:00Z', 1767398400)],
         \ error: '', unbounded: [], failed: []}}
-  silent call goda_himalaya#mailbox#fetch_new_mail()
-  let here = goda_himalaya#mailbox#current()
+  silent call goda_himalaya#bundle#fetch_new_mail()
+  let here = goda_himalaya#bundle#current()
   if get(here, 'id', '') !=# 'o2'
     call s:fail('cursor', printf('cursor landed on %s, want o2', string(get(here, 'id', ''))))
   elseif line('.') != 4 + goda_himalaya#header#lines()
@@ -163,13 +163,13 @@ endfunction
 function! s:case_failed() abort
   let old = [s:envelope('o1', 'a', 'INBOX', '2026-01-02T00:00:00Z', 1767312000)]
   let bufnr = s:open_with(old, v:true)
-  let s:answer = #{mailboxViewNew: #{envelopes: [], error: '',
+  let s:answer = #{bundleNew: #{envelopes: [], error: '',
         \ unbounded: [], failed: ['a/INBOX']}}
   let s:calls = []
-  silent call goda_himalaya#mailbox#fetch_new_mail()
+  silent call goda_himalaya#bundle#fetch_new_mail()
   if s:ids() !=# ['o1']
     call s:fail('failed', printf('rows became %s, want them kept', string(s:ids())))
-  elseif index(s:calls, 'mailboxViewMore') >= 0
+  elseif index(s:calls, 'bundleMore') >= 0
     call s:fail('failed', 'a failed source should not force a re-merge')
   endif
   call s:cleanup(bufnr)
@@ -181,11 +181,11 @@ function! s:case_unbounded() abort
   let old = [s:envelope('o1', 'a', 'INBOX', '2026-01-02T00:00:00Z', 1767312000)]
   let bufnr = s:open_with(old, v:false)
   split
-  let s:answer = #{mailboxViewNew: #{envelopes: [], error: '', unbounded: ['a/INBOX'], failed: []},
-        \ mailboxViewMore: #{envelopes: old, error: '', exhausted: v:true}}
+  let s:answer = #{bundleNew: #{envelopes: [], error: '', unbounded: ['a/INBOX'], failed: []},
+        \ bundleMore: #{envelopes: old, error: '', exhausted: v:true}}
   let s:calls = []
-  silent call goda_himalaya#mailbox#fetch_new_mail()
-  let remerges = len(filter(copy(s:calls), 'v:val ==# "mailboxViewMore"'))
+  silent call goda_himalaya#bundle#fetch_new_mail()
+  let remerges = len(filter(copy(s:calls), 'v:val ==# "bundleMore"'))
   if remerges != 1
     call s:fail('unbounded', printf('%d re-merges for 2 windows, want 1', remerges))
   endif
@@ -202,10 +202,10 @@ function! s:case_hidden() abort
   let old = [s:envelope('o1', 'a', 'INBOX', '2026-01-02T00:00:00Z', 1767312000)]
   let bufnr = s:open_with(old, v:true)
   let s:held = {}
-  let s:answer = #{mailboxViewNew: #{envelopes: [
+  let s:answer = #{bundleNew: #{envelopes: [
         \ s:envelope('n1', 'a', 'INBOX', '2026-01-03T00:00:00Z', 1767398400)],
         \ error: '', unbounded: [], failed: [], _hold: 1}}
-  silent call goda_himalaya#mailbox#fetch_new_mail()
+  silent call goda_himalaya#bundle#fetch_new_mail()
   enew
   let scratch = bufnr('%')
   call call(s:held.cb, [s:held.token, s:held.reply])
@@ -234,11 +234,11 @@ function! s:case_gone() abort
         \ s:envelope('o2', 'a', 'INBOX', '2026-01-01T00:00:00Z', 1767225600)]
   let bufnr = s:open_with(old, v:true)
   let s:held = {}
-  let s:answer = #{mailboxViewMore: #{envelopes: deepcopy(old), error: '', exhausted: v:true, _hold: 1}}
-  silent call goda_himalaya#mailbox#refresh_all()
+  let s:answer = #{bundleMore: #{envelopes: deepcopy(old), error: '', exhausted: v:true, _hold: 1}}
+  silent call goda_himalaya#bundle#refresh_all()
   call cursor(2 + goda_himalaya#header#lines(), 1)
   let s:calls = []
-  silent call goda_himalaya#mailbox#delete_current()
+  silent call goda_himalaya#bundle#delete_current()
   if index(s:calls, 'delete') < 0
     call s:fail('gone', 'no delete was requested: ' . string(s:calls))
   elseif s:ids() !=# ['o1']
@@ -251,7 +251,7 @@ function! s:case_gone() abort
     call s:fail('gone', printf('%d lines for one row', line('$')))
   endif
   call cursor(1 + goda_himalaya#header#lines(), 1)
-  silent call goda_himalaya#mailbox#toggle_seen()
+  silent call goda_himalaya#bundle#toggle_seen()
   if index(b:himalaya_envelopes[0].flags, 'seen') < 0
     call s:fail('gone', 'toggle seen did not mark the row seen')
   elseif getline(1 + goda_himalaya#header#lines())[1] !=# ' '

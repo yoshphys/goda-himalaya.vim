@@ -7,11 +7,11 @@ import (
 	"github.com/Shougo/goda.vim/sdk"
 )
 
-// mailboxSourcesKey identifies {sources} for cancelGroup: two calls
-// with the same sources (in the same order, as a single registered
-// mailbox view's own sources always are) are the same view, regardless
+// bundleSourcesKey identifies {sources} for cancelGroup: two calls
+// with the same sources (in the same order, as a single bundle's own
+// sources always are) are the same view, regardless
 // of {pages}/{refresh}.
-func mailboxSourcesKey(sources []MailboxSource) string {
+func bundleSourcesKey(sources []BundleSource) string {
 	parts := make([]string, len(sources))
 	for i, s := range sources {
 		parts[i] = s.Account + "\x00" + s.Mailbox + "\x00" + s.Query
@@ -19,7 +19,7 @@ func mailboxSourcesKey(sources []MailboxSource) string {
 	return strings.Join(parts, "\x01")
 }
 
-// mailboxViewMoreResult is what mailboxViewMore's background fetch pushes
+// bundleMoreResult is what bundleMore's background fetch pushes
 // back via sdk.Host.Notify once it finishes: either the full, newly
 // re-merged list of envelopes (see mergeSources; always the whole thing,
 // not just the newly added page, since merging across sources can
@@ -30,13 +30,13 @@ func mailboxSourcesKey(sources []MailboxSource) string {
 // once every one of {sources} is known to have nothing more past what
 // Envelopes already holds, so the Vim side can skip even trying a
 // load-more for this view until its next full reload.
-type mailboxViewMoreResult struct {
+type bundleMoreResult struct {
 	Envelopes []UnifiedEnvelope `json:"envelopes"`
 	Error     string            `json:"error"`
 	Exhausted bool              `json:"exhausted"`
 }
 
-// mailboxViewMore starts a background fetch of {sources}' first {pages}
+// bundleMore starts a background fetch of {sources}' first {pages}
 // pages (the caller having already incremented {pages} past what it
 // already has, for a "load more"; the same {pages} as before, for a
 // plain reload), bypassing the cache for every non-empty-query source
@@ -53,24 +53,24 @@ type mailboxViewMoreResult struct {
 // the target the merged result is guaranteed correct down to -- see
 // mergeSources' own doc comment, including for Exhausted above.
 //
-// The only way Vim ever fetches a registered mailbox's own merged
+// The only way Vim ever fetches a bundle's own merged
 // view, initial open included: mergeSources can run as long as any one
 // of its sources' own himalaya call does (a Query'd source is an
 // uncached search, see sourcePage, with no bound on how long it takes
 // against a slow backend), so nothing here ever blocks the request/
 // response round trip itself.
 //
-// Keyed (see cancelGroup, mailboxSourcesKey) by {sources}: this is the
-// only RPC a registered mailbox's own open/reload/load-more all share
+// Keyed (see cancelGroup, bundleSourcesKey) by {sources}: this is the
+// only RPC a bundle's own open/reload/load-more all share
 // (see above), so a second call for the same sources -- most notably a
-// reload superseding an in-flight load-more, see goda-himalaya-mailbox's own
+// reload superseding an in-flight load-more, see goda-himalaya-bundle's own
 // H1 -- cancels the first one's still-running fetch outright instead of
 // leaving it to run to completion for an answer Vim has already
 // discarded as stale.
-func (p plugin) mailboxViewMore(ctx context.Context, h sdk.Host, params []any) (any, error) {
+func (p plugin) bundleMore(ctx context.Context, h sdk.Host, params []any) (any, error) {
 	var callback string
 	var token any
-	var sources []MailboxSource
+	var sources []BundleSource
 	var pages int
 	var refresh bool
 	var limit int
@@ -79,7 +79,7 @@ func (p plugin) mailboxViewMore(ctx context.Context, h sdk.Host, params []any) (
 		sdk.Optional(&refresh), sdk.Optional(&limit), sdk.Optional(&pageSize)); err != nil {
 		return nil, err
 	}
-	reqCtx, done := p.cancels.start(p.bg, "mailboxView\x00"+mailboxSourcesKey(sources))
+	reqCtx, done := p.cancels.start(p.bg, "bundle\x00"+bundleSourcesKey(sources))
 	go func() {
 		defer done()
 		envelopes, exhausted, errMsg := p.mergeSources(reqCtx, sources, pages, pageSize, refresh, limit)
@@ -89,21 +89,21 @@ func (p plugin) mailboxViewMore(ctx context.Context, h sdk.Host, params []any) (
 		// p.bg, not reqCtx: reqCtx belongs to this request/response round
 		// trip, which has already finished by the time this goroutine
 		// gets here (same reasoning as warmInboxes/indexMailbox using it).
-		h.Notify(p.bg, callback, token, mailboxViewMoreResult{Envelopes: envelopes, Error: errMsg, Exhausted: exhausted})
+		h.Notify(p.bg, callback, token, bundleMoreResult{Envelopes: envelopes, Error: errMsg, Exhausted: exhausted})
 	}()
 	return true, nil
 }
 
-// mailboxViewNewResult is what mailboxViewNew's background fetch pushes
+// bundleNewResult is what bundleNew's background fetch pushes
 // back: Envelopes is only what ARRIVED above what the caller said it
 // holds, merged newest-first across sources, for the caller to prepend --
-// not a re-merged whole list the way mailboxViewMoreResult carries one.
+// not a re-merged whole list the way bundleMoreResult carries one.
 // Unbounded names every source whose boundary could not be found within
 // the page budget (nothing held for it yet, its newest rows all gone from
 // those pages); any entry there means the
 // arrivals cannot be bounded, and the caller should refresh the whole
 // view instead of prepending a set that would leave a gap behind it.
-type mailboxViewNewResult struct {
+type bundleNewResult struct {
 	Envelopes []UnifiedEnvelope `json:"envelopes"`
 	Error     string            `json:"error"`
 	Unbounded []string          `json:"unbounded"`
@@ -116,7 +116,7 @@ type mailboxViewNewResult struct {
 	Failed []string `json:"failed"`
 }
 
-// mailboxViewNew starts a background fetch of whatever arrived above the
+// bundleNew starts a background fetch of whatever arrived above the
 // rows {held} says the caller already has, per source (see fetchNewSince),
 // and pushes the result to {callback} with {token}. {held} is a list
 // PARALLEL TO {sources}: {held}[i] is source i's own held ids, newest
@@ -131,13 +131,13 @@ type mailboxViewNewResult struct {
 // walk per source, {limit} how many sources are fetched at once.
 //
 // Shares goda-himalaya's own per-view cancellation key with
-// mailboxViewMore, so starting either supersedes the other: both rewrite
+// bundleMore, so starting either supersedes the other: both rewrite
 // the same buffer's own rows, and the loser landing afterwards would apply
 // over a list it was never computed against.
-func (p plugin) mailboxViewNew(ctx context.Context, h sdk.Host, params []any) (any, error) {
+func (p plugin) bundleNew(ctx context.Context, h sdk.Host, params []any) (any, error) {
 	var callback string
 	var token any
-	var sources []MailboxSource
+	var sources []BundleSource
 	var held [][]string
 	var complete bool
 	var since string
@@ -147,7 +147,7 @@ func (p plugin) mailboxViewNew(ctx context.Context, h sdk.Host, params []any) (a
 		sdk.Optional(&limit)); err != nil {
 		return nil, err
 	}
-	reqCtx, done := p.cancels.start(p.bg, "mailboxView\x00"+mailboxSourcesKey(sources))
+	reqCtx, done := p.cancels.start(p.bg, "bundle\x00"+bundleSourcesKey(sources))
 	go func() {
 		defer done()
 		envelopes, unbounded, failed, errMsg := p.fetchNewSince(reqCtx, sources, held, complete, since, maxPages, limit)
@@ -156,8 +156,8 @@ func (p plugin) mailboxViewNew(ctx context.Context, h sdk.Host, params []any) (a
 		}
 		// p.bg, not reqCtx: that one belongs to this request/response round
 		// trip, already over by the time this goroutine gets here (the same
-		// reasoning as mailboxViewMore's own notify).
-		h.Notify(p.bg, callback, token, mailboxViewNewResult{
+		// reasoning as bundleMore's own notify).
+		h.Notify(p.bg, callback, token, bundleNewResult{
 			Envelopes: envelopes, Error: errMsg, Unbounded: unbounded, Failed: failed})
 	}()
 	return true, nil

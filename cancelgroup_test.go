@@ -35,7 +35,7 @@ func TestCancelGroupStartLeavesOtherKeysAlone(t *testing.T) {
 
 // done() must release its own context's resources even when it finished
 // normally (never superseded): otherwise every listMore/searchAsync/
-// mailboxViewMore call leaks one child registration in its parent
+// bundleMore call leaks one child registration in its parent
 // context (p.bg in production) for the rest of the process's life.
 func TestCancelGroupDoneCancelsItsOwnContextEvenWhenNotSuperseded(t *testing.T) {
 	g := newCancelGroup()

@@ -4,6 +4,7 @@
 CONTENTS					*goda-himalaya-contents*
 
 Setup		|goda-himalaya-setup|
+Lists		|goda-himalaya-lists|
 Functions	|goda-himalaya-functions|
 Events		|goda-himalaya-events|
 
@@ -58,12 +59,66 @@ does not bound; the buffer's header (|goda-himalaya-header|) says what is
 running meanwhile.
 
 ==============================================================================
+LISTS						*goda-himalaya-lists*
+
+A list view is a buffer listing envelopes, newest first.  It shows one of
+two things:
+
+mailbox		One mailbox of one account, in himalaya's own sense (INBOX,
+		Sent, ...): what `himalaya envelope list` (or `envelope
+		search`, while a search is shown) returns for it.  Every
+		mailbox of every account in "accounts" can be listed; nothing
+		needs registering per mailbox.  Filetype
+		|goda-himalaya-envelope|, functions goda_himalaya#envelope#*.
+bundle		A named list you define, binding one or more sources into
+		one list: each source is an (account, mailbox, query) whose
+		envelopes are fetched (`envelope search` with the query,
+		`envelope list` without one) and merged by date, across
+		accounts if you like.  A bundle holds no messages of its own:
+		every row still lives in its own mailbox, and acting on it
+		(flag, move, delete, ...) acts there.  Defined in "bundles"
+		of |goda_himalaya#config()|.  Filetype |goda-himalaya-bundle|,
+		functions goda_himalaya#bundle#*.
+
+Both appear in the account picker (|goda-himalaya-account-picker|): each
+account expands into its mailboxes, and each bundle is an entry of its own.
+"default_list" of |goda_himalaya#config()| names the one to show first,
+either kind.
+
+What tells the two apart in use:
+			mailbox			bundle ~
+	defined by	the account (himalaya's	"bundles" of
+			config.toml)		|goda_himalaya#config()|
+	rows come from	that one mailbox	each source, merged by
+						date
+	page size	the account's		{pages} * {page_size} of
+			{page_size}		the bundle, for the whole
+						list
+	account column	no (one account)	yes ("account_width")
+	search form	yes			no (no single mailbox
+	(|goda-himalaya-search|)			to search)
+	loading more	"envelope_prefetch_	"bundle_load_more_lines"
+			margin"
+	header tag	{account}/{mailbox}	the bundle's display_name
+
+NOTE: before v0.4.0 a bundle was called a "custom mailbox":
+"custom_mailbox" became "bundles", filetype goda-himalaya-mailbox became
+goda-himalaya-bundle, goda_himalaya#mailbox#* became goda_himalaya#bundle#*,
+goda_himalaya#custom_mailbox_spec()/registry() became
+goda_himalaya#bundle_spec()/registry(), goda_himalaya#mailbox_view_more()/
+new() became goda_himalaya#bundle_more()/new(), and "mailbox_load_more_lines"
+became "bundle_load_more_lines".  "default_mailbox" became "default_list",
+a dict instead of a list of one or two elements.  An account picker item of
+a bundle has kind 'bundle' (was 'custom'), one of a mailbox kind 'mailbox'
+(was 'realmailbox').
+
+==============================================================================
 FUNCTIONS					*goda-himalaya-functions*
 
 goda_himalaya#config({opts})			*goda_himalaya#config()*
 	(Re-)configures this plugin, merging {opts} into whatever was set
 	before (a key {opts} omits keeps its previous value, so a second
-	call can change just one thing; passing "accounts"/"custom_mailbox"
+	call can change just one thing; passing "accounts"/"bundles"
 	again replaces that WHOLE list, same as any other key here -- there
 	is no per-entry merging). Holds no keymaps and no window-
 	management policy -- those stay in the user's own config, same as
@@ -75,7 +130,7 @@ goda_himalaya#config({opts})			*goda_himalaya#config()*
 				names it) -- registering one just makes it
 				show up in the account picker (see
 				|goda-himalaya-account-picker|, in this list's own
-				order) and lets default_mailbox/
+				order) and lets default_list/
 				|goda_himalaya#open_default()| name it.
 				|goda_himalaya#account_spec()| looks one up by
 				its own name afterward. {display_name}
@@ -110,43 +165,45 @@ goda_himalaya#config({opts})			*goda_himalaya#config()*
 				|goda_himalaya#fuzzy_search()| apply it
 				automatically; see
 				|goda_himalaya#account_page_size()|). A
-				custom_mailbox source against this account
+				bundle source against this account
 				also uses it, but only as that one source's
-				own fetch granularity -- see custom_mailbox's
+				own fetch granularity -- see a bundle's
 				own page_size below for what actually ends up
 				displayed.
-		custom_mailbox	A list of {name, display_name, sources, pages,
+		bundles		A list of {name, display_name, sources, pages,
 				default_action, page_size} (see
-				|goda-himalaya-mailbox| for
+				|goda-himalaya-bundle| for
 				{sources}/{pages}/{page_size}; {display_name}
-				as above). [] (the default) is "no
-				custom_mailbox registered". {default_action}
+				as above), each one a bundle (see
+				|goda-himalaya-lists|). [] (the default) is
+				"no bundles". {default_action}
 				is what the account picker runs on selecting it;
 				omitted, selecting it opens its own merged
-				view (|goda_himalaya#mailbox#open()|).
-				|goda_himalaya#custom_mailbox_spec()| looks
+				view (|goda_himalaya#bundle#open()|).
+				|goda_himalaya#bundle_spec()| looks
 				one up by its own name afterward. Shown in the
 				account picker entirely before every "accounts"
 				entry, in this list's own order.
-		default_mailbox	[{account}, {mailbox}] or [{name}], which
-				entry it names told apart by length alone,
-				never by a separate tag: 2 elements always
-				name {account} (an entry of "accounts" above,
-				by its own name) and one of its own real
-				mailboxes, {mailbox} (matched
+		default_list	What a list view shows first (see
+				|goda-himalaya-lists|): a mailbox, >
+				#{account: 'work', mailbox: 'INBOX'}
+<				{account} an entry of "accounts" above,
+				{mailbox} one of its mailboxes (matched
 				case-insensitively against
 				|goda_himalaya#mailboxes()|, same as
 				|goda-himalaya-account-picker|'s own
-				jump_to_child()); 1 element always names
-				{name}, an entry of "custom_mailbox" above, by
-				its own name. |goda_himalaya#open_default()|
-				opens whichever this names directly (bypassing
-				the account picker), and the account picker itself starts
-				the cursor there too ([{account}, {mailbox}]
-				additionally expanding {account} first). Empty
-				(the default) leaves
+				jump_to_child()); or a bundle, >
+				#{bundle: 'unified'}
+<				{bundle} the name of an entry of "bundles"
+				above. |goda_himalaya#open_default()| opens it
+				directly (bypassing the account picker), and
+				the account picker starts the cursor there too
+				(expanding {account} first, for a mailbox).
+				{} (the default) leaves
 				|goda_himalaya#open_default()| a no-op and the
-				account picker with no particular starting line.
+				account picker with no particular starting
+				line. Any other shape is warned about and
+				ignored.
 		auto_index_max_ids
 				(default 20) How many ids
 				|goda_himalaya#move()|/
@@ -179,9 +236,9 @@ goda_himalaya#config({opts})			*goda_himalaya#config()*
 				once: |goda-himalaya-account-picker|'s own
 				per-account mailbox fetch for its unread
 				badges, queued and drained at this limit as
-				accounts grow; a registered mailbox's own
-				sources (|goda_himalaya#mailbox_view_more()|,
-				see |goda-himalaya-mailbox|), fetched this
+				accounts grow; a bundle's own
+				sources (|goda_himalaya#bundle_more()|,
+				see |goda-himalaya-bundle|), fetched this
 				concurrently on the Go side. The default keeps
 				this plugin's previous always-synchronous,
 				one-at-a-time feel; raise it (e.g. 4) once the
@@ -189,13 +246,13 @@ goda_himalaya#config({opts})			*goda_himalaya#config()*
 				several requests at once.
 		sender_width	(default 24) How many display cells
 				|goda-himalaya-envelope|'s and
-				|goda-himalaya-mailbox|'s own sender column is
+				|goda-himalaya-bundle|'s own sender column is
 				padded/truncated to (see
 				|goda_himalaya#sender_width()|) -- both read
 				the same setting, there being no reason the
 				two would want a different one.
 		account_width	(default 12) How many display cells
-				|goda-himalaya-mailbox|'s own account column
+				|goda-himalaya-bundle|'s own account column
 				(the one naming which account/mailbox a row in
 				its merged view actually came from) is padded/
 				truncated to (see
@@ -212,9 +269,9 @@ goda_himalaya#config({opts})			*goda_himalaya#config()*
 		envelope_prefetch_margin
 				(default 5) See
 				|goda-himalaya-config-envelope_prefetch_margin|.
-		mailbox_load_more_lines
+		bundle_load_more_lines
 				(default 5) See
-				|goda-himalaya-config-mailbox_load_more_lines|.
+				|goda-himalaya-config-bundle_load_more_lines|.
 		fetch_new_mail_max_pages
 				(default 10) See
 				|goda-himalaya-config-fetch_new_mail_max_pages|.
@@ -229,8 +286,8 @@ goda_himalaya#config({opts})			*goda_himalaya#config()*
 	only where goda.vim needs one before this function can run:
 	|g:goda_himalaya#binary| and |g:goda_himalaya#config_dir|.
 
-goda_himalaya#default_mailbox()			*goda_himalaya#default_mailbox()*
-	goda_himalaya#config()'s own current default_mailbox.
+goda_himalaya#default_list()			*goda_himalaya#default_list()*
+	goda_himalaya#config()'s own current default_list.
 
 goda_himalaya#accounts_registry()			*goda_himalaya#accounts_registry()*
 	goda_himalaya#config()'s own current accounts, in registration order
@@ -248,12 +305,12 @@ goda_himalaya#account_label({name})			*goda_himalaya#account_label()*
 	registry entry's display_name, or {name} itself when it has none (or
 	is not registered).
 
-goda_himalaya#custom_mailbox_registry()		*goda_himalaya#custom_mailbox_registry()*
-	goda_himalaya#config()'s own current custom_mailbox, in registration
+goda_himalaya#bundle_registry()		*goda_himalaya#bundle_registry()*
+	goda_himalaya#config()'s own current bundles, in registration
 	order (see |goda_himalaya#accounts_registry()|).
 
-goda_himalaya#custom_mailbox_spec({name})	*goda_himalaya#custom_mailbox_spec()*
-	goda_himalaya#custom_mailbox_registry()'s own analogue of
+goda_himalaya#bundle_spec({name})	*goda_himalaya#bundle_spec()*
+	goda_himalaya#bundle_registry()'s own analogue of
 	|goda_himalaya#account_spec()|.
 
 goda_himalaya#max_concurrent_requests()	*goda_himalaya#max_concurrent_requests()*
@@ -274,9 +331,9 @@ goda_himalaya#account_page_size({account})	*goda_himalaya#account_page_size()*
 	registered with no page_size of its own. |goda_himalaya#list()|/
 	|goda_himalaya#list_more()|/|goda_himalaya#search_async()|/
 	|goda_himalaya#fuzzy_search()| apply this automatically, so callers
-	need not pass it themselves; |goda-himalaya-mailbox| applies it per
-	source too, as that source's own fetch granularity within a registered
-	mailbox's own merged view -- unrelated to that merged view's own
+	need not pass it themselves; |goda-himalaya-bundle| applies it per
+	source too, as that source's own fetch granularity within a bundle's
+	own merged view -- unrelated to that merged view's own
 	"page_size", a separate, single target for the WHOLE merge, not any
 	one source's own.
 
@@ -290,7 +347,7 @@ Colored flags					*goda-himalaya-flag-color*
 
 Apple Mail's own colored-flag encoding: \Flagged plus three custom IMAP
 keywords, $MailFlagBit0/1/2, combined as a 3-bit number select one of 7 colors
-(RFC 9979 S3.1). |goda-himalaya-envelope|'s and |goda-himalaya-mailbox|'s own
+(RFC 9979 S3.1). |goda-himalaya-envelope|'s and |goda-himalaya-bundle|'s own
 list rendering highlights a flagged-and-colored row's own '!' mark with the
 matching |GodaHimalayaFlagRed|/.../|GodaHimalayaFlagGray| group,
 automatically, with no configuration needed beyond |goda_himalaya#config()|
@@ -322,7 +379,7 @@ goda_himalaya#flag_color({flags})			*goda_himalaya#flag_color()*
 goda_himalaya#flag_color_query({color})	*goda_himalaya#flag_color_query()*
 	|goda_himalaya#flag_color()|'s own inverse: the himalaya
 	query-language clause matching every message colored {color} -- for a
-	custom_mailbox source's own {query} (see |goda-himalaya-mailbox|),
+	bundle source's own {query} (see |goda-himalaya-bundle|),
 	e.g. goda_himalaya#flag_color_query('yellow'). Throws if {color} is
 	not one of the 7 names |goda_himalaya#flag_color()| itself ever
 	returns.
@@ -334,13 +391,13 @@ goda_himalaya#flag_color_highlight({envelopes})
 	among {envelopes} (in the same order they were just rendered, 1 line
 	each, starting right below the header line,
 	|goda_himalaya#header#lines()|). Not normally called directly --
-	|goda-himalaya-envelope|'s/|goda-himalaya-mailbox|'s own rendering
+	|goda-himalaya-envelope|'s/|goda-himalaya-bundle|'s own rendering
 	already calls this on every (re-)render, including a BufWinEnter
 	re-apply for a buffer shown in a fresh window (matches are
 	window-local, unlike the buffer's own already-correct text).
 
 goda_himalaya#open_default()			*goda_himalaya#open_default()*
-	Opens whichever mailbox goda_himalaya#config()'s own default_mailbox
+	Opens whichever mailbox goda_himalaya#config()'s own default_list
 	names, directly, bypassing the account picker. No-op (with a message)
 	if none is configured, or it no longer resolves to anything real.
 
@@ -364,7 +421,7 @@ goda_himalaya#mailboxes_async({callback}, {token}, {account})
 	{callback} runs via goda.vim's own Notify mechanism, deferred to a
 	timer the same way any other asynchronous Vim-side callback is.
 	Unlike |goda_himalaya#list_more()|/|goda_himalaya#search_async()|/
-	|goda_himalaya#mailbox_view_more()|, concurrent calls for the same
+	|goda_himalaya#bundle_more()|, concurrent calls for the same
 	{account} never cancel one another: independent callers
 	(|goda-himalaya-account-picker|'s own badge fetch and its own expand(),
 	|goda-himalaya-move|'s own picker) may each want the same account's
@@ -379,7 +436,7 @@ goda_himalaya#list({account}, {mailbox} [, {page} [, {refresh}]])
 	warms this cache for every account's own inbox as soon as the
 	plugin starts, at page size 0 (it cannot yet know
 	goda_himalaya#config()'s own accounts' page_size, set only once Vim-side
-	config runs): so the first call to this (or |goda_himalaya#mailbox_view_more()|,
+	config runs): so the first call to this (or |goda_himalaya#bundle_more()|,
 	for a source whose own mailbox resolves to one) on one is normally
 	already cached, UNLESS {account} has its own non-zero page_size, in
 	which case that first call simply pays for its own fetch, exactly
@@ -442,7 +499,7 @@ goda_himalaya#fuzzy_search({account}, {mailbox}, {query})
 goda_himalaya#match_envelopes({envelopes}, {query} [, {global}])
 						*goda_himalaya#match_envelopes()*
 	Ranks {envelopes} (each already carrying its own {account}/
-	{mailbox}, the same shape |goda_himalaya#mailbox_view_more()|'s own
+	{mailbox}, the same shape |goda_himalaya#bundle_more()|'s own
 	result.envelopes has) against {query} for the finder
 	(|goda-himalaya-finder|): first a
 	subject/sender fuzzy match among them ({subjectMatch}/
@@ -489,7 +546,7 @@ goda_himalaya#fulltext_index_message({account}, {mailbox})
 					*goda_himalaya#fulltext_index_message()*
 	|goda_himalaya#fulltext_index()|'s own two-way result ("started" or
 	"already running"), worded as a ready-to-|:echomsg| message. See
-	|goda_himalaya#envelope#fulltext_index()|/|goda_himalaya#mailbox#fulltext_index()|
+	|goda_himalaya#envelope#fulltext_index()|/|goda_himalaya#bundle#fulltext_index()|
 	for the two buffer kinds that call this.
 
 goda_himalaya#fulltext_status_message({account}, {mailbox})
@@ -509,16 +566,16 @@ goda_himalaya#fulltext_search({account}, {query})	*goda_himalaya#fulltext_search
 	taking a raw bleve query from the person); kept as its own function
 	for anything that wants bleve's query-string syntax directly.
 
-goda_himalaya#mailbox_view_more({callback}, {token}, {sources}, {pages} [, {refresh} [, {page_size}]])
-						*goda_himalaya#mailbox_view_more()*
+goda_himalaya#bundle_more({callback}, {token}, {sources}, {pages} [, {refresh} [, {page_size}]])
+						*goda_himalaya#bundle_more()*
 	Starts a background fetch of {sources}
-	({list} of {account, mailbox, query}, see |goda-himalaya-mailbox|),
+	({list} of {account, mailbox, query}, see |goda-himalaya-bundle|),
 	merged and sorted newest first across all of them, returning
 	immediately (true), or false if it could not even be started.
 	himalaya's own merge can run as long as any one source's own
 	request does (a Query'd source is an uncached search, with no
 	bound on how long it takes against a slow backend), so this is the
-	only way Vim ever fetches a registered mailbox's own merged view:
+	only way Vim ever fetches a bundle's own merged view:
 	there is no synchronous equivalent.
 
 	{pages} (the caller having already decided how many more than
@@ -571,12 +628,12 @@ goda_himalaya#last_request_failed()	*goda_himalaya#last_request_failed()*
 	empty page is the end of a mailbox, a failed fetch is not -- reads
 	this right after.
 
-goda_himalaya#mailbox_view_new({callback}, {token}, {sources}, {held}, {complete}, {since}, {max_pages})
-					*goda_himalaya#mailbox_view_new()*
+goda_himalaya#bundle_new({callback}, {token}, {sources}, {held}, {complete}, {since}, {max_pages})
+					*goda_himalaya#bundle_new()*
 	Starts a background fetch of whatever arrived ABOVE the rows {held}
 	says the caller already has, per source, and hands {callback} only
 	those -- not a re-merged whole list the way
-	|goda_himalaya#mailbox_view_more()| does.  {held} is a List PARALLEL TO
+	|goda_himalaya#bundle_more()| does.  {held} is a List PARALLEL TO
 	{sources}: {held}[i] is source i's own held ids, newest first, and only
 	the newest few are looked at.  By index rather than by
 	(account, mailbox), because two sources may share a mailbox and must
@@ -585,7 +642,7 @@ goda_himalaya#mailbox_view_new({callback}, {token}, {sources}, {held}, {complete
 	far down a QUERY source is re-evaluated when the list is not
 	complete.  {complete} says that list holds everything its sources
 	have rather than only their newest slice
-	(b:himalaya_mailbox_exhausted): only then can a source with nothing
+	(b:himalaya_bundle_exhausted): only then can a source with nothing
 	held be bounded, everything it has being above a list already complete
 	without it.  {max_pages} bounds the walk per source.
 	The answer carries {unbounded}, every source whose boundary was not
@@ -597,7 +654,7 @@ goda_himalaya#mailbox_view_new({callback}, {token}, {sources}, {held}, {complete
 	view rather than prepend a set that would leave a gap behind it; an
 	entry in {failed} only means that source contributed nothing this
 	time.  Shares its
-	cancellation with |goda_himalaya#mailbox_view_more()|, so starting
+	cancellation with |goda_himalaya#bundle_more()|, so starting
 	either supersedes the other.
 
 goda_himalaya#prefetch_read({items})		*goda_himalaya#prefetch_read()*
@@ -608,7 +665,7 @@ goda_himalaya#prefetch_read({items})		*goda_himalaya#prefetch_read()*
 	mark-seen flag itself still needs the server) -- see
 	|goda_himalaya#read()|. Fire-and-forget (goda#notify(), no response
 	waited on or callback): see
-	|goda_himalaya#envelope#maybe_prefetch_body()|/goda-himalaya-mailbox's
+	|goda_himalaya#envelope#maybe_prefetch_body()|/goda-himalaya-bundle's
 	own equivalent for who calls this and when
 	(|goda-himalaya-config-read_prefetch_radius|).
 
@@ -689,7 +746,7 @@ goda_himalaya#open({account}, {mailbox}, {id} [, {origin}])	*goda_himalaya#open(
 	Opens a read buffer for message {id} and marks it seen (fetched in
 	the background, see |goda-himalaya-read|). {origin}
 	(optional), when given, is {bufnr, idx}: the goda-himalaya-envelope/
-	goda-himalaya-mailbox buffer and 0-based row this was opened from,
+	goda-himalaya-bundle buffer and 0-based row this was opened from,
 	letting |goda_himalaya#read#next()|/|goda_himalaya#read#prev()| step
 	to the neighboring envelope without going back to that list.
 
@@ -828,7 +885,7 @@ the case.
 
 	GodaHimalaya:EnvelopesListed
 				A goda-himalaya-envelope or
-				goda-himalaya-mailbox buffer's own envelope
+				goda-himalaya-bundle buffer's own envelope
 				rows were just (re)drawn into it (reload,
 				refresh, a landed search or load-more, ...).
 				Fired once per window showing that buffer.
@@ -900,7 +957,7 @@ config: envelope_prefetch_margin
 				*goda-himalaya-config-read_prefetch_radius*
 config: read_prefetch_radius
 	How many envelopes above/below the cursor
-	|goda_himalaya#envelope#maybe_prefetch_body()|/goda-himalaya-mailbox's
+	|goda_himalaya#envelope#maybe_prefetch_body()|/goda-himalaya-bundle's
 	own equivalent warm the message-body cache for in the background
 	(default 3; 0 or below disables this outright). Not to be confused
 	with |goda-himalaya-config-envelope_prefetch_margin| above, which is about
@@ -945,14 +1002,14 @@ IMAP mailbox is, so the walk is sound there.  A plain maildir one is ordered
 by date instead, and a message whose Date: is older than the newest row held
 then sits below the boundary and is not picked up; gmail, jmap and msgraph
 have not been checked.  A QUERY source is re-evaluated over the view's own
-range rather than walked (see |goda_himalaya#mailbox_view_new()|) and has no
+range rather than walked (see |goda_himalaya#bundle_new()|) and has no
 such limit.  |goda_himalaya#envelope#refresh_all()| and
-|goda_himalaya#mailbox#refresh_all()| recover either way.
+|goda_himalaya#bundle#refresh_all()| recover either way.
 
 config: fetch_new_mail_max_pages
 				*goda-himalaya-config-fetch_new_mail_max_pages*
 	How many pages |goda_himalaya#envelope#fetch_new_mail()| and
-	|goda_himalaya#mailbox#fetch_new_mail()| page through, per source for
+	|goda_himalaya#bundle#fetch_new_mail()| page through, per source for
 	the latter, looking for a boundary before giving up and refreshing
 	everything instead.  Default 10.  This is also what stops either of
 	them paging forever when that boundary is gone.
@@ -983,7 +1040,7 @@ goda_himalaya#envelope#open_finder()		*goda_himalaya#envelope#open_finder()*
 	Opens the finder (|goda_himalaya#finder#open()|) over this buffer's
 	own currently loaded envelopes, normalized to carry this buffer's one
 	account/mailbox first (a plain |goda_himalaya#list()| envelope carries
-	neither of its own, unlike a |goda-himalaya-mailbox| row).
+	neither of its own, unlike a |goda-himalaya-bundle| row).
 
 goda_himalaya#envelope#fulltext_index()	*goda_himalaya#envelope#fulltext_index()*
 	Starts (or no-ops if already running) a background full-text indexing
@@ -1380,7 +1437,7 @@ hand: one "label: value" line per field -- order by, subject, from, to,
 body, flag, date, after, QUERY -- below the buffer header
 (|goda-himalaya-header|, tagged "Search  {account}/{mailbox}"), opened as a
 split below a
-goda-himalaya-envelope buffer (not goda-himalaya-mailbox: a merged view has no
+goda-himalaya-envelope buffer (not goda-himalaya-bundle: a merged view has no
 single (account, mailbox) a search could run against). One independent
 search buffer per target list buffer, not a single one shared across
 every goda-himalaya-envelope buffer: opening a search for a different list
@@ -1536,7 +1593,7 @@ loaded there -- never before, nor after a failed fetch, which would show
 
 Buffer-local: b:himalaya_read_ok, whether the most recent fetch has succeeded
 (false while it is still running).  b:himalaya_read_origin ({bufnr, idx},
-optional), the goda-himalaya-envelope/goda-himalaya-mailbox buffer and
+optional), the goda-himalaya-envelope/goda-himalaya-bundle buffer and
 0-based row this was opened from, if any -- see
 |goda_himalaya#read#next()|/|goda_himalaya#read#prev()|/|goda_himalaya#read#close()|.
 {idx} always tracks the CURRENTLY shown message's own row, kept up to date by
@@ -1606,7 +1663,7 @@ goda_himalaya#read#flag({add}, {iana})		*goda_himalaya#read#flag()*
 goda_himalaya#read#stage()				*goda_himalaya#read#stage()*
 	Stages this message in its own origin list (b:himalaya_read_origin) --
 	see |goda_himalaya#envelope#stage_current()|/
-	|goda_himalaya#mailbox#stage_current()| for what "staged" means.
+	|goda_himalaya#bundle#stage_current()| for what "staged" means.
 	Unlike |goda_himalaya#read#flag()|, this is meaningless without an
 	origin, so says so (a message, not silently) rather than quietly doing
 	nothing.
@@ -1649,7 +1706,7 @@ goda_himalaya#read#actions()			*goda_himalaya#read#actions()*
 List-view preview pane				*goda-himalaya-preview*
 
 A toggleable split (filetype |goda-himalaya-preview|) attached to a
-goda-himalaya-envelope/goda-himalaya-mailbox list window: shows the readable
+goda-himalaya-envelope/goda-himalaya-bundle list window: shows the readable
 body of whatever envelope is under the cursor, updating live as the cursor
 moves (debounced), WITHOUT marking it seen. A passive "just looking" view,
 unlike |goda-himalaya-read| (an explicit "I am reading this" action); closer
@@ -1659,7 +1716,7 @@ window instead of a dedicated tab. Defines no keymaps; bind
 |goda_himalaya#preview#toggle()| and |goda_himalaya#preview#scroll()| yourself
 (falling back to a plain page down/up in the list itself when no preview is
 open, see |goda_himalaya#preview#active()|) in both goda-himalaya-envelope and
-goda-himalaya-mailbox buffers.
+goda-himalaya-bundle buffers.
 
 The preview's buffer header (|goda-himalaya-header|) is tagged
 "Preview  {account}/{mailbox}".  A message not cached yet is fetched in the
@@ -1682,7 +1739,7 @@ needs no explicit teardown here), b:himalaya_preview_cache
 debounce timer id).
 
 The list buffer's own ftplugin/BufWipeout-BufDelete autocmd
-(ftplugin/goda-himalaya-envelope.vim, autoload/goda_himalaya/mailbox.vim)
+(ftplugin/goda-himalaya-envelope.vim, autoload/goda_himalaya/bundle.vim)
 closes this preview once the list buffer itself is genuinely gone
 (|goda_himalaya#preview#close_for()|) -- merely hiding it (bufhidden=hide,
 e.g. switching to a different list view) leaves it alone.
@@ -1706,7 +1763,7 @@ goda_himalaya#preview#schedule()			*goda_himalaya#preview#schedule()*
 	window has no preview open at all -- cheap, so safe to call
 	unconditionally on every CursorMoved (see
 	ftplugin/goda-himalaya-envelope.vim and
-	autoload/goda_himalaya/mailbox.vim, alongside their own existing
+	autoload/goda_himalaya/bundle.vim, alongside their own existing
 	load-more autocmd).
 
 goda_himalaya#preview#scroll({dir})			*goda_himalaya#preview#scroll()*
@@ -1723,7 +1780,7 @@ goda_himalaya#preview#close_for({bufnr})		*goda_himalaya#preview#close_for()*
 ------------------------------------------------------------------------------
 Buffer header					*goda-himalaya-header*
 
-Every buffer this plugin draws -- envelope list, registered mailbox, read,
+Every buffer this plugin draws -- envelope list, bundle, read,
 preview, compose, search form, finder list and preview, and every picker
 (account, move, flag color, action menu) -- has a header,
 autoload/goda_himalaya/header.vim: a bold tag saying what the buffer is,
@@ -1736,7 +1793,7 @@ Tag per buffer kind ({account} is the account's display_name, see
 |goda_himalaya#account_label()|):
 	envelope list	{account}/{mailbox}, plus "  search: {query}" while
 			search results are shown
-	mailbox		the custom_mailbox entry's display_name (its name
+	mailbox		the bundle's display_name (its name
 			when it has none)
 	read		{account}/{mailbox}, plus "  (raw)" in the detail
 			view
@@ -1782,13 +1839,13 @@ included, and the two then overwrite each other.  Either:
 
 1. Leave this plugin's buffers to it, in the other plugin's own settings.
    This plugin's filetypes are goda-himalaya-envelope,
-   goda-himalaya-mailbox, goda-himalaya-read, goda-himalaya-preview,
+   goda-himalaya-bundle, goda-himalaya-read, goda-himalaya-preview,
    goda-himalaya-compose, goda-himalaya-search, goda-himalaya-finder-list,
    goda-himalaya-finder-preview, goda-himalaya-account-picker,
    goda-himalaya-destination-picker, goda-himalaya-flag-picker and
    goda-himalaya-action-picker.  For lualine.nvim: >lua
 	require('lualine').setup({ options = { disabled_filetypes = {
-	  winbar = { 'goda-himalaya-envelope', 'goda-himalaya-mailbox',
+	  winbar = { 'goda-himalaya-envelope', 'goda-himalaya-bundle',
 	    'goda-himalaya-read', --[[ and the rest of the list above ]] },
 	} } })
 <
@@ -1909,7 +1966,7 @@ screen while something loads.
 goda_himalaya#spinner#glyph({n})			*goda_himalaya#spinner#glyph()*
 	Frame {n} of the animation, {n} wrapped into it -- for the header's
 	status and for |goda-himalaya-account-picker|'s own per-account/
-	custom_mailbox spinners (one glyph per still-loading row, each
+	per-bundle spinners (one glyph per still-loading row, each
 	advancing independently of when any other one started).
 
 goda_himalaya#spinner#interval()			*goda_himalaya#spinner#interval()*
@@ -1982,7 +2039,7 @@ goda_himalaya#popup#open({kind}, {OpenWindow}, {Render})
 Account picker buffer			*goda-himalaya-account-picker*
 
 A buffer, filetype goda-himalaya-account-picker, for picking one of
-|goda_himalaya#accounts_registry()|' or |goda_himalaya#custom_mailbox_registry()|'
+|goda_himalaya#accounts_registry()|' or |goda_himalaya#bundle_registry()|'
 own names, or (once an account is expanded) one of its real mailboxes,
 to show. Unlike this plugin's other buffers, it manages no window of
 its own: creating (and closing) the window to put it in is entirely the
@@ -1993,8 +2050,8 @@ README's own configuration example for one way to wrap it in a
 floating window.
 
 A single screen, not two, plus a fixed title line (see |goda-himalaya-popup|):
-every registered account and custom_mailbox entry is a line (no header
-separates them) -- every custom_mailbox entry first, then every
+every registered account and bundle is a line (no header
+separates them) -- every bundle first, then every
 account entry, each group in its own |goda_himalaya#config()| registration
 order (never alphabetical, never interleaved between the two groups)
 -- each with its own unread
@@ -2003,32 +2060,32 @@ of its own real mailboxes, except any whose own {role} is "all"/
 "junk"/"trash" (case-insensitive) -- Gmail's own All Mail would
 otherwise double-count every other mailbox's own unread a second time,
 and Junk/Trash's own "unread" is not mail actually waiting on anyone;
-a custom_mailbox entry: the sum across its own sources' resolved
+a bundle: the sum across its own sources' resolved
 mailboxes under that same exclusion, skipping any source with a
 {query} -- see |goda_himalaya#mailboxes()|'s own {unread}/{role}). No badge
 when nothing reports an unread count at all, or the total is exactly
 zero.
 
-The account/custom_mailbox names themselves render immediately (plain
+The account and bundle names themselves render immediately (plain
 local config, no RPC); their own unread counts do not block that --
 each registered account's own mailboxes are fetched in the background
 (|goda_himalaya#mailboxes_async()|), at most
 |goda_himalaya#max_concurrent_requests()| of them at once (the rest queued,
 drained as earlier ones finish), and a still-pending account/
-custom_mailbox's own row shows an animated glyph right after its name
+bundle's own row shows an animated glyph right after its name
 (|goda_himalaya#spinner#glyph()|) in place of a badge until its own fetch
 lands, the header (|goda-himalaya-header|) saying "loading mailboxes..." for
 as long as any is still pending.
 An account entry can additionally be expanded
 (|goda_himalaya#account_picker#toggle_expand()|, like a directory) into that
 account's own real mailboxes, shown indented right below it, collapsed
-again hiding them; a custom_mailbox entry cannot (its own sources
+again hiding them; a bundle cannot (its own sources
 already name explicit (account, mailbox) pairs). Selecting
 (|goda_himalaya#account_picker#select()|) a real mailbox always opens that one
-(account, mailbox) pair directly. Selecting a custom_mailbox entry runs
-its own {default_action} (see |goda_himalaya#custom_mailbox_registry()|) if
+(account, mailbox) pair directly. Selecting a bundle runs
+its own {default_action} (see |goda_himalaya#bundle_registry()|) if
 it has one, or else |goda_himalaya#account_picker#open_entry()| (opens its merged
-view, see |goda-himalaya-mailbox|) if not. Selecting an account entry
+view, see |goda-himalaya-bundle|) if not. Selecting an account entry
 likewise runs its own {default_action} (see
 |goda_himalaya#accounts_registry()|) if it has one, or else simply expands
 it -- there being no merged view of a bare account to fall back to;
@@ -2037,9 +2094,8 @@ it to also land the cursor on one particular real mailbox right away
 (see |goda_himalaya#account_picker#expand()|/|goda_himalaya#account_picker#jump_to_child()|
 for the pieces to build one from, and the README's own configuration
 example for a worked one). On open, the cursor starts on
-|goda_himalaya#config()|'s own default_mailbox: 2 elements [{account},
-{mailbox}] expand {account} and move onto that child; 1 element [{name}]
-just moves onto that custom_mailbox entry. No particular line if none
+|goda_himalaya#config()|'s own default_list: a mailbox expands {account}
+and moves onto that child; a bundle just moves onto it. No particular line if none
 is configured, or it names something no longer there.
 
 render() binds <CR>
@@ -2059,7 +2115,7 @@ goda_himalaya#account_picker#render([{anchor}])		*goda_himalaya#account_picker#r
 	real-mailbox listing (used for both the unread badge and, if it gets
 	expanded, its own children) is then fetched in the background and
 	cached for this one account-picker session, i.e. until the next render() --
-	expand()/collapse() and jumping to default_mailbox re-render several
+	expand()/collapse() and jumping to default_list re-render several
 	times within that without re-fetching an account already seen (or
 	still waiting its own turn, see
 	|goda_himalaya#max_concurrent_requests()|).
@@ -2093,28 +2149,28 @@ goda_himalaya#account_picker#jump_to_child({mailbox})
 
 goda_himalaya#account_picker#select()			*goda_himalaya#account_picker#select()*
 	Acts on the item under the cursor: a real mailbox opens that (account,
-	mailbox) pair directly; an account or custom_mailbox entry runs its
+	mailbox) pair directly; an account or bundle runs its
 	own {default_action} if it has one, or else expands it (an account
-	entry) or opens its merged view (a custom_mailbox entry, see
+	entry) or opens its merged view (a bundle, see
 	|goda_himalaya#account_picker#open_entry()|).
 
 goda_himalaya#account_picker#open_entry({name})	*goda_himalaya#account_picker#open_entry()*
 	Closes the account picker window, returns to its own anchor window (see
-	|goda_himalaya#account_picker#render()|), and opens custom_mailbox entry
-	{name}'s own merged view there (|goda_himalaya#mailbox#open()|). First
+	|goda_himalaya#account_picker#render()|), and opens bundle
+	{name}'s own merged view there (|goda_himalaya#bundle#open()|). First
 	drops whatever is staged (see
-	|goda-himalaya-envelope|/|goda-himalaya-mailbox|'s own
+	|goda-himalaya-envelope|/|goda-himalaya-bundle|'s own
 	b:himalaya_staged), and closes any |goda-himalaya-preview|/
 	|goda-himalaya-search| attached to it (see
 	|goda_himalaya#preview#close_for()|/
 	|goda_himalaya#search#close_for()|), in whichever
-	goda-himalaya-envelope/ goda-himalaya-mailbox buffer the anchor window
+	goda-himalaya-envelope/ goda-himalaya-bundle buffer the anchor window
 	currently shows, before replacing it -- unless that buffer is already
 	showing this exact entry, in which case nothing is actually changing
 	and its own staging/preview/search are left alone. Needed because the
 	anchor window's own buffer is only ever hidden here (:edit, never
 	:bwipeout), so neither ftplugin/goda-himalaya-envelope.vim's nor
-	autoload/goda_himalaya/mailbox.vim's own BufWipeout/BufDelete autocmd
+	autoload/goda_himalaya/bundle.vim's own BufWipeout/BufDelete autocmd
 	fires to close them on its own. A no-op, with a message, if the anchor
 	window itself is no longer there (its own buffer, and whatever was
 	staged/previewed/searched in it, is left untouched either way).
@@ -2132,27 +2188,27 @@ goda_himalaya#account_picker#open_mailbox({account}, {mailbox})
 goda_himalaya#account_picker#current()			*goda_himalaya#account_picker#current()*
 	The item under the cursor, or {} if none: a dict tagged {kind:
 	'account', name, depth: 0} (one of
-	|goda_himalaya#accounts_registry()|'s own keys), {kind: 'custom',
-	name, depth: 0} (one of |goda_himalaya#custom_mailbox_registry()|'s
-	own keys), or {kind: 'realmailbox', account, name, depth: 1}
+	|goda_himalaya#accounts_registry()|'s own keys), {kind: 'bundle',
+	name, depth: 0} (one of |goda_himalaya#bundle_registry()|'s
+	own keys), or {kind: 'mailbox', account, name, depth: 1}
 	(|goda_himalaya#mailboxes()|'s own fields plus which account it is
 	from, a child of an expanded 'account' item).
 
 ------------------------------------------------------------------------------
-Registered mailbox buffer			*goda-himalaya-mailbox*
+Bundle buffer			*goda-himalaya-bundle*
 
 A user-defined view merging one or more (account, mailbox, query) "sources"
-into a single list, newest first, filetype |goda-himalaya-mailbox|. This
+into a single list, newest first, filetype |goda-himalaya-bundle|. This
 plugin predefines none of its own -- every account's inbox merged into one, a
 particular sender's recent mail, everything with a given flag, a mailing
 list's own subject prefix, several mailboxes' worth of something at once, all
 of these are equally just a named entry in
-|goda_himalaya#custom_mailbox_registry()|, set via |goda_himalaya#config()| in
+|goda_himalaya#bundle_registry()|, set via |goda_himalaya#config()| in
 the user's own config, not this plugin: none exists unless configured. A
 single real account's own mailbox is a separate concept,
 |goda_himalaya#accounts_registry()| (see |goda-himalaya-account-picker| for how one
 of those expands into that account's own real mailboxes). One buffer per name,
-bufname goda-himalaya://mailbox/{name}. The buffer header
+bufname goda-himalaya://bundle/{name}. The buffer header
 (|goda-himalaya-header|) is tagged with the entry's display_name (its name
 when it has none); envelope N (0-based) is on line N + 1 +
 |goda_himalaya#header#lines()|.  Each row carries its own
@@ -2161,11 +2217,11 @@ keymaps. Fires |goda-himalaya-events|' own GodaHimalaya:EnvelopesListed
 whenever its rows are (re)drawn.
 
 Each row's own leftmost character is '»' when it is staged (see
-|goda_himalaya#mailbox#stage_current()|), else blank, the same convention
+|goda_himalaya#bundle#stage_current()|), else blank, the same convention
 as |goda-himalaya-envelope|'s own (including its own '!' coloring, see
 |goda-himalaya-flag-color|). Buffer-local: b:himalaya_staged -- see
 goda-himalaya-envelope's own doc for exactly what it is and when it is
-cleared (|goda_himalaya#mailbox#clear_staged()|, via an explicit,
+cleared (|goda_himalaya#bundle#clear_staged()|, via an explicit,
 |goda-himalaya-account-picker|-driven switch to a different mailbox).  A
 staged-set action here runs one request per (account, mailbox) group and
 un-stages each group once ITS request has succeeded; a failed group stays
@@ -2189,17 +2245,17 @@ substring match ("subject [ml-np:" hits any subject containing it, not
 only ones starting with it). Apple Mail's own colored flags are, despite
 looking unrelated to anything IMAP exposes, real IMAP keywords
 ($MailFlagBit0/1/2 alongside the standard \Flagged) and so reach a
-registered mailbox's query the same way any other flag does; see
+bundle's query the same way any other flag does; see
 |goda_himalaya#flag_color_query()| for the bit-to-color mapping (RFC
 9979 S3.1; a message can keep a stale bit after being unflagged,
 which a plain bit-only query, with no \Flagged clause alongside it,
 would wrongly still count -- flag_color_query() itself always adds
 one).
 
-A custom_mailbox entry's own "page_size" (default 0: the Go side's own
+A bundle's own "page_size" (default 0: the Go side's own
 defaultMailboxPageSize), together with "pages", names a single target
 count for the WHOLE merged view, {pages}*{page_size} -- not a per-
-source count (see |goda_himalaya#mailbox_view_more()| for exactly what
+source count (see |goda_himalaya#bundle_more()| for exactly what
 this guarantees and how, settled on the Go side with at most one extra
 himalaya search per source). Each source's own fetch granularity is a
 separate, unrelated concern: always that source's own account's own
@@ -2218,30 +2274,30 @@ only once a load has actually found nothing.  Actions on rows run in the
 background the same way as in |goda-himalaya-envelope| (see there): a move
 or delete drops the rows locally once it succeeds, rather than reloading.
 
-				*goda-himalaya-config-mailbox_load_more_lines*
-config: mailbox_load_more_lines
+				*goda-himalaya-config-bundle_load_more_lines*
+config: bundle_load_more_lines
 	How close (in lines) the cursor must get to the last loaded row
 	before more is fetched automatically, in the background (see
 	below). Default 5.
 
-goda_himalaya#mailbox#open({name} [, {pages}])	*goda_himalaya#mailbox#open()*
+goda_himalaya#bundle#open({name} [, {pages}])	*goda_himalaya#bundle#open()*
 	Opens (or reuses) the mailbox buffer named {name} (a key of
-	|goda_himalaya#custom_mailbox_registry()|) and starts fetching its
+	|goda_himalaya#bundle_registry()|) and starts fetching its
 	first {pages} pages worth of its own page_size (the entry's own
 	"pages" unless {pages} overrides it -- see this entry's own
 	"page_size" above for what {pages}*page_size actually targets, and
-	|goda_himalaya#mailbox#refresh_all()| for how, asynchronously). {pages}
+	|goda_himalaya#bundle#refresh_all()| for how, asynchronously). {pages}
 	only takes effect on a fresh open; an already-open buffer keeps
 	however many pages it has already grown to (see below).
 
-	Once the cursor comes within |goda-himalaya-config-mailbox_load_more_lines|
+	Once the cursor comes within |goda-himalaya-config-bundle_load_more_lines|
 	rows of the last loaded one, one more page per source is fetched
-	automatically, in the background (|goda_himalaya#mailbox_view_more()|,
+	automatically, in the background (|goda_himalaya#bundle_more()|,
 	so Vim does not block while it runs) -- scrolling past what is loaded
 	so far reveals older mail instead of running out, without an explicit
 	"load more" action to invoke. Stops retrying once a fetch comes back
 	with nothing new, until the next
-	|goda_himalaya#mailbox#refresh_all()|; also does nothing before the
+	|goda_himalaya#bundle#refresh_all()|; also does nothing before the
 	first load has landed, while any list request is already in flight, or
 	if the open/reload itself already came back known-exhausted (every
 	source already had nothing more than what it loaded, as a small merged
@@ -2256,22 +2312,22 @@ goda_himalaya#mailbox#open({name} [, {pages}])	*goda_himalaya#mailbox#open()*
 	account/mailbox (this buffer may merge several), not a single
 	buffer-wide one.
 
-goda_himalaya#mailbox#fetch_new_mail()
-					*goda_himalaya#mailbox#fetch_new_mail()*
+goda_himalaya#bundle#fetch_new_mail()
+					*goda_himalaya#bundle#fetch_new_mail()*
 	Starts fetching whatever arrived above what this view already holds,
 	per source, and merges it in by date -- leaving every row already
 	merged where it is, and every window's cursor on its envelope. Returns
 	immediately (see above), "fetching new mail..." in the header
 	meanwhile. The cheap half: it reads only as far down each source as
 	that source's own boundary, where
-	|goda_himalaya#mailbox#refresh_all()| re-merges every page the view
+	|goda_himalaya#bundle#refresh_all()| re-merges every page the view
 	covers across every source.  Reports how many arrived, or that none
 	did.  Falls back to refresh_all() when a source's boundary is not
 	within |goda-himalaya-config-fetch_new_mail_max_pages| pages, or when
 	nothing is held yet: in either case there is nothing to merge onto.
 	See |goda-himalaya-prefix| for what a merged list is and is not.
 
-goda_himalaya#mailbox#refresh_all()	*goda_himalaya#mailbox#refresh_all()*
+goda_himalaya#bundle#refresh_all()	*goda_himalaya#bundle#refresh_all()*
 	Starts re-fetching every page this view covers (bypassing the cache),
 	returning immediately (see above); the rows already drawn stay, the
 	header saying "refreshing...", until the answer lands, which then
@@ -2279,64 +2335,64 @@ goda_himalaya#mailbox#refresh_all()	*goda_himalaya#mailbox#refresh_all()*
 	(by account, mailbox and id) it is on at that moment, if that is
 	still there.
 
-goda_himalaya#mailbox#current()			*goda_himalaya#mailbox#current()*
+goda_himalaya#bundle#current()			*goda_himalaya#bundle#current()*
 	The envelope (with its own {account}/{mailbox}) under the cursor, or
 	{} if none (including the cursor on the header line).
 
-goda_himalaya#mailbox#open_current()		*goda_himalaya#mailbox#open_current()*
+goda_himalaya#bundle#open_current()		*goda_himalaya#bundle#open_current()*
 	|goda_himalaya#envelope#open_current()|'s equivalent here: the read
 	buffer shows the message as seen in this view once its own fetch has
 	succeeded.
 
-goda_himalaya#mailbox#reply_current()		*goda_himalaya#mailbox#reply_current()*
+goda_himalaya#bundle#reply_current()		*goda_himalaya#bundle#reply_current()*
 	Opens a compose buffer replying to the envelope under the cursor.
 
-goda_himalaya#mailbox#forward_current()		*goda_himalaya#mailbox#forward_current()*
-	|goda_himalaya#mailbox#reply_current()|'s forward equivalent.
+goda_himalaya#bundle#forward_current()		*goda_himalaya#bundle#forward_current()*
+	|goda_himalaya#bundle#reply_current()|'s forward equivalent.
 
-goda_himalaya#mailbox#toggle_flag_current({iana})
-						*goda_himalaya#mailbox#toggle_flag_current()*
+goda_himalaya#bundle#toggle_flag_current({iana})
+						*goda_himalaya#bundle#toggle_flag_current()*
 	Toggles flag {iana} on the envelope under the cursor, in the
 	background, applying the change locally (no re-fetch) once the
 	server call itself succeeds.
 
-goda_himalaya#mailbox#toggle_seen()			*goda_himalaya#mailbox#toggle_seen()*
+goda_himalaya#bundle#toggle_seen()			*goda_himalaya#bundle#toggle_seen()*
 	|goda_himalaya#envelope#toggle_seen()|'s equivalent here.
 
-goda_himalaya#mailbox#toggle_flagged()		*goda_himalaya#mailbox#toggle_flagged()*
+goda_himalaya#bundle#toggle_flagged()		*goda_himalaya#bundle#toggle_flagged()*
 	|goda_himalaya#envelope#toggle_flagged()|'s equivalent here.
 
-goda_himalaya#mailbox#move_current({to})		*goda_himalaya#mailbox#move_current()*
+goda_himalaya#bundle#move_current({to})		*goda_himalaya#bundle#move_current()*
 	Moves the envelope under the cursor to mailbox {to} in its own
 	account, in the background, then drops its row from this view. See
 	|goda-himalaya-move| for picking {to} rather than typing it blind.
 
-goda_himalaya#mailbox#move({to})			*goda_himalaya#mailbox#move()*
+goda_himalaya#bundle#move({to})			*goda_himalaya#bundle#move()*
 	|goda_himalaya#envelope#move()|'s equivalent here.
 
-goda_himalaya#mailbox#set_flag_color_current({color})
-					*goda_himalaya#mailbox#set_flag_color_current()*
+goda_himalaya#bundle#set_flag_color_current({color})
+					*goda_himalaya#bundle#set_flag_color_current()*
 	Sets the envelope under the cursor to |goda_himalaya#flag_color()|'s
 	own colored-flag {color} (see |goda_himalaya#set_flag_color()|), in
 	the background, applying the change locally (no re-fetch) once the
 	server call itself succeeds. No-op if none.
 
-goda_himalaya#mailbox#set_flag_color_staged({color})
-					*goda_himalaya#mailbox#set_flag_color_staged()*
-	|goda_himalaya#mailbox#set_flag_color_current()|'s staged-set
+goda_himalaya#bundle#set_flag_color_staged({color})
+					*goda_himalaya#bundle#set_flag_color_staged()*
+	|goda_himalaya#bundle#set_flag_color_current()|'s staged-set
 	equivalent -- groups by (account, mailbox) the same way
-	|goda_himalaya#mailbox#flag_staged()| itself does. Unlike Move, there
+	|goda_himalaya#bundle#flag_staged()| itself does. Unlike Move, there
 	is no single destination to resolve, so a staged set spanning
 	several accounts/mailboxes is never refused the way
-	|goda_himalaya#mailbox#move_staged()| refuses one.
+	|goda_himalaya#bundle#move_staged()| refuses one.
 
-goda_himalaya#mailbox#set_flag_color({color})
-					*goda_himalaya#mailbox#set_flag_color()*
+goda_himalaya#bundle#set_flag_color({color})
+					*goda_himalaya#bundle#set_flag_color()*
 	|goda_himalaya#envelope#set_flag_color()|'s equivalent here.
 
-goda_himalaya#mailbox#move_picker_params()	*goda_himalaya#mailbox#move_picker_params()*
+goda_himalaya#bundle#move_picker_params()	*goda_himalaya#bundle#move_picker_params()*
 	{account, exclude} to pass to |goda_himalaya#move#render()| for
-	whatever |goda_himalaya#mailbox#move()| is about to act on -- the
+	whatever |goda_himalaya#bundle#move()| is about to act on -- the
 	staged set if non-empty, else the envelope under the cursor. {}
 	(silently -- nothing to move, nothing wrong) if there is nothing to
 	move. {error: "..."} if the staged set spans more than one account
@@ -2348,137 +2404,137 @@ goda_himalaya#mailbox#move_picker_params()	*goda_himalaya#mailbox#move_picker_pa
 	in mailbox.vim), so each caller echoes it in its own right context
 	instead.
 
-goda_himalaya#mailbox#delete_current()		*goda_himalaya#mailbox#delete_current()*
+goda_himalaya#bundle#delete_current()		*goda_himalaya#bundle#delete_current()*
 	Deletes the envelope under the cursor, in the background, then drops
 	its row from this view.
 
-goda_himalaya#mailbox#delete()			*goda_himalaya#mailbox#delete()*
+goda_himalaya#bundle#delete()			*goda_himalaya#bundle#delete()*
 	|goda_himalaya#envelope#delete()|'s equivalent here.
 
-goda_himalaya#mailbox#download_attachments_current([{attachment_ids}
-	[, {dir}]])	*goda_himalaya#mailbox#download_attachments_current()*
+goda_himalaya#bundle#download_attachments_current([{attachment_ids}
+	[, {dir}]])	*goda_himalaya#bundle#download_attachments_current()*
 	|goda_himalaya#envelope#download_attachments_current()|'s equivalent
 	here.
 
-goda_himalaya#mailbox#download_attachments_prompt()
-				*goda_himalaya#mailbox#download_attachments_prompt()*
+goda_himalaya#bundle#download_attachments_prompt()
+				*goda_himalaya#bundle#download_attachments_prompt()*
 	|goda_himalaya#envelope#download_attachments_prompt()|'s equivalent
 	here.
 
-goda_himalaya#mailbox#download_attachments_staged({dir})
-				*goda_himalaya#mailbox#download_attachments_staged()*
+goda_himalaya#bundle#download_attachments_staged({dir})
+				*goda_himalaya#bundle#download_attachments_staged()*
 	|goda_himalaya#envelope#download_attachments_staged()|'s
 	equivalent here. Needs no per-(account, mailbox) grouping of its
 	own (unlike flag_staged()/move_staged()/...): each download is
 	already its own single-(account, mailbox) call regardless.
 
-goda_himalaya#mailbox#open_in_browser()	*goda_himalaya#mailbox#open_in_browser()*
+goda_himalaya#bundle#open_in_browser()	*goda_himalaya#bundle#open_in_browser()*
 	|goda_himalaya#envelope#open_in_browser()|'s equivalent here.
 
-goda_himalaya#mailbox#open_in_browser_current()
-					*goda_himalaya#mailbox#open_in_browser_current()*
+goda_himalaya#bundle#open_in_browser_current()
+					*goda_himalaya#bundle#open_in_browser_current()*
 	|goda_himalaya#envelope#open_in_browser_current()|'s equivalent here.
 
-goda_himalaya#mailbox#open_in_browser_staged()
-					*goda_himalaya#mailbox#open_in_browser_staged()*
+goda_himalaya#bundle#open_in_browser_staged()
+					*goda_himalaya#bundle#open_in_browser_staged()*
 	|goda_himalaya#envelope#open_in_browser_staged()|'s equivalent here.
 
-goda_himalaya#mailbox#jump_unread({dir})		*goda_himalaya#mailbox#jump_unread()*
+goda_himalaya#bundle#jump_unread({dir})		*goda_himalaya#bundle#jump_unread()*
 	|goda_himalaya#envelope#jump_unread()|'s equivalent here.
 
-goda_himalaya#mailbox#jump_read({dir})		*goda_himalaya#mailbox#jump_read()*
-	|goda_himalaya#mailbox#jump_unread()|'s read equivalent.
+goda_himalaya#bundle#jump_read({dir})		*goda_himalaya#bundle#jump_read()*
+	|goda_himalaya#bundle#jump_unread()|'s read equivalent.
 
-goda_himalaya#mailbox#stage_current()		*goda_himalaya#mailbox#stage_current()*
+goda_himalaya#bundle#stage_current()		*goda_himalaya#bundle#stage_current()*
 	|goda_himalaya#envelope#stage_current()|'s equivalent here.
 
-goda_himalaya#mailbox#unstage_current()	*goda_himalaya#mailbox#unstage_current()*
-	|goda_himalaya#mailbox#stage_current()|'s inverse.
+goda_himalaya#bundle#unstage_current()	*goda_himalaya#bundle#unstage_current()*
+	|goda_himalaya#bundle#stage_current()|'s inverse.
 
-goda_himalaya#mailbox#unstage()			*goda_himalaya#mailbox#unstage()*
+goda_himalaya#bundle#unstage()			*goda_himalaya#bundle#unstage()*
 	|goda_himalaya#envelope#unstage()|'s equivalent here.
 
-goda_himalaya#mailbox#stage_range({line1}, {line2})
-						*goda_himalaya#mailbox#stage_range()*
-	|goda_himalaya#mailbox#stage_current()|'s range equivalent.
+goda_himalaya#bundle#stage_range({line1}, {line2})
+						*goda_himalaya#bundle#stage_range()*
+	|goda_himalaya#bundle#stage_current()|'s range equivalent.
 
-goda_himalaya#mailbox#unstage_range({line1}, {line2})
-						*goda_himalaya#mailbox#unstage_range()*
-	|goda_himalaya#mailbox#stage_range()|'s inverse.
+goda_himalaya#bundle#unstage_range({line1}, {line2})
+						*goda_himalaya#bundle#unstage_range()*
+	|goda_himalaya#bundle#stage_range()|'s inverse.
 
-goda_himalaya#mailbox#stage_visual_range()
-				*goda_himalaya#mailbox#stage_visual_range()*
+goda_himalaya#bundle#stage_visual_range()
+				*goda_himalaya#bundle#stage_visual_range()*
 	See |goda_himalaya#envelope#stage_visual_range()|'s own doc entry;
 	identical here.
 
-goda_himalaya#mailbox#unstage_visual_range()
-				*goda_himalaya#mailbox#unstage_visual_range()*
-	|goda_himalaya#mailbox#stage_visual_range()|'s inverse.
+goda_himalaya#bundle#unstage_visual_range()
+				*goda_himalaya#bundle#unstage_visual_range()*
+	|goda_himalaya#bundle#stage_visual_range()|'s inverse.
 
-goda_himalaya#mailbox#pairs()			*goda_himalaya#mailbox#pairs()*
+goda_himalaya#bundle#pairs()			*goda_himalaya#bundle#pairs()*
 	The distinct (account, mailbox) pairs this buffer's own currently
 	loaded envelopes represent, in the order each first appears -- what
-	|goda_himalaya#mailbox#fulltext_index()|/fulltext_status() below
+	|goda_himalaya#bundle#fulltext_index()|/fulltext_status() below
 	iterate, and what the finder's global mode restricts itself to.
 
-goda_himalaya#mailbox#open_finder()		*goda_himalaya#mailbox#open_finder()*
+goda_himalaya#bundle#open_finder()		*goda_himalaya#bundle#open_finder()*
 	Opens the finder over this buffer's own currently loaded envelopes.
 	Unlike |goda_himalaya#envelope#open_finder()|, no normalizing is
 	needed: this view's own rows already carry their own account/mailbox
 	each.
 
-goda_himalaya#mailbox#fulltext_index()		*goda_himalaya#mailbox#fulltext_index()*
+goda_himalaya#bundle#fulltext_index()		*goda_himalaya#bundle#fulltext_index()*
 	Starts (or no-ops if already running) a background full-text indexing
-	pass for every one of |goda_himalaya#mailbox#pairs()|'s own (account,
+	pass for every one of |goda_himalaya#bundle#pairs()|'s own (account,
 	mailbox) pairs (a merged view may span several), echoing which
 	happened for each.
 
-goda_himalaya#mailbox#fulltext_status()	*goda_himalaya#mailbox#fulltext_status()*
-	Echoes every one of |goda_himalaya#mailbox#pairs()|'s own current
+goda_himalaya#bundle#fulltext_status()	*goda_himalaya#bundle#fulltext_status()*
+	Echoes every one of |goda_himalaya#bundle#pairs()|'s own current
 	full-text indexing progress, one line each.
 
-goda_himalaya#mailbox#clear_staged()		*goda_himalaya#mailbox#clear_staged()*
+goda_himalaya#bundle#clear_staged()		*goda_himalaya#bundle#clear_staged()*
 	|goda_himalaya#envelope#clear_staged()|'s equivalent here: un-stages
 	everything and redraws locally (no fetch) so every '»' marker
 	disappears, the cursor staying on its envelope. No-op if nothing is
 	staged.
 
-goda_himalaya#mailbox#staged_envelopes()	*goda_himalaya#mailbox#staged_envelopes()*
+goda_himalaya#bundle#staged_envelopes()	*goda_himalaya#bundle#staged_envelopes()*
 	This buffer's own currently staged envelopes, in buffer order, for a
 	caller that wants the envelopes themselves (e.g. picking a best-effort
 	"exclude" mailbox for a move picker) without knowing how
 	b:himalaya_staged's own keys are built.
 
-goda_himalaya#mailbox#flag_staged({add}, {iana})
-						*goda_himalaya#mailbox#flag_staged()*
-	|goda_himalaya#mailbox#flag_range()|'s staged-set equivalent: one
+goda_himalaya#bundle#flag_staged({add}, {iana})
+						*goda_himalaya#bundle#flag_staged()*
+	|goda_himalaya#bundle#flag_range()|'s staged-set equivalent: one
 	background |goda_himalaya#flag_async()| call per (account, mailbox)
 	group among the currently staged envelopes, un-staging only the groups
 	that actually succeed and applying the change locally to them (no
 	re-fetch). No-op if nothing is staged.
 
-goda_himalaya#mailbox#move_staged({to})		*goda_himalaya#mailbox#move_staged()*
-	|goda_himalaya#mailbox#move_current()|'s staged-set equivalent, with
+goda_himalaya#bundle#move_staged({to})		*goda_himalaya#bundle#move_staged()*
+	|goda_himalaya#bundle#move_current()|'s staged-set equivalent, with
 	the same single-account restriction as move_range().
 
-goda_himalaya#mailbox#copy_staged({to})		*goda_himalaya#mailbox#copy_staged()*
-	|goda_himalaya#mailbox#move_staged()|'s non-destructive equivalent.
+goda_himalaya#bundle#copy_staged({to})		*goda_himalaya#bundle#copy_staged()*
+	|goda_himalaya#bundle#move_staged()|'s non-destructive equivalent.
 
-goda_himalaya#mailbox#delete_staged()		*goda_himalaya#mailbox#delete_staged()*
-	|goda_himalaya#mailbox#delete_current()|'s staged-set equivalent.
+goda_himalaya#bundle#delete_staged()		*goda_himalaya#bundle#delete_staged()*
+	|goda_himalaya#bundle#delete_current()|'s staged-set equivalent.
 
-goda_himalaya#mailbox#flag_range({add}, {iana}, {line1}, {line2})
-						*goda_himalaya#mailbox#flag_range()*
-	|goda_himalaya#mailbox#toggle_flag_current()|'s range equivalent, for
+goda_himalaya#bundle#flag_range({add}, {iana}, {line1}, {line2})
+						*goda_himalaya#bundle#flag_range()*
+	|goda_himalaya#bundle#toggle_flag_current()|'s range equivalent, for
 	a visual selection: one background |goda_himalaya#flag_async()| call
 	per (account, mailbox) group within {line1}/{line2} (rows may come
 	from different ones in this merged view), applying the change locally
 	to each group that actually succeeds (no re-fetch). {add} is explicit,
 	same reason as |goda_himalaya#envelope#flag_range()|'s own.
 
-goda_himalaya#mailbox#move_range({to}, {line1}, {line2})
-						*goda_himalaya#mailbox#move_range()*
-	|goda_himalaya#mailbox#move_current()|'s range equivalent. Unlike
+goda_himalaya#bundle#move_range({to}, {line1}, {line2})
+						*goda_himalaya#bundle#move_range()*
+	|goda_himalaya#bundle#move_current()|'s range equivalent. Unlike
 	flag_range()/delete_range(), refuses outright (a message, no-op)
 	when the selection spans more than one account: a single {to}
 	mailbox name applied across different accounts' own folder
@@ -2486,25 +2542,25 @@ goda_himalaya#mailbox#move_range({to}, {line1}, {line2})
 	this guesses at. A single-account selection spanning several
 	mailboxes within it still groups and moves each one separately.
 
-goda_himalaya#mailbox#copy_range({to}, {line1}, {line2})
-						*goda_himalaya#mailbox#copy_range()*
-	|goda_himalaya#mailbox#move_range()|'s non-destructive equivalent, with
+goda_himalaya#bundle#copy_range({to}, {line1}, {line2})
+						*goda_himalaya#bundle#copy_range()*
+	|goda_himalaya#bundle#move_range()|'s non-destructive equivalent, with
 	the same single-account restriction.
 
-goda_himalaya#mailbox#delete_range({line1}, {line2})
-						*goda_himalaya#mailbox#delete_range()*
-	|goda_himalaya#mailbox#delete_current()|'s range equivalent -- grouped
+goda_himalaya#bundle#delete_range({line1}, {line2})
+						*goda_himalaya#bundle#delete_range()*
+	|goda_himalaya#bundle#delete_current()|'s range equivalent -- grouped
 	the same way flag_range() is, no account restriction.
 
-goda_himalaya#mailbox#mark_flags_by_id({bufnr}, {account}, {mailbox}, {ids},
+goda_himalaya#bundle#mark_flags_by_id({bufnr}, {account}, {mailbox}, {ids},
 	{add_flags}, {remove_flags})
-					*goda_himalaya#mailbox#mark_flags_by_id()*
+					*goda_himalaya#bundle#mark_flags_by_id()*
 	|goda_himalaya#envelope#mark_flags_by_id()|'s equivalent here: every
 	row of {bufnr} that is one of {ids} of {account}/{mailbox} (ids are
 	only unique within one mailbox, and this view may merge several),
 	wherever it is by now.  Rows no longer in the view are skipped.
 
-goda_himalaya#mailbox#actions()			*goda_himalaya#mailbox#actions()*
+goda_himalaya#bundle#actions()			*goda_himalaya#bundle#actions()*
 	|goda_himalaya#envelope#actions()|'s equivalent here.
 
 ------------------------------------------------------------------------------
@@ -2546,7 +2602,7 @@ to bind, as everywhere else in this plugin -- for
 	augroup END
 <
 NOTE: |goda_himalaya#config()|'s own {default_action}, for an account or a
-custom_mailbox entry, runs from select() and from nothing else -- so rebinding
+bundle, runs from select() and from nothing else -- so rebinding
 <CR> to something other than select() turns it off.
 
 |goda_himalaya#picker#open()| sets 'filetype' LAST, after the window-local
@@ -2607,7 +2663,7 @@ Mailbox-move target picker			*goda-himalaya-move*
 
 A buffer, filetype goda-himalaya-destination-picker, for picking one of a given
 account's own real mailboxes to move into, used by
-|goda_himalaya#envelope#move_current()|/|goda_himalaya#mailbox#move_current()|'s
+|goda_himalaya#envelope#move_current()|/|goda_himalaya#bundle#move_current()|'s
 own caller rather than typing a name blind. Built on |goda-himalaya-picker|.
 Unlike this plugin's other buffers (except |goda-himalaya-account-picker|), it
 manages no window of its own either: creating (and closing) the window
@@ -2629,7 +2685,7 @@ goda_himalaya#move#render({account}, {exclude}, {callback} [, {anchor}])
 	with the chosen one, back in {anchor} (default the previous window),
 	then closes this one. Works the same whether the caller is a
 	|goda-himalaya-envelope| buffer (one account) or a
-	|goda-himalaya-mailbox| buffer (whose merged view may span several) --
+	|goda-himalaya-bundle| buffer (whose merged view may span several) --
 	the caller passes in whichever account the envelope being moved
 	actually belongs to; this module never assumes there is only one.
 
@@ -2647,7 +2703,7 @@ Flag-color picker				*goda-himalaya-flagcolor*
 
 A buffer, filetype goda-himalaya-flag-picker, for picking one of
 |goda_himalaya#flag_color()|'s own 7 colored-flag names, used by
-|goda_himalaya#envelope#set_flag_color()|/|goda_himalaya#mailbox#set_flag_color()|'s
+|goda_himalaya#envelope#set_flag_color()|/|goda_himalaya#bundle#set_flag_color()|'s
 own caller. Built on |goda-himalaya-picker|, same as |goda-himalaya-move| (see
 there for a worked example) -- unlike it, there is nothing to fetch (a
 fixed, local list), so this renders synchronously, nothing to wait for,
@@ -2680,7 +2736,7 @@ built on |goda-himalaya-picker|, over a list of items, each either
 {label, Action} ({Action} a func() with no arguments) or {label, Chain}
 ({Chain} a func(anchor)). This module itself has no opinion at all
 about which actions exist --
-|goda_himalaya#envelope#actions()|/|goda_himalaya#mailbox#actions()|/
+|goda_himalaya#envelope#actions()|/|goda_himalaya#bundle#actions()|/
 |goda_himalaya#read#actions()|/|goda_himalaya#draft#actions()| build their own
 lists (typically "the same things this buffer's own keymaps already
 do", for discoverability); callers of THIS module only ever decide
@@ -2731,7 +2787,7 @@ A full-screen tab (not a floating window): a filtered envelope list on
 top (goda-himalaya-finder://list, filetype goda-himalaya-finder-list), a
 read-buffer-style preview below it (goda-himalaya-finder://preview, filetype
 goda-himalaya-finder-preview), for fuzzy/full-text search. A fresh pair of
-buffers each time, unlike goda-himalaya-envelope/goda-himalaya-mailbox's own
+buffers each time, unlike goda-himalaya-envelope/goda-himalaya-bundle's own
 reused-by-name ones. There is no separate window for the query itself: it
 is typed at Vim's
 own command line, via |input()|, with an undeletable "fuzzy match
@@ -2803,7 +2859,7 @@ GodaHimalayaFinderMatch
 goda_himalaya#finder#open({envelopes})		*goda_himalaya#finder#open()*
 	Opens the finder over {envelopes} (each already carrying its own
 	{account}/{mailbox}, the same shape
-	|goda_himalaya#mailbox_view_more()|'s own result.envelopes has; a
+	|goda_himalaya#bundle_more()|'s own result.envelopes has; a
 	single-mailbox caller normalizes its own |goda_himalaya#list()|
 	envelopes with its one account/mailbox first). Blocks (built around
 	|input()|, itself blocking) until the prompt ends.

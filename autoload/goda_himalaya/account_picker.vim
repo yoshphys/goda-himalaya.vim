@@ -1,5 +1,5 @@
 " The account picker: pick one of goda_himalaya#accounts_registry()' or
-" goda_himalaya#custom_mailbox_registry()' own names, both shown together in
+" goda_himalaya#bundle_registry()' own names, both shown together in
 " one flat list, and open it. Unlike every other buffer this plugin
 " renders, this one manages no window of its own: creating (and
 " closing) the window to put it in is entirely the caller's job (see
@@ -7,28 +7,28 @@
 " leave presentation to the user and only hand back a buffer to put
 " somewhere.
 "
-" A single screen, not two: every registered account and custom_mailbox
+" A single screen, not two: every registered account and bundles
 " entry is a line (no header separates them -- see goda_himalaya#config()
 " for what tells them apart, "display_name" is how each shows up here).
-" Order: every custom_mailbox entry first, then every account entry,
+" Order: every bundle first, then every account entry,
 " each group in its own goda_himalaya#config() registration order -- never
 " alphabetical, and the two groups never interleaved (see s:rebuild()).
 " An account entry can additionally be
 " expanded (goda_himalaya#account_picker#toggle_expand(), like a directory) into
 " that account's own real mailboxes, shown indented right below it,
-" collapsed again hiding them; a custom_mailbox entry cannot (its own
+" collapsed again hiding them; a bundle cannot (its own
 " sources already name explicit (account, mailbox) pairs -- there is no
 " single account to list the real mailboxes of).
 "
 " Selecting (goda_himalaya#account_picker#select()) a real-mailbox child always
 " opens that one (account, mailbox) pair directly. Selecting a
-" custom_mailbox entry runs its own {default_action} if it has one
-" (see goda_himalaya#custom_mailbox_registry(), autoload/goda_himalaya.vim), or
+" bundle runs its own {default_action} if it has one
+" (see goda_himalaya#bundle_registry(), autoload/goda_himalaya.vim), or
 " else goda_himalaya#account_picker#open_entry({name}) (opens its merged view, see
-" goda-himalaya-mailbox) if not. Selecting an account entry likewise runs
+" goda-himalaya-bundle) if not. Selecting an account entry likewise runs
 " its own {default_action} if it has one, or else simply expands it (there
 " being no merged view of a single bare account to fall back to the
-" way a custom_mailbox entry's own default does). A {default_action}
+" way a bundle's own default does). A {default_action}
 " that wants the same "open and close the account picker" behavior can call
 " goda_himalaya#account_picker#open_entry()/open_mailbox() itself; one that
 " instead wants to act like a directory's own default action --
@@ -62,25 +62,25 @@
 " NOTE: {default_action} above runs from select() and from nothing else -- so
 " rebinding <CR> to something other than select() turns it off.
 "
-" On open, the cursor starts on goda_himalaya#config()'s own default_mailbox
-" (see autoload/goda_himalaya.vim): 2 elements [{account}, {mailbox}] expand
-" {account} and move onto its own real mailbox {mailbox}; 1 element
-" [{name}] just moves onto that custom_mailbox entry. No particular
+" On open, the cursor starts on goda_himalaya#config()'s own default_list
+" (see autoload/goda_himalaya.vim): a mailbox, #{account, mailbox}, expands
+" {account} and moves onto its own mailbox {mailbox}; a bundle,
+" #{bundle}, just moves onto that bundle. No particular
 " line if none is configured, or it names something no longer there.
 "
 " Buffer-local state: b:himalaya_account_picker_items (0-indexed; see
 " autoload/goda_himalaya/popup.vim for how that maps onto actual buffer
 " lines, line 1 here being a fixed title rather than an item); an item
 " is tagged {kind: 'account', name, depth: 0} (an entry's own name, in
-" goda_himalaya#accounts_registry()), {kind: 'custom', name, depth: 0} (an
-" entry's own name, in goda_himalaya#custom_mailbox_registry()), or {kind: 'realmailbox',
+" goda_himalaya#accounts_registry()), {kind: 'bundle', name, depth: 0} (an
+" entry's own name, in goda_himalaya#bundle_registry()), or {kind: 'mailbox',
 " account, name, depth: 1} (goda_himalaya#mailboxes()'s own fields plus
 " which account it is from, a child of an expanded 'account' item,
 " shown right below it).
 " b:himalaya_account_picker_expanded: {account name: true}, which account
 " entries are currently expanded; persists across re-renders within
 " the same account-picker buffer (toggling one, or jumping to
-" default_mailbox, only ever changes this and re-renders, never
+" default_list, only ever changes this and re-renders, never
 " starting over).
 " b:himalaya_account_picker_pending/b:himalaya_account_picker_queue: this buffer's
 " own bookkeeping for its unread-badge fetches (see s:drain_queue()
@@ -93,7 +93,7 @@
 " open_mailbox()).
 
 " (Re-)builds b:himalaya_account_picker_items from scratch
-" (goda_himalaya#custom_mailbox_registry()'s own names, then
+" (goda_himalaya#bundle_registry()'s own names, then
 " goda_himalaya#accounts_registry()'s, each group in its own registration
 " order -- see s:rebuild() -- each account entry with its own real mailboxes
 " right below it if b:himalaya_account_picker_expanded says it is expanded) and
@@ -101,11 +101,11 @@
 " bufhidden=wipe, see ftplugin/goda-himalaya-account-picker.vim, so it starts over
 " -- nothing expanded -- every time this is called into a fresh window, same
 " as this plugin's other short-lived buffers). Always positions the cursor on
-" goda_himalaya#config()'s own default_mailbox afterward (see the file
+" goda_himalaya#config()'s own default_list afterward (see the file
 " header).
 "
 " The names themselves render immediately (goda_himalaya#accounts_registry()/
-" goda_himalaya#custom_mailbox_registry() are plain local config, no RPC
+" goda_himalaya#bundle_registry() are plain local config, no RPC
 " involved); their own unread badges are not -- s:kick_off_badge_fetches()
 " below starts fetching those in the background right after, so this
 " never blocks on them the way it once did (see s:ensure_mailboxes_async()'s
@@ -140,7 +140,7 @@ function! goda_himalaya#account_picker#render(anchor = 0) abort
   " Reset once per render(), i.e. once per fresh account-picker open -- not
   " inside s:rebuild() (see s:account_mailboxes()'s own comment), which
   " runs again on its own within the SAME open for expand()/collapse()/
-  " a 2-element default_mailbox (that one calls s:rebuild() twice by
+  " a mailbox default_list (that one calls s:rebuild() twice by
   " itself); resetting there would throw away and immediately re-fetch
   " the very cache this exists to avoid repeating, on every one of those.
   let s:mailboxes_cache = {}
@@ -164,7 +164,7 @@ endfunction
 " goda_himalaya#account_picker#render()'s own comment). An account not yet
 " fetched (or that failed, see _mailboxes_loaded()) simply reads back
 " as [], the same "nothing to show a badge for yet" s:account_unread()/
-" s:custom_unread() already treat an account with no real mailboxes as.
+" s:bundle_unread() already treat an account with no real mailboxes as.
 let s:mailboxes_cache = {}
 
 function! s:account_mailboxes(account) abort
@@ -175,7 +175,7 @@ endfunction
 " {name} (case-insensitively, as goda_himalaya#resolve_mailbox() itself
 " matches), or, {name} empty, its own inbox by role first then the
 " literal name "INBOX" (mirroring the Go side's own inboxMailboxName(),
-" merge.go) -- the same resolution a MailboxSource with an empty
+" merge.go) -- the same resolution a BundleSource with an empty
 " {mailbox} gets server-side. {} if nothing matches.
 function! s:resolve_source_mailbox(mailboxes, name) abort
   if !empty(a:name)
@@ -199,7 +199,7 @@ function! s:resolve_source_mailbox(mailboxes, name) abort
   return {}
 endfunction
 
-" Roles s:account_unread()/s:custom_unread() (an empty {mailbox}
+" Roles s:account_unread()/s:bundle_unread() (an empty {mailbox}
 " resolution, s:resolve_source_mailbox()) leave out of their own
 " total: "all" (Gmail's own All Mail, which re-reports every other
 " mailbox's own unread count a second time -- including it would
@@ -211,7 +211,7 @@ let s:unread_excluded_roles = ['all', 'junk', 'trash']
 " it has except s:unread_excluded_roles (goda_himalaya#mailboxes()' own
 " {unread}, v:null where the backend does not report one, counted as
 " 0). v:null if truly none of the counted ones report one at all
-" (shown as no badge at all, same as a realmailbox item's own unread
+" (shown as no badge at all, same as a real mailbox item's own unread
 " v:null -- see s:format_item()), rather than "0", which would
 " otherwise be indistinguishable from "really zero".
 function! s:account_unread(account) abort
@@ -234,13 +234,13 @@ function! s:account_unread(account) abort
   return any ? total : v:null
 endfunction
 
-" {spec}'s own total unread count (a custom_mailbox entry's own
+" {spec}'s own total unread count (a bundle's own
 " {sources}): summed across every source whose own {query} is empty
 " (an uncached search's own "how many unread" is not a single cheap
 " lookup the way a plain mailbox listing's is, so a Query'd source is
 " simply left out of the badge rather than counted as 0). v:null under
 " the same "nothing to report" rule as s:account_unread().
-function! s:custom_unread(spec) abort
+function! s:bundle_unread(spec) abort
   let total = 0
   let any = v:false
   for src in get(a:spec, 'sources', [])
@@ -259,8 +259,8 @@ endfunction
 
 " Rebuilds b:himalaya_account_picker_items and redraws, without touching the
 " cursor (callers reposition it themselves afterward). Order: every
-" custom_mailbox entry first, then every account entry, each group in
-" its own goda_himalaya#config() registration order (goda_himalaya#custom_mailbox_registry()/
+" bundle first, then every account entry, each group in
+" its own goda_himalaya#config() registration order (goda_himalaya#bundle_registry()/
 " goda_himalaya#accounts_registry() are plain Lists, which (unlike a
 " Dictionary's own keys()/values()/items() -- NOT insertion-ordered in
 " Vim, confirmed empirically) really do keep the order their elements
@@ -268,8 +268,8 @@ endfunction
 " the two groups.
 function! s:rebuild() abort
   let entries = []
-  for spec in goda_himalaya#custom_mailbox_registry()
-    call add(entries, [spec.name, 'custom'])
+  for spec in goda_himalaya#bundle_registry()
+    call add(entries, [spec.name, 'bundle'])
   endfor
   for spec in goda_himalaya#accounts_registry()
     call add(entries, [spec.name, 'account'])
@@ -278,14 +278,14 @@ function! s:rebuild() abort
   for [name, kind] in entries
     call add(b:himalaya_account_picker_items, #{kind: kind, name: name, depth: 0})
     if kind ==# 'account' && get(b:himalaya_account_picker_expanded, name, v:false)
-      call extend(b:himalaya_account_picker_items, s:realmailbox_items(name))
+      call extend(b:himalaya_account_picker_items, s:mailbox_items(name))
     endif
   endfor
   call goda_himalaya#popup#render('Account picker',
         \ map(copy(b:himalaya_account_picker_items), {_, i -> s:format_item(i)}))
 endfunction
 
-" {account}'s own real mailboxes, tagged {kind: 'realmailbox', account,
+" {account}'s own real mailboxes, tagged {kind: 'mailbox', account,
 " depth: 1} alongside goda_himalaya#mailboxes()'s own fields. Reads
 " s:account_mailboxes()'s own cache rather than fetching on its own: by
 " the time an account is actually expanded, its own badge fetch (see
@@ -294,13 +294,13 @@ endfunction
 " account-picker opens -- expanding one just shows what is already there
 " (or, that account's own fetch still pending, nothing yet: see
 " goda_himalaya#account_picker#expand()'s own comment).
-function! s:realmailbox_items(account) abort
+function! s:mailbox_items(account) abort
   return map(copy(s:account_mailboxes(a:account)),
-        \ {_, m -> extend(copy(m), #{kind: 'realmailbox', account: a:account, depth: 1})})
+        \ {_, m -> extend(copy(m), #{kind: 'mailbox', account: a:account, depth: 1})})
 endfunction
 
 " Whether {item}'s own badge is still unknown -- its own account (an
-" 'account' item) or any one of its own sources' accounts (a 'custom'
+" 'account' item) or any one of its own sources' accounts (a 'bundle'
 " item) not yet in s:mailboxes_cache -- i.e. whether s:format_item()
 " below should still show an animated placeholder for it rather than a
 " real badge.
@@ -308,8 +308,8 @@ function! s:item_pending(item) abort
   if a:item.kind ==# 'account'
     return !has_key(s:mailboxes_cache, a:item.name)
   endif
-  if a:item.kind ==# 'custom'
-    let spec = goda_himalaya#custom_mailbox_spec(a:item.name)
+  if a:item.kind ==# 'bundle'
+    let spec = goda_himalaya#bundle_spec(a:item.name)
     for src in get(spec, 'sources', [])
       if !has_key(s:mailboxes_cache, src.account)
         return v:true
@@ -328,11 +328,11 @@ function! s:with_badge(name, unread) abort
 endfunction
 
 function! s:format_item(item) abort
-  if a:item.kind ==# 'realmailbox'
+  if a:item.kind ==# 'mailbox'
     return '   ' . s:with_badge(a:item.name, get(a:item, 'unread', v:null))
   endif
   let spec = a:item.kind ==# 'account' ? goda_himalaya#account_spec(a:item.name)
-        \ : goda_himalaya#custom_mailbox_spec(a:item.name)
+        \ : goda_himalaya#bundle_spec(a:item.name)
   let name = get(spec, 'display_name', a:item.name)
   if s:item_pending(a:item)
     " Right next to this one item's own name, besides the header's own
@@ -341,7 +341,7 @@ function! s:format_item(item) abort
     " is still pending.
     return ' ' . name . ' ' . goda_himalaya#spinner#glyph(get(s:anim_frame, bufnr('%'), 0))
   endif
-  let unread = a:item.kind ==# 'account' ? s:account_unread(a:item.name) : s:custom_unread(spec)
+  let unread = a:item.kind ==# 'account' ? s:account_unread(a:item.name) : s:bundle_unread(spec)
   return ' ' . s:with_badge(name, unread)
 endfunction
 
@@ -398,14 +398,14 @@ function! s:tick_anim(bufnr) abort
   endfor
 endfunction
 
-" Re-fetches the accounts registered as either a 'custom' entry's own
+" Re-fetches the accounts registered as either a 'bundle' entry's own
 " source account or an 'account' entry's own name (deduplicated),
 " skipping anything already in s:mailboxes_cache, and queues the rest
 " (b:himalaya_account_picker_queue) for s:drain_queue() to start as this
 " buffer's own concurrency limit (goda_himalaya#max_concurrent_requests())
 " allows. Called once per goda_himalaya#account_picker#render().
 "
-" Built as a List, in s:rebuild()'s own display order (custom_mailbox
+" Built as a List, in s:rebuild()'s own display order (bundles
 " entries' own accounts first, then plain account entries), not a
 " Dictionary's own keys() -- NOT insertion-ordered in Vim, confirmed
 " empirically, see goda_himalaya#accounts_registry()'s own doc comment --
@@ -416,7 +416,7 @@ endfunction
 function! s:kick_off_badge_fetches(bufnr) abort
   let seen = {}
   let queue = []
-  for spec in goda_himalaya#custom_mailbox_registry()
+  for spec in goda_himalaya#bundle_registry()
     for src in get(spec, 'sources', [])
       if !has_key(seen, src.account)
         let seen[src.account] = v:true
@@ -575,18 +575,18 @@ function! s:apply_pending_jump(account) abort
 endfunction
 
 " s:rebuild(), but restoring the cursor onto whatever logical item it
-" was on before (by kind/name, a realmailbox's own parent account name
+" was on before (by kind/name, a real mailbox's own parent account name
 " too) rather than leaving it whatever s:rebuild()'s own %delete+append
 " happens to land on, since an async answer can rebuild the buffer
 " under the cursor at any time.
 function! s:rebuild_preserving_cursor() abort
   let cur = goda_himalaya#account_picker#current()
-  let parent = !empty(cur) && cur.kind ==# 'realmailbox' ? s:parent_account_name_at_cursor() : ''
+  let parent = !empty(cur) && cur.kind ==# 'mailbox' ? s:parent_account_name_at_cursor() : ''
   call s:rebuild()
   if empty(cur)
     return
   endif
-  if cur.kind ==# 'realmailbox'
+  if cur.kind ==# 'mailbox'
     call s:go_to_entry(parent, 'account')
     " s:try_jump_to_child(), not the public goda_himalaya#account_picker#jump_to_child():
     " that one's own "not found yet" fallback OVERWRITES
@@ -597,7 +597,7 @@ function! s:rebuild_preserving_cursor() abort
     " from. Discards the found/not-found result: if the child is not
     " there right now, there is nothing better to do than leave the
     " cursor on the parent account entry, same as the "no particular
-    " realmailbox child" branch below already does for every other
+    " real mailbox child" branch below already does for every other
     " kind of item.
     call s:try_jump_to_child(parent, cur.name)
   else
@@ -689,7 +689,7 @@ function! s:try_jump_to_child(account, mailbox) abort
     if it.depth <=# 0
       break
     endif
-    if it.kind ==# 'realmailbox' && tolower(it.name) ==# tolower(a:mailbox)
+    if it.kind ==# 'mailbox' && tolower(it.name) ==# tolower(a:mailbox)
       call goda_himalaya#popup#goto(idx)
       return v:true
     endif
@@ -706,7 +706,7 @@ endfunction
 " registered account's own fetch, but goda_himalaya#max_concurrent_requests()
 " caps how many run at once, so an account can still be waiting its
 " turn when this runs -- e.g. right after expand(), or
-" goda_himalaya#account_picker#render()'s own default_mailbox handling, both of
+" goda_himalaya#account_picker#render()'s own default_list handling, both of
 " which call this immediately, with no wait of their own), there is
 " nothing to find YET: remembers {account}/{mailbox} instead
 " (b:himalaya_account_picker_pending_jump), and goda_himalaya#account_picker#_mailboxes_loaded()
@@ -715,7 +715,7 @@ endfunction
 function! goda_himalaya#account_picker#jump_to_child(mailbox) abort
   let item = goda_himalaya#account_picker#current()
   let account = !empty(item) && item.kind ==# 'account' ? item.name
-        \ : !empty(item) && item.kind ==# 'realmailbox' ? s:parent_account_name_at_cursor()
+        \ : !empty(item) && item.kind ==# 'mailbox' ? s:parent_account_name_at_cursor()
         \ : ''
   if empty(account)
     return
@@ -745,14 +745,13 @@ function! s:go_to_entry(name, kind) abort
   endif
 endfunction
 
-" Positions the cursor per goda_himalaya#config()'s own default_mailbox (see
-" the file header): 2 elements [{account}, {mailbox}] expand {account}
-" first and move onto that child; 1 element [{name}] just moves onto
-" that custom_mailbox entry. No-op (the cursor lands on the first item,
+" Positions the cursor per goda_himalaya#config()'s own default_list (see
+" the file header): a mailbox expands {account} first and moves onto
+" that child; a bundle just moves onto it. No-op (the cursor lands on the first item,
 " line 2 -- line 1 is the title, see autoload/goda_himalaya/popup.vim) if
 " none is configured, or it names something no longer there.
 function! s:go_to_default() abort
-  let default = goda_himalaya#default_mailbox()
+  let default = goda_himalaya#default_list()
   " Set upfront rather than only on the "nothing configured" path: the
   " cursor otherwise simply stays wherever s:rebuild()'s own %delete +
   " append + $delete left it (its last line, not line 1/2) if {default}
@@ -762,18 +761,18 @@ function! s:go_to_default() abort
   if empty(default)
     return
   endif
-  if len(default) >= 2
-    let account = default[0]
+  if has_key(default, 'account')
+    let account = default.account
     call s:go_to_entry(account, 'account')
     if !get(b:himalaya_account_picker_expanded, account, v:false)
       let b:himalaya_account_picker_expanded[account] = v:true
       call s:rebuild()
       call s:go_to_entry(account, 'account')
     endif
-    call goda_himalaya#account_picker#jump_to_child(default[1])
+    call goda_himalaya#account_picker#jump_to_child(default.mailbox)
     return
   endif
-  call s:go_to_entry(default[0], 'custom')
+  call s:go_to_entry(default.bundle, 'bundle')
 endfunction
 
 " The 0-based index of the first b:himalaya_account_picker_items entry {pred}
@@ -798,17 +797,17 @@ endfunction
 
 " Acts on the item under the cursor: a real-mailbox child opens that
 " (account, mailbox) pair directly (see goda_himalaya#account_picker#open_mailbox());
-" an account or custom_mailbox entry runs its own {default_action} if
+" an account or bundle runs its own {default_action} if
 " it has one (see goda_himalaya#accounts_registry()/
-" goda_himalaya#custom_mailbox_registry()), or else expands it (an account
-" entry) or opens its merged view (a custom_mailbox entry, see
+" goda_himalaya#bundle_registry()), or else expands it (an account
+" entry) or opens its merged view (a bundle, see
 " goda_himalaya#account_picker#open_entry()).
 function! goda_himalaya#account_picker#select() abort
   let item = goda_himalaya#account_picker#current()
   if empty(item)
     return
   endif
-  if item.kind ==# 'realmailbox'
+  if item.kind ==# 'mailbox'
     call goda_himalaya#account_picker#open_mailbox(item.account, item.name)
     return
   endif
@@ -821,7 +820,7 @@ function! goda_himalaya#account_picker#select() abort
     endif
     return
   endif
-  let spec = goda_himalaya#custom_mailbox_spec(item.name)
+  let spec = goda_himalaya#bundle_spec(item.name)
   if has_key(spec, 'default_action')
     call spec.default_action()
   else
@@ -830,11 +829,11 @@ function! goda_himalaya#account_picker#select() abort
 endfunction
 
 " Closes the account picker window, returns to its own anchor window (see the
-" file header), and opens custom_mailbox entry {name}'s own merged view
-" there (see goda-himalaya-mailbox).
+" file header), and opens bundle {name}'s own merged view
+" there (see goda-himalaya-bundle).
 function! goda_himalaya#account_picker#open_entry(name) abort
   let name = a:name
-  call s:open_and_close('goda-himalaya-mailbox' . "\x01" . name, {-> goda_himalaya#mailbox#open(name)})
+  call s:open_and_close('goda-himalaya-bundle' . "\x01" . name, {-> goda_himalaya#bundle#open(name)})
 endfunction
 
 " Closes the account picker window, returns to its own anchor window, and
@@ -848,8 +847,8 @@ endfunction
 
 " Closes the account picker window, returns to the anchor window, and calls
 " {opener} (a func() with no arguments) there. First drops whatever is
-" staged (see goda-himalaya-envelope/goda-himalaya-mailbox's own b:himalaya_staged)
-" in whichever goda-himalaya-envelope/goda-himalaya-mailbox buffer the anchor
+" staged (see goda-himalaya-envelope/goda-himalaya-bundle's own b:himalaya_staged)
+" in whichever goda-himalaya-envelope/goda-himalaya-bundle buffer the anchor
 " window currently shows, before {opener} replaces it with the one just
 " selected here -- UNLESS {target_key} (s:anchor_key()'s own shape)
 " already matches what the anchor is currently showing: re-selecting
@@ -873,7 +872,7 @@ function! s:open_and_close(target_key, opener) abort
     " a:opener() is about to swap this window's own buffer out from
     " under it (:edit, not :bwipeout -- the old one just goes hidden,
     " never wiped), so neither ftplugin/goda-himalaya-envelope.vim's nor
-    " autoload/goda_himalaya/mailbox.vim's own BufWipeout/BufDelete autocmd
+    " autoload/goda_himalaya/bundle.vim's own BufWipeout/BufDelete autocmd
     " fires here at all. Without this, a preview or search attached to
     " the OLD buffer (that state lives on the list buffer itself, see
     " preview.vim's/search.vim's own doc comments) would keep showing
@@ -886,12 +885,12 @@ function! s:open_and_close(target_key, opener) abort
   call a:opener()
 endfunction
 
-" The anchor window's own current goda-himalaya-envelope/goda-himalaya-mailbox
+" The anchor window's own current goda-himalaya-envelope/goda-himalaya-bundle
 " identity, in the same shape goda_himalaya#account_picker#open_entry()/
 " open_mailbox() build {target_key} in -- '' if it is showing neither.
 function! s:anchor_key() abort
-  if &filetype ==# 'goda-himalaya-mailbox'
-    return 'goda-himalaya-mailbox' . "\x01" . get(b:, 'himalaya_mailbox_name', '')
+  if &filetype ==# 'goda-himalaya-bundle'
+    return 'goda-himalaya-bundle' . "\x01" . get(b:, 'himalaya_bundle_name', '')
   elseif &filetype ==# 'goda-himalaya-envelope'
     return 'goda-himalaya-envelope' . "\x01" . get(b:, 'himalaya_account', '') . "\x01" . get(b:, 'himalaya_mailbox', '')
   endif
@@ -901,7 +900,7 @@ endfunction
 function! s:clear_staged_in_anchor() abort
   if &filetype ==# 'goda-himalaya-envelope'
     call goda_himalaya#envelope#clear_staged()
-  elseif &filetype ==# 'goda-himalaya-mailbox'
-    call goda_himalaya#mailbox#clear_staged()
+  elseif &filetype ==# 'goda-himalaya-bundle'
+    call goda_himalaya#bundle#clear_staged()
   endif
 endfunction

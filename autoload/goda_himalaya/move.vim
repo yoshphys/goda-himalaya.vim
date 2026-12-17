@@ -13,9 +13,9 @@
 " that file's own header for a worked example.
 "
 " This works the same from a goda-himalaya-envelope buffer (one account) and
-" a goda-himalaya-mailbox buffer (its merged view may span several accounts):
+" a goda-himalaya-bundle buffer (its merged view may span several accounts):
 " the caller already knows which one its own current envelope belongs
-" to (goda_himalaya#envelope#current()/goda_himalaya#mailbox#current()), and
+" to (goda_himalaya#envelope#current()/goda_himalaya#bundle#current()), and
 " passes that account in -- this module itself never assumes there is
 " only one.
 

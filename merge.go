@@ -44,8 +44,8 @@ func unified(e himalayacli.Envelope, st *sourceState, i int) UnifiedEnvelope {
 		Source: i, At: at}
 }
 
-// MailboxSource is one (account, mailbox, query) a registered mailbox
-// (see mailboxview.go) merges in: Mailbox empty resolves to that
+// BundleSource is one (account, mailbox, query) a bundle
+// (see bundle.go) merges in: Mailbox empty resolves to that
 // account's own inbox (by role, see inboxMailboxName), Query empty is a
 // plain listing (Envelopes, cached) rather than a search (Search,
 // uncached -- the query language itself is himalaya's own, see
@@ -53,13 +53,13 @@ func unified(e himalayacli.Envelope, st *sourceState, i int) UnifiedEnvelope {
 // of its own on top). PageSize (<= 0: himalaya's own configured
 // default) is resolved Vim-side, once per source, always to this
 // source's own account's own goda_himalaya#account_page_size() (see
-// autoload/goda_himalaya/mailbox.vim) -- the per-request fetch granularity
+// autoload/goda_himalaya/bundle.vim) -- the per-request fetch granularity
 // mergeSources samples/verifies this one source with. It is NOT how
 // many of this source's own envelopes end up in the merged result:
 // that is mergeSources' own {pageSize} parameter below, a single
 // target for the WHOLE merged view, unrelated to any one source's own
 // page size.
-type MailboxSource struct {
+type BundleSource struct {
 	Account  string `json:"account"`
 	Mailbox  string `json:"mailbox"`
 	Query    string `json:"query"`
@@ -67,7 +67,7 @@ type MailboxSource struct {
 }
 
 // defaultMailboxPageSize is mergeSources' own {pageSize} when the
-// caller passes <= 0 (goda_himalaya#mailbox#open()'s own custom_mailbox
+// caller passes <= 0 (goda_himalaya#bundle#open()'s own bundles
 // spec had no "page_size" of its own): matches himalaya's own
 // documented hard fallback (`himalaya envelope search --help`: "25 is
 // the hard fallback"), for the same reason -- some concrete, positive
@@ -77,7 +77,7 @@ type MailboxSource struct {
 // value is ever handed to directly).
 const defaultMailboxPageSize = 25
 
-// sourceState is mergeSources' own working state for one MailboxSource,
+// sourceState is mergeSources' own working state for one BundleSource,
 // carried across however many rounds it takes to either confirm this
 // source's own contribution is complete down to the final threshold,
 // or exhaust it outright. items is this source's own CURRENT
@@ -85,7 +85,7 @@ const defaultMailboxPageSize = 25
 // replaces it wholesale rather than appending to it, see verifySources'
 // own doc comment for why.
 type sourceState struct {
-	src MailboxSource
+	src BundleSource
 	// index is this source's own position in the caller's {sources}, which
 	// travels onto every row it contributes (UnifiedEnvelope.Source).
 	index   int
@@ -177,7 +177,7 @@ type sourceState struct {
 // none of them got there via a genuine error ({failed}) by the time
 // this returns -- i.e. a LATER call with a bigger {pages} could not
 // possibly find anything more, so the Vim side can skip its own next
-// load-more outright (see mailboxViewMoreResult) rather than starting
+// load-more outright (see bundleMoreResult) rather than starting
 // one, only to have it come back and discover that itself one round
 // trip later. Always safe to under-report (false when every source
 // genuinely is exhausted, e.g. right after a {failed} one): the
@@ -192,7 +192,7 @@ type sourceState struct {
 // for any of them -- the one case worth telling the caller about
 // explicitly, rather than letting it render as an unexplained empty
 // list.
-func (p plugin) mergeSources(ctx context.Context, sources []MailboxSource, pages int, pageSize int, refresh bool, limit int) ([]UnifiedEnvelope, bool, string) {
+func (p plugin) mergeSources(ctx context.Context, sources []BundleSource, pages int, pageSize int, refresh bool, limit int) ([]UnifiedEnvelope, bool, string) {
 	if pages < 1 {
 		pages = 1
 	}
@@ -286,7 +286,7 @@ func genuinelyExhausted(states []*sourceState) bool {
 	return true
 }
 
-// mergeError reports what to put in mailboxViewMoreResult's own
+// mergeError reports what to put in bundleMoreResult's own
 // {error}: non-empty ONLY when every single one of {states} ended up
 // {failed} AND NOT ONE of them has any {items} to show either -- a
 // source that failed partway through (fetchRound1Wave: page 1
@@ -295,7 +295,7 @@ func genuinelyExhausted(states []*sourceState) bool {
 // makes the merged result legitimate, partial-but-real data, not a
 // failure worth surfacing. This exists for the one case nothing at
 // all came back usable, which would otherwise render as a silent,
-// unexplained empty list (see mailboxViewMoreResult's own doc
+// unexplained empty list (see bundleMoreResult's own doc
 // comment). {errMsg}, not set by verifySources (see sourceState's own
 // doc comment), is never missing here regardless: a {failed} source
 // with zero items only ever got there via
@@ -316,7 +316,7 @@ func mergeError(states []*sourceState) string {
 }
 
 // resolveMailboxes resolves every one of {states}' own empty Mailbox
-// (see MailboxSource's own doc comment: "" asks for that account's own
+// (see BundleSource's own doc comment: "" asks for that account's own
 // inbox) concurrently, at most {limit} at a time -- the same
 // concurrency limit everything else in mergeSources gets, so a merged
 // view whose sources are all named by account alone (no explicit
@@ -499,8 +499,8 @@ func drainSearchUpTo(search func(page int) ([]himalayacli.Envelope, error), maxP
 // else an uncached search (same as goda_himalaya#search()) -- a query's
 // results depend on more than just (account, mailbox, page), so they do
 // not fit that cache key. Either way, at {src.PageSize} (see
-// MailboxSource's own doc comment).
-func (p plugin) sourcePage(ctx context.Context, src MailboxSource, mailbox string, page int) ([]himalayacli.Envelope, error) {
+// BundleSource's own doc comment).
+func (p plugin) sourcePage(ctx context.Context, src BundleSource, mailbox string, page int) ([]himalayacli.Envelope, error) {
 	if src.Query == "" {
 		// refresh always false: a refreshed source's own cache entries
 		// for {mailbox} were already invalidated once, by mergeSources
@@ -688,7 +688,7 @@ func envelopeTime(s string) time.Time {
 // Plain-listing sources have their cached pages dropped first: new mail
 // shifts every page boundary below it, so what is cached for them is
 // exactly what must not be believed here.
-func (p plugin) fetchNewSince(ctx context.Context, sources []MailboxSource, held [][]string, complete bool, since string, maxPages, limit int) ([]UnifiedEnvelope, []string, []string, string) {
+func (p plugin) fetchNewSince(ctx context.Context, sources []BundleSource, held [][]string, complete bool, since string, maxPages, limit int) ([]UnifiedEnvelope, []string, []string, string) {
 	if maxPages < 1 {
 		maxPages = 1
 	}

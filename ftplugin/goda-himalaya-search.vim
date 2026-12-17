@@ -4,7 +4,7 @@
 " not a real path, so :w/:wa always fail on it (E212) and a plain :qa
 " with it still modified fails too (E162) -- nofile is this plugin's
 " own usual way of saying "there is nothing here :w could ever mean"
-" (see ftplugin/goda-himalaya-envelope.vim/goda-himalaya-mailbox.vim), same as
+" (see ftplugin/goda-himalaya-envelope.vim/goda-himalaya-bundle.vim), same as
 " this form's own q mapping already uses :close! rather than :close
 " for the equivalent reason (the user's own config binds "q" the same way).
 " No keymaps here otherwise: bind goda_himalaya#search#submit() yourself.

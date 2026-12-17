@@ -254,14 +254,14 @@ func TestGenuinelyExhaustedTrueForEmptyStates(t *testing.T) {
 	}
 }
 
-// The actual bug this guards against: mailboxViewMoreResult's own
+// The actual bug this guards against: bundleMoreResult's own
 // {error} must be non-empty when every source failed outright with
 // nothing to show, or the Vim side renders this as a silent,
 // unexplained empty list instead of telling the user anything failed.
 func TestMergeErrorNonEmptyWhenEveryStateFailedWithNoItems(t *testing.T) {
 	states := []*sourceState{
-		{src: MailboxSource{Account: "a", Mailbox: "Inbox"}, failed: true, errMsg: "network unreachable"},
-		{src: MailboxSource{Account: "b", Mailbox: "Inbox"}, failed: true, errMsg: "timed out"},
+		{src: BundleSource{Account: "a", Mailbox: "Inbox"}, failed: true, errMsg: "network unreachable"},
+		{src: BundleSource{Account: "b", Mailbox: "Inbox"}, failed: true, errMsg: "timed out"},
 	}
 	got := mergeError(states)
 	if got == "" {
@@ -275,7 +275,7 @@ func TestMergeErrorNonEmptyWhenEveryStateFailedWithNoItems(t *testing.T) {
 
 func TestMergeErrorEmptyWhenOneSourceHealthy(t *testing.T) {
 	states := []*sourceState{
-		{src: MailboxSource{Account: "a", Mailbox: "Inbox"}, failed: true, errMsg: "network unreachable"},
+		{src: BundleSource{Account: "a", Mailbox: "Inbox"}, failed: true, errMsg: "network unreachable"},
 		{exhausted: true}, // healthy, just genuinely empty
 	}
 	if got := mergeError(states); got != "" {
