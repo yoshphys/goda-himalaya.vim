@@ -257,6 +257,12 @@ function! goda_himalaya#account_spec(name) abort
   return s:find_by_name(s:config.accounts, a:name)
 endfunction
 
+" How account {name} is shown to the user: its registry entry's
+" display_name, or {name} itself when it has none (or is not registered).
+function! goda_himalaya#account_label(name) abort
+  return get(goda_himalaya#account_spec(a:name), 'display_name', a:name)
+endfunction
+
 " goda_himalaya#custom_mailbox_registry()'s own analogue of
 " goda_himalaya#accounts_registry()'s own doc comment above.
 function! goda_himalaya#custom_mailbox_registry() abort

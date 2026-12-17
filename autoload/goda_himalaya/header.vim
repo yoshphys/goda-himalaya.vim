@@ -1,9 +1,26 @@
-" The header line every buffer of this plugin carries as its line 1: a
-" tag saying what the buffer is (" work/INBOX ", " Account picker ", ...),
-" then, while something runs in the background for that buffer, an
-" animated " {frame} {label}" after it.
+" The header every buffer of this plugin carries: a tag saying what the
+" buffer is (" work/INBOX ", " Account picker ", ...), then, while something
+" runs in the background for that buffer, an animated " {frame} {label}"
+" after it.
 "
-" Only the tag is buffer TEXT. The status after it is virtual text (an
+" Where it is drawn is g:goda_himalaya#header, read once, the first time
+" any header is drawn:
+"   'winbar'  the window's 'winbar' (Neovim only; the default there): stays
+"             at the top of the window however the buffer scrolls. Set
+"             only on windows showing one of these buffers, and taken off
+"             again when such a window moves on to another buffer.
+"   'buffer'  line 1 of the buffer itself (the default on Vim, which has no
+"             'winbar'; also what 'winbar' falls back to there). Scrolls
+"             with the buffer.
+"   'none'    nowhere: for drawing it yourself, through
+"             goda_himalaya#header#winbar(), in a winbar or statusline
+"             plugin of your own.
+" A buffer's content starts below the header in 'buffer' mode and on line
+" 1 otherwise: goda_himalaya#header#lines() says which, and is the one place
+" every row/line mapping takes the offset from.
+"
+" The rest of this comment is about 'buffer' mode. Only the tag is buffer
+" TEXT. The status after it is virtual text (an
 " extmark on Neovim, a text property on Vim), so animating it never
 " touches the buffer itself: no 'modifiable' juggling, nothing on the undo
 " list of an editable buffer such as a compose one, and the cursor and
@@ -26,14 +43,28 @@
 " sign, which this pairs with a window-local 'signcolumn' of "no", since a
 " placed sign otherwise opens the sign column even with no text of its own.
 "
-" A buffer's own code keeps the header on line 1 and its own content from
-" line 2 on; goda_himalaya#header#replace() is the usual way to draw both.
-" Each list kind maps its rows to lines through goda_himalaya#header#lines(),
-" the one place the offset lives.
+" goda_himalaya#header#replace() is the usual way to draw a buffer's content
+" and header together, whatever the mode.
 
-" How many lines the header takes at the top of a buffer.
+" Where headers are drawn: 'winbar', 'buffer' or 'none' (see above).
+function! goda_himalaya#header#mode() abort
+  if !exists('s:mode')
+    let mode = get(g:, 'goda_himalaya#header', exists('+winbar') ? 'winbar' : 'buffer')
+    if index(['winbar', 'buffer', 'none'], mode) < 0
+      echomsg printf('himalaya: g:goda_himalaya#header: unknown mode %s, using the default', string(mode))
+      let mode = exists('+winbar') ? 'winbar' : 'buffer'
+    elseif mode ==# 'winbar' && !exists('+winbar')
+      let mode = 'buffer'
+    endif
+    let s:mode = mode
+  endif
+  return s:mode
+endfunction
+
+" How many lines the header takes at the top of a buffer: 1 in 'buffer'
+" mode, 0 otherwise.
 function! goda_himalaya#header#lines() abort
-  return 1
+  return goda_himalaya#header#mode() ==# 'buffer' ? 1 : 0
 endfunction
 
 let s:ns = has('nvim') ? nvim_create_namespace('goda_himalaya_header') : 0
@@ -97,36 +128,50 @@ function! goda_himalaya#header#tag(bufnr) abort
   return getbufvar(a:bufnr, 'himalaya_header_tag', '')
 endfunction
 
-" The text line 1 of a buffer tagged {tag} holds.
+" The text a header tagged {tag} shows (line 1's whole text, in 'buffer'
+" mode).
 function! goda_himalaya#header#text(tag) abort
   return ' ' . a:tag . ' '
 endfunction
 
-" Sets {bufnr}'s tag and redraws its header. Does not add a line: line 1
-" is overwritten, so a buffer that has no header yet should be drawn with
-" goda_himalaya#header#replace() instead.
+" Whether {bufnr}'s header already shows {tag}.
+function! goda_himalaya#header#shows(bufnr, tag) abort
+  if goda_himalaya#header#tag(a:bufnr) !=# a:tag
+    return v:false
+  endif
+  return goda_himalaya#header#mode() !=# 'buffer'
+        \ || get(getbufline(a:bufnr, 1), 0, v:null) is# goda_himalaya#header#text(a:tag)
+endfunction
+
+" Sets {bufnr}'s tag and redraws its header. In 'buffer' mode it does not
+" add a line: line 1 is overwritten, so a buffer that has no header yet
+" should be drawn with goda_himalaya#header#replace() instead.
 function! goda_himalaya#header#set(bufnr, tag) abort
   call setbufvar(a:bufnr, 'himalaya_header_tag', a:tag)
-  call s:write_line(a:bufnr)
+  if goda_himalaya#header#mode() ==# 'buffer'
+    call s:write_line(a:bufnr)
+  endif
   call goda_himalaya#header#draw(a:bufnr)
 endfunction
 
-" Replaces {bufnr}'s whole text with its header followed by {lines}, and
-" leaves 'modifiable' and 'modified' as they were. For the buffers this
-" plugin draws programmatically; an editable one (compose) keeps its own
-" text and only ever gets goda_himalaya#header#set().
+" Replaces {bufnr}'s whole text with its header (in 'buffer' mode)
+" followed by {lines}, and leaves 'modifiable' and 'modified' as they were.
 function! goda_himalaya#header#replace(bufnr, lines) abort
   let modifiable = getbufvar(a:bufnr, '&modifiable')
   call setbufvar(a:bufnr, '&modifiable', 1)
   silent! call deletebufline(a:bufnr, 1, '$')
-  call setbufline(a:bufnr, 1,
-        \ [goda_himalaya#header#text(goda_himalaya#header#tag(a:bufnr))] + a:lines)
+  let head = goda_himalaya#header#mode() ==# 'buffer'
+        \ ? [goda_himalaya#header#text(goda_himalaya#header#tag(a:bufnr))] : []
+  let lines = head + a:lines
+  if !empty(lines)
+    call setbufline(a:bufnr, 1, lines)
+  endif
   call setbufvar(a:bufnr, '&modifiable', modifiable)
   call setbufvar(a:bufnr, '&modified', 0)
   call goda_himalaya#header#draw(a:bufnr)
 endfunction
 
-" Line 1's text, if it is not already what the tag says.
+" Line 1's text, if it is not already what the tag says ('buffer' mode).
 function! s:write_line(bufnr) abort
   let text = goda_himalaya#header#text(goda_himalaya#header#tag(a:bufnr))
   if get(getbufline(a:bufnr, 1), 0, v:null) is# text
@@ -140,15 +185,27 @@ function! s:write_line(bufnr) abort
   call setbufvar(a:bufnr, '&modified', modified)
 endfunction
 
-" (Re-)applies the header's highlighting and status to {bufnr}'s line 1.
-" Anything that rewrites the buffer wholesale has to call this afterwards
-" (goda_himalaya#header#replace() does): deleting every line takes the
-" line highlight with it on Neovim.
+" (Re-)draws {bufnr}'s header. In 'buffer' mode, anything that rewrites the
+" buffer wholesale has to call this afterwards (goda_himalaya#header#replace()
+" does): deleting every line takes the line highlight with it on Neovim.
 function! goda_himalaya#header#draw(bufnr) abort
   if !bufexists(a:bufnr)
     return
   endif
   call s:ensure_defined()
+  let mode = goda_himalaya#header#mode()
+  if mode ==# 'winbar'
+    call s:ensure_winbar_autocmds()
+    for winid in win_findbuf(a:bufnr)
+      if getwinvar(winid, '&winbar') !=# s:winbar_expr
+        call setwinvar(winid, '&winbar', s:winbar_expr)
+      endif
+    endfor
+  endif
+  if mode !=# 'buffer'
+    call s:redraw_bars(a:bufnr)
+    return
+  endif
   let tag_len = strlen(goda_himalaya#header#text(goda_himalaya#header#tag(a:bufnr)))
   if has('nvim')
     call nvim_buf_clear_namespace(a:bufnr, s:ns, 0, 1)
@@ -188,6 +245,10 @@ function! goda_himalaya#header#status(bufnr) abort
 endfunction
 
 function! s:draw_status(bufnr) abort
+  if goda_himalaya#header#mode() !=# 'buffer'
+    call s:redraw_bars(a:bufnr)
+    return
+  endif
   let text = goda_himalaya#header#status(a:bufnr)
   if has('nvim')
     " Its own extmark (id 1; the tag's is 2), so that the tag's is not
@@ -281,4 +342,77 @@ function! s:tick(bufnr) abort
   endif
   let s:frames[a:bufnr] = get(s:frames, a:bufnr, 0) + 1
   call s:draw_status(a:bufnr)
+endfunction
+
+" The 'winbar'/'statusline' text for {bufnr}'s header, with its highlight
+" groups: tag, status, then GodaHimalayaHeader filling the rest of the line.
+" '' for a buffer that has no header. {bufnr} defaults to the buffer of the
+" window the bar is being drawn for (g:statusline_winid), so that this can
+" be used as is in a bar expression of your own:
+"   set winbar=%{%goda_himalaya#header#winbar()%}
+" or as a component of a winbar or statusline plugin. In 'none' mode
+" nothing else draws the header; the bars are redrawn whenever it changes.
+function! goda_himalaya#header#winbar(bufnr = -1) abort
+  let bufnr = a:bufnr >= 0 ? a:bufnr
+        \ : winbufnr(get(g:, 'statusline_winid', win_getid()))
+  if bufnr < 0 || getbufvar(bufnr, 'himalaya_header_tag', v:null) is v:null
+    return ''
+  endif
+  call s:ensure_defined()
+  let bar = '%#GodaHimalayaHeaderTag#'
+        \ . s:escape(goda_himalaya#header#text(goda_himalaya#header#tag(bufnr)))
+  let status = goda_himalaya#header#status(bufnr)
+  if !empty(status)
+    let bar .= '%#GodaHimalayaHeaderStatus# ' . s:escape(status) . ' '
+  endif
+  return bar . '%#GodaHimalayaHeader#%='
+endfunction
+
+function! s:escape(text) abort
+  return substitute(a:text, '%', '%%', 'g')
+endfunction
+
+let s:winbar_expr = '%{%goda_himalaya#header#winbar()%}'
+
+" Redraws the bars of the windows showing {bufnr}, where 'winbar'/'none'
+" mode draws (or lets you draw) its header.
+function! s:redraw_bars(bufnr) abort
+  let wins = win_findbuf(a:bufnr)
+  if empty(wins)
+    return
+  endif
+  if exists('*nvim__redraw')
+    for winid in wins
+      call nvim__redraw(#{win: winid, winbar: v:true, statusline: v:true})
+    endfor
+  else
+    redrawstatus!
+  endif
+endfunction
+
+" 'winbar' is a window option, so it stays with the window, not the
+" buffer: a window that moves on to another buffer (or a split off one
+" of these windows) would keep showing it. BufWinEnter puts it on every
+" window one of these buffers comes into, and takes it off a window
+" whose new buffer is not one -- only if it is this plugin's own, so a
+" 'winbar' of anyone else's is left alone.
+function! s:ensure_winbar_autocmds() abort
+  if exists('#goda_himalaya_header_winbar')
+    return
+  endif
+  augroup goda_himalaya_header_winbar
+    autocmd!
+    autocmd BufWinEnter,WinEnter * call s:sync_winbar()
+  augroup END
+endfunction
+
+function! s:sync_winbar() abort
+  if exists('b:himalaya_header_tag')
+    if &l:winbar !=# s:winbar_expr
+      let &l:winbar = s:winbar_expr
+    endif
+  elseif &l:winbar ==# s:winbar_expr
+    " Drops the local value, so that the global one (if any) shows again.
+    set winbar<
+  endif
 endfunction

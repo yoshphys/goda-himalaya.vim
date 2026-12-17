@@ -188,7 +188,7 @@ function! goda_himalaya#mailbox#open(name, pages = 0) abort
       autocmd BufWipeout,BufDelete <buffer> call goda_himalaya#preview#close_for(str2nr(expand('<abuf>')))
     augroup END
   endif
-  if fresh || line('$') < s:first_lnum() || getline(1) !=# goda_himalaya#header#text(s:tag(bufnr('%')))
+  if fresh || line('$') < s:first_lnum() || !goda_himalaya#header#shows(bufnr('%'), s:tag(bufnr('%')))
     call s:draw(bufnr('%'))
   endif
   call goda_himalaya#mailbox#refresh_all()

@@ -18,6 +18,11 @@ let s:root = fnamemodify(resolve(expand('<sfile>:p')), ':h:h')
 execute 'set runtimepath^=' . fnameescape(s:root)
 execute 'set runtimepath^=' . fnameescape(s:root . '/test/rtp')
 filetype plugin on
+" GH_HEADER: the header mode to run under, 'buffer' (default) or 'none'
+" (no header line; 'winbar' draws the same as 'none' in the buffer).
+if !empty($GH_HEADER)
+  let g:goda_himalaya#header = $GH_HEADER
+endif
 
 let s:out = []
 let s:failed = 0
@@ -133,7 +138,7 @@ function! s:case_cursor() abort
         \ s:envelope('o2', 'a', 'INBOX', '2026-01-01T00:00:00Z', 1767225600),
         \ s:envelope('o3', 'a', 'INBOX', '2025-12-31T00:00:00Z', 1767139200)]
   let bufnr = s:open_with(old, v:true)
-  call cursor(3, 1)
+  call cursor(2 + goda_himalaya#header#lines(), 1)
   if get(goda_himalaya#mailbox#current(), 'id', '') !=# 'o2'
     call s:fail('cursor', 'the case did not start on o2')
     call s:cleanup(bufnr)
@@ -147,8 +152,9 @@ function! s:case_cursor() abort
   let here = goda_himalaya#mailbox#current()
   if get(here, 'id', '') !=# 'o2'
     call s:fail('cursor', printf('cursor landed on %s, want o2', string(get(here, 'id', ''))))
-  elseif line('.') != 5
-    call s:fail('cursor', printf('o2 is on line %d, want 5 (header, n1, n2, o1, o2)', line('.')))
+  elseif line('.') != 4 + goda_himalaya#header#lines()
+    call s:fail('cursor', printf('o2 is on line %d, want %d ([header,] n1, n2, o1, o2)',
+          \ line('.'), 4 + goda_himalaya#header#lines()))
   endif
   call s:cleanup(bufnr)
 endfunction

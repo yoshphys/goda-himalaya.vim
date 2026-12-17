@@ -219,6 +219,11 @@ goda_himalaya#account_spec({name})			*goda_himalaya#account_spec()*
 	"name" field, not a dict key -- this list has no keys), or {} if there
 	is none by that name.
 
+goda_himalaya#account_label({name})			*goda_himalaya#account_label()*
+	How account {name} is shown to the user, e.g. in a buffer header: its
+	registry entry's display_name, or {name} itself when it has none (or
+	is not registered).
+
 goda_himalaya#custom_mailbox_registry()		*goda_himalaya#custom_mailbox_registry()*
 	goda_himalaya#config()'s own current custom_mailbox, in registration
 	order (see |goda_himalaya#accounts_registry()|).
@@ -816,9 +821,9 @@ the case.
 Envelope-list buffer				*goda-himalaya-envelope*
 
 One buffer per (account, mailbox), filetype |goda-himalaya-envelope|.
-Line 1 is the header (|goda-himalaya-header|), tagged "{account}/{mailbox}"
-(plus "  search: {query}" while search results are shown); envelope N
-(0-based) is on line N+2.  Envelopes load a page at a time, fetching and
+The header (|goda-himalaya-header|) is tagged "{account}/{mailbox}" (plus
+"  search: {query}" while search results are shown); envelope N (0-based) is
+on line N + 1 + |goda_himalaya#header#lines()|.  Envelopes load a page at a time, fetching and
 appending the next one as the cursor nears the bottom (see
 |g:goda_himalaya#envelope_prefetch_margin|).  Every list request -- opening,
 |goda_himalaya#envelope#refresh_all()|,
@@ -1249,17 +1254,40 @@ goda_himalaya#envelope#actions()			*goda_himalaya#envelope#actions()*
 Draft/compose buffer				*goda-himalaya-compose*
 
 A plain, directly-editable buffer (no $EDITOR shell-out), filetype
-|goda-himalaya-compose|. Line 1 is the buffer header (|goda-himalaya-header|),
+|goda-himalaya-compose|. The buffer header (|goda-himalaya-header|) is
 tagged "New message  {account}", "Reply  {account}/{mailbox}" or "Forward
-{account}/{mailbox}"; the draft starts on line 2.  The header line is ordinary
-text here, left out when the draft is read back as long as it still reads
-exactly as drawn (if it was deleted, every line counts as draft).  Format:
-From:/To:/Cc:/Bcc:/Subject: header lines, a blank line, then the body (From:
-is informational, never read back). A header line starting with a space or
-tab continues the previous one. Addresses are comma-separated; a comma inside
-a quoted name ("Doe, John" <john@example.com>) is kept. Defines no keymaps.
+{account}/{mailbox}", plus "  from: {address}" (the sender, informational,
+never read back) once the draft has loaded.  Defines no keymaps.
 
-The buffer opens at once, showing only its header with "loading..." while
+The buffer holds the draft's values only; the field labels are virtual text
+at the start of each field's line, and the rule above the body a virtual
+line, so none of them can be edited or deleted: >
+	     To: alice@example.com        <- buffer line "alice@example.com"
+	     Cc:                          <- an empty line
+	    Bcc:                          <- an empty line
+	Subject: Re: hello                <- "Re: hello"
+	──────────────────────────        <- no line
+	> quoted...                       <- the body
+<
+Text typed at the start of a field's line goes after its label.  A line
+opened under a field (o, or <CR> in it) continues that field, e.g. a long To
+list over several lines; it is indented to line up with the value.
+Addresses are comma-separated; a comma inside a quoted name ("Doe, John"
+<john@example.com>) is kept.
+
+An edit that would break this structure -- deleting a field's line, joining
+two fields' lines, or, in "buffer" header mode, editing the header line -- is
+undone at once, with a message, joined to the edit's own undo step.
+Deleting the whole body leaves an empty one.  Undo and redo put the labels
+back where they were in that state.  On send or save, the draft is read back
+from where the labels are, in draft.go's own "Name: value" text format.
+
+						*GodaHimalayaDraftLabel*
+						*GodaHimalayaDraftSeparator*
+GodaHimalayaDraftLabel		The field labels.  Linked to Label by default.
+GodaHimalayaDraftSeparator	The rule above the body.  Linked to NonText.
+
+The buffer opens at once, empty, its header saying "loading..." while
 the draft is prepared in the background (a reply's or forward's quote needs
 the source message), and is filled in when that lands -- or says "(could not
 prepare this draft)" if it failed.  Fires |goda-himalaya-events|' own
@@ -1416,9 +1444,9 @@ goda_himalaya#search#submit()			*goda_himalaya#search#submit()*
 Message-read buffer				*goda-himalaya-read*
 
 One buffer per (account, mailbox, id), filetype |goda-himalaya-read|. Shows
-the readable, user-level view (|goda_himalaya#readable()|) by default. Line 1
-is the buffer header (|goda-himalaya-header|), tagged "{account}/{mailbox}"
-(plus "  (raw)" in the detail view); the message starts on line 2.  The
+the readable, user-level view (|goda_himalaya#readable()|) by default. The
+buffer header (|goda-himalaya-header|) is tagged "{account}/{mailbox}" (plus
+"  (raw)" in the detail view).  The
 message is fetched in the background, the header saying "loading..."
 meanwhile ("(could not read this message)" if that fails).  Defines no
 keymaps -- including closing it: bind that to |goda_himalaya#read#close()|,
@@ -1566,7 +1594,7 @@ window instead of a dedicated tab. Defines no keymaps; bind
 open, see |goda_himalaya#preview#active()|) in both goda-himalaya-envelope and
 goda-himalaya-mailbox buffers.
 
-Line 1 of the preview is its buffer header (|goda-himalaya-header|), tagged
+The preview's buffer header (|goda-himalaya-header|) is tagged
 "Preview  {account}/{mailbox}".  A message not cached yet is fetched in the
 background, the header saying "loading..." meanwhile; an answer for an
 envelope the cursor has since left is dropped, and only a successful fetch
@@ -1628,16 +1656,17 @@ goda_himalaya#preview#close_for({bufnr})		*goda_himalaya#preview#close_for()*
 ------------------------------------------------------------------------------
 Buffer header					*goda-himalaya-header*
 
-Line 1 of every buffer this plugin draws -- envelope list, registered
-mailbox, read, preview, compose, search form, finder list and preview, and
-every picker (account, move, flag color, action menu) -- is a header,
-autoload/goda_himalaya/header.vim: a tag saying what the buffer is, then,
-while something runs in the background for that buffer, an animated
-" {frame} {label}" status after it (" (+N)" appended when N more jobs are
-running too; the most recent one is the one named).  Content always starts
-on line 2.
+Every buffer this plugin draws -- envelope list, registered mailbox, read,
+preview, compose, search form, finder list and preview, and every picker
+(account, move, flag color, action menu) -- has a header,
+autoload/goda_himalaya/header.vim: a bold tag saying what the buffer is,
+then, while something runs in the background for that buffer, a dimmed,
+animated " {frame} {label}" status after it (" (+N)" appended when N more
+jobs are running too; the most recent one is the one named).  The whole
+line, including the empty space after the text, has its own background.
 
-Tag per buffer kind:
+Tag per buffer kind ({account} is the account's display_name, see
+|goda_himalaya#account_label()|):
 	envelope list	{account}/{mailbox}, plus "  search: {query}" while
 			search results are shown
 	mailbox		the custom_mailbox entry's display_name (its name
@@ -1646,20 +1675,64 @@ Tag per buffer kind:
 			view
 	preview		Preview  {account}/{mailbox}
 	compose		New message  {account}, Reply  {account}/{mailbox}
-			or Forward  {account}/{mailbox}
+			or Forward  {account}/{mailbox}, plus
+			"  from: {address}" once the draft has loaded
 	search form	Search  {account}/{mailbox}
 	finder list	Finder  {local|global}: {N} matches
 	finder preview	Preview  {account}/{mailbox}
 	pickers		their title ("Account picker", "Move picker",
 			"Flag color", "Actions")
 
-Only the tag " {tag} " is buffer text.  The status is virtual text (an
-extmark on Neovim, a text property on Vim), so animating it never touches
-the buffer, its undo list or the cursor.  The whole line, including the
-empty space after the text, gets a background: on Neovim an extmark's line
-highlight; on Vim a sign's, which is why every window showing one of these
-buffers has 'signcolumn' set to "no".  All of it is buffer-local, so it
-holds in whichever window shows the buffer.
+						*g:goda_himalaya#header*
+Where the header is drawn is g:goda_himalaya#header, read once, the first
+time any header is drawn (so set it before opening any of these buffers):
+
+	"winbar"	The window's 'winbar'.  The default on Neovim.  Stays at
+			the top of the window however far the buffer scrolls.
+			Set only on windows showing one of these buffers, and
+			taken off a window again when it moves on to another
+			buffer (only if it is still this plugin's own: a
+			'winbar' of anyone else's is left alone).  Content starts
+			on line 1.
+	"buffer"	Line 1 of the buffer itself.  The default on Vim, which
+			has no 'winbar' ("winbar" falls back to this there).
+			Scrolls with the buffer.  Content starts on line 2.
+	"none"		Nowhere: for drawing it yourself, through
+			|goda_himalaya#header#winbar()|.  Content starts on line 1.
+
+In "buffer" mode only the tag " {tag} " is buffer text.  The status is
+virtual text (an extmark on Neovim, a text property on Vim), so animating
+it never touches the buffer, its undo list or the cursor.  The line's
+background is an extmark's line highlight on Neovim and a sign's on Vim,
+which is why every window showing one of these buffers has 'signcolumn'
+set to "no" there.
+
+						*goda-himalaya-header-winbar*
+Another plugin that draws 'winbar' (lualine.nvim's winbar sections,
+dropbar.nvim, barbecue.nvim, ...) sets it on every window, this plugin's
+included, and the two then overwrite each other.  Either:
+
+1. Leave this plugin's buffers to it, in the other plugin's own settings.
+   This plugin's filetypes are goda-himalaya-envelope,
+   goda-himalaya-mailbox, goda-himalaya-read, goda-himalaya-preview,
+   goda-himalaya-compose, goda-himalaya-search, goda-himalaya-finder-list,
+   goda-himalaya-finder-preview, goda-himalaya-account-picker,
+   goda-himalaya-destination-picker, goda-himalaya-flag-picker and
+   goda-himalaya-action-picker.  For lualine.nvim: >lua
+	require('lualine').setup({ options = { disabled_filetypes = {
+	  winbar = { 'goda-himalaya-envelope', 'goda-himalaya-mailbox',
+	    'goda-himalaya-read', --[[ and the rest of the list above ]] },
+	} } })
+<
+2. Or set g:goda_himalaya#header to "none" and show
+   |goda_himalaya#header#winbar()| in the other plugin, e.g. as a lualine
+   winbar component: >lua
+	winbar = { lualine_c = { function()
+	  return vim.fn['goda_himalaya#header#winbar']()
+	end } }
+<   The text carries the header's own "%#Group#" highlights; drop them
+   (or not) to suit the other plugin.
+3. Or set it to "buffer".
 
 					*GodaHimalayaHeader*
 					*GodaHimalayaHeaderTag*
@@ -1677,40 +1750,62 @@ GodaHimalayaHeaderStatus
 	GodaHimalayaPopupTitle.  That group is gone: link GodaHimalayaHeader
 	instead.
 
+goda_himalaya#header#winbar([{bufnr}])		*goda_himalaya#header#winbar()*
+	The header of {bufnr} as 'statusline'-format text, with its
+	highlight groups: tag, status, then GodaHimalayaHeader filling the
+	rest of the line ("%=").  '' for a buffer that has no header.
+	{bufnr} defaults to the buffer of the window the bar is being drawn
+	for (|g:statusline_winid|), so this works as is in a bar of your
+	own: >vim
+	set winbar=%{%goda_himalaya#header#winbar()%}
+<	Whenever a header changes (its tag, or its status, every frame
+	while something runs), the bars of the windows showing it are
+	redrawn, in "none" mode too.
+
 The functions below are what this plugin's own buffers use; a caller of
 its own needs them only to build a buffer the same way.
 
+goda_himalaya#header#mode()			*goda_himalaya#header#mode()*
+	The mode in effect: "winbar", "buffer" or "none" (see
+	|g:goda_himalaya#header|).
+
 goda_himalaya#header#lines()			*goda_himalaya#header#lines()*
-	How many lines the header takes at the top of a buffer (1).  The one
-	place that offset lives: row N (0-based) of a list is on line
-	N + 1 + lines().
+	How many lines the header takes at the top of a buffer: 1 in
+	"buffer" mode, 0 otherwise.  The one place that offset lives: row N
+	(0-based) of a list is on line N + 1 + lines().
 
 goda_himalaya#header#tag({bufnr})		*goda_himalaya#header#tag()*
 	The tag {bufnr} carries (b:himalaya_header_tag), as
 	|goda_himalaya#header#set()| last gave it.
 
 goda_himalaya#header#text({tag})		*goda_himalaya#header#text()*
-	The text line 1 of a buffer tagged {tag} holds: " {tag} ".
+	The text a header tagged {tag} shows: " {tag} " (line 1's whole
+	text, in "buffer" mode).
+
+goda_himalaya#header#shows({bufnr}, {tag})	*goda_himalaya#header#shows()*
+	Whether {bufnr}'s header already shows {tag}.
 
 goda_himalaya#header#set({bufnr}, {tag})	*goda_himalaya#header#set()*
-	Sets {bufnr}'s tag and redraws its header, overwriting line 1 (only
-	if its text actually changes) and leaving 'modifiable'/'modified' as
-	they were.  Adds no line: a buffer with no header yet is drawn with
-	|goda_himalaya#header#replace()| instead.
+	Sets {bufnr}'s tag and redraws its header.  In "buffer" mode it
+	overwrites line 1 (only if its text actually changes), leaving
+	'modifiable'/'modified' as they were, and adds no line: a buffer
+	with no header yet is drawn with |goda_himalaya#header#replace()|
+	instead.
 
 goda_himalaya#header#replace({bufnr}, {lines})
 					*goda_himalaya#header#replace()*
-	Replaces {bufnr}'s whole text with its header (its current tag)
-	followed by {lines}, leaves 'modifiable' as it was and 'modified'
-	off, and redraws the header.  For the buffers drawn
+	Replaces {bufnr}'s whole text with its header (in "buffer" mode;
+	its current tag) followed by {lines}, leaves 'modifiable' as it was
+	and 'modified' off, and redraws the header.  For the buffers drawn
 	programmatically; set b:himalaya_header_tag first.
 
 goda_himalaya#header#draw({bufnr})		*goda_himalaya#header#draw()*
-	(Re-)applies the header's highlighting and status to {bufnr}'s line
-	1.  Anything that rewrites the buffer wholesale other than through
-	|goda_himalaya#header#replace()| has to call this afterwards:
-	deleting every line takes the line highlight with it on Neovim.
-	No-op if {bufnr} does not exist.
+	(Re-)draws {bufnr}'s header: in "winbar" mode sets 'winbar' on the
+	windows showing it; in "buffer" mode re-applies the highlighting
+	and status to line 1, which anything that rewrites the buffer
+	wholesale other than through |goda_himalaya#header#replace()| has
+	to call afterwards (deleting every line takes the line highlight
+	with it on Neovim).  No-op if {bufnr} does not exist.
 
 goda_himalaya#header#status({bufnr})		*goda_himalaya#header#status()*
 	What the status after the tag says right now ("{frame} {label}",
@@ -1758,17 +1853,16 @@ Shared popup rendering and window		*goda-himalaya-popup*
 |goda-himalaya-account-picker|, |goda-himalaya-move| and the action menu (and
 anything else built the same way later) share one rendering convention AND one
 window (see |goda_himalaya#popup#open()| below for the latter),
-autoload/goda_himalaya/popup.vim: line 1 of the buffer is always its title,
-never itself an item -- the buffer header every buffer of this plugin
-carries (|goda-himalaya-header|), tagged with that title, so it reads as the
-buffer's own chrome rather than something to select. Callers keep their own
-item list 0-indexed exactly as if line 1 did not exist; the functions below
-are the one place the "+1 line for the title" offset actually lives.
+autoload/goda_himalaya/popup.vim: the title is the buffer header every buffer
+of this plugin carries (|goda-himalaya-header|), never itself an item.
+Callers keep their own item list 0-indexed whether or not the header takes a
+line of the buffer; the functions below are the one place that offset
+(|goda_himalaya#header#lines()|) is applied.
 
 goda_himalaya#popup#render({title}, {lines} [, {empty_placeholder}])
 						*goda_himalaya#popup#render()*
-	(Re-)draws the current buffer: the header tagged {title} on line 1,
-	then {lines} (or [{empty_placeholder}] if empty, default '(none)')
+	(Re-)draws the current buffer: the header tagged {title}, then
+	{lines} (or [{empty_placeholder}] if empty, default '(none)')
 	below it, nomodifiable. A caller deliberately rendering a
 	still-loading, not really-empty list (e.g. |goda_himalaya#move#render()|
 	before its background fetch lands) passes '' here instead, to leave
@@ -1780,8 +1874,8 @@ goda_himalaya#popup#render({title}, {lines} [, {empty_placeholder}])
 
 goda_himalaya#popup#index()				*goda_himalaya#popup#index()*
 	The cursor's own 0-based index into the current buffer's item list
-	(line 2 is index 0, ...), or -1 on the title line itself (line 1) or
-	past the last rendered line.
+	(the first line below the header is index 0, ...), or -1 on the
+	header line itself ("buffer" header mode).
 
 goda_himalaya#popup#item({items})			*goda_himalaya#popup#item()*
 	{items}[|goda_himalaya#popup#index()|], or {} if the cursor is not on
@@ -1990,9 +2084,10 @@ the user's own config, not this plugin: none exists unless configured. A
 single real account's own mailbox is a separate concept,
 |goda_himalaya#accounts_registry()| (see |goda-himalaya-account-picker| for how one
 of those expands into that account's own real mailboxes). One buffer per name,
-bufname goda-himalaya://mailbox/{name}. Line 1 is the buffer header
-(|goda-himalaya-header|), tagged with the entry's display_name (its name when
-it has none); envelope N (0-based) is on line N+2.  Each row carries its own
+bufname goda-himalaya://mailbox/{name}. The buffer header
+(|goda-himalaya-header|) is tagged with the entry's display_name (its name
+when it has none); envelope N (0-based) is on line N + 1 +
+|goda_himalaya#header#lines()|.  Each row carries its own
 {account}/{mailbox}, since rows may come from different sources. Defines no
 keymaps. Fires |goda-himalaya-events|' own GodaHimalaya:EnvelopesListed
 whenever its rows are (re)drawn.

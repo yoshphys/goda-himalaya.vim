@@ -562,7 +562,7 @@ function! s:render_preview_in_context() abort
     redraw
     return
   endif
-  let b:himalaya_header_tag = 'Preview  ' . envelope.account . '/' . envelope.mailbox
+  let b:himalaya_header_tag = 'Preview  ' . goda_himalaya#account_label(envelope.account) . '/' . envelope.mailbox
   let key = envelope.account . "\x01" . envelope.mailbox . "\x01" . envelope.id
   if has_key(t:himalaya_finder_preview_cache, key)
     call s:show_preview(t:himalaya_finder_preview_cache[key])

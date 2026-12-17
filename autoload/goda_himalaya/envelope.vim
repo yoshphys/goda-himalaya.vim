@@ -112,7 +112,7 @@ function! goda_himalaya#envelope#open(account, mailbox) abort
     let b:himalaya_load_shift = 0
     let b:himalaya_loaded = v:false
   endif
-  if fresh || line('$') < s:first_lnum() || getline(1) !=# goda_himalaya#header#text(s:tag(bufnr('%')))
+  if fresh || line('$') < s:first_lnum() || !goda_himalaya#header#shows(bufnr('%'), s:tag(bufnr('%')))
     call s:draw(bufnr('%'))
   endif
   call goda_himalaya#envelope#refresh_all()
@@ -141,7 +141,8 @@ endfunction
 " What {bufnr}'s header says: which account and mailbox it lists, and the
 " query when it is showing a search's results instead.
 function! s:tag(bufnr) abort
-  let tag = getbufvar(a:bufnr, 'himalaya_account') . '/' . getbufvar(a:bufnr, 'himalaya_mailbox')
+  let tag = goda_himalaya#account_label(getbufvar(a:bufnr, 'himalaya_account'))
+        \ . '/' . getbufvar(a:bufnr, 'himalaya_mailbox')
   if getbufvar(a:bufnr, 'himalaya_search_active', v:false)
     let query = getbufvar(a:bufnr, 'himalaya_search_query', '')
     let tag .= empty(query) ? '  (search)' : '  search: ' . query

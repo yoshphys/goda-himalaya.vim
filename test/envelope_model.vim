@@ -4,6 +4,7 @@
 "   vim -u NONE -i NONE -N -es -S test/envelope_model.vim
 "
 " Environment:
+"   GH_HEADER        header mode, 'buffer' (default) or 'none'
 "   GH_MODEL_SEEDS   random runs per configuration (default 25)
 "   GH_MODEL_FIRST   first seed (default 1)
 "   GH_MODEL_REPLAY  a REPLAY=... record printed by a failure; runs only that
@@ -20,6 +21,11 @@ let s:root = fnamemodify(resolve(expand('<sfile>:p')), ':h:h')
 execute 'set runtimepath^=' . fnameescape(s:root)
 execute 'set runtimepath^=' . fnameescape(s:root . '/test/rtp')
 filetype plugin on
+" GH_HEADER: the header mode to run under, 'buffer' (default) or 'none'
+" (no header line; 'winbar' draws the same as 'none' in the buffer).
+if !empty($GH_HEADER)
+  let g:goda_himalaya#header = $GH_HEADER
+endif
 
 " --------------------------------------------------------------------------
 " The mailbox: rows newest first, the way a plain IMAP listing answers
@@ -165,23 +171,27 @@ function! s:audit() abort
     let held[id] = 1
     let s:m.max_held = max([s:m.max_held, str2nr(id)])
   endfor
-  " I2 line 1 is the header, and line N+2 <-> envelopes[N]. Protects every
-  " cursor action: delete, move and open all act on the row the cursor's
-  " LINE NUMBER indexes.
-  if getline(1) !~# '^ model\d\+/INBOX $'
+  " I2 the header (line 1 in 'buffer' mode, h lines), then line N+h+1 <->
+  " envelopes[N]. Protects every cursor action: delete, move and open all
+  " act on the row the cursor's LINE NUMBER indexes.
+  let h = goda_himalaya#header#lines()
+  if goda_himalaya#header#tag(bufnr('%')) !~# '^model\d\+/INBOX$'
+    return 'I2 the header is tagged ' . string(goda_himalaya#header#tag(bufnr('%')))
+  endif
+  if h && getline(1) !~# '^ model\d\+/INBOX $'
     return 'I2 line 1 is not the header: ' . string(getline(1))
   endif
   if empty(ids)
-    if line('$') > 2
+    if line('$') > h + 1
       return printf('I2 empty list drawn as %d lines', line('$'))
     endif
   else
-    if line('$') != len(ids) + 1
+    if line('$') != len(ids) + h
       return printf('I2 %d rows, %d lines', len(ids), line('$'))
     endif
     for k in range(len(ids))
-      if stridx(getline(k + 2), b:himalaya_envelopes[k].subject) < 0
-        return printf('I2 line %d does not show row %s', k + 2, ids[k])
+      if stridx(getline(k + h + 1), b:himalaya_envelopes[k].subject) < 0
+        return printf('I2 line %d does not show row %s', k + h + 1, ids[k])
       endif
     endfor
   endif
@@ -259,13 +269,15 @@ function! s:apply(op) abort
     endfor
   elseif kind ==# 'ldel'
     if !empty(b:himalaya_envelopes)
-      call cursor(2 + a:op[1] % (line('$') - 1), 1)
+      let h = goda_himalaya#header#lines()
+      call cursor(h + 1 + a:op[1] % (line('$') - h), 1)
       call goda_himalaya#envelope#delete_current()
     endif
   elseif kind ==# 'lseen'
     " Toggle seen on a row, the answer landing in the next drain.
     if !empty(b:himalaya_envelopes)
-      call cursor(2 + a:op[1] % (line('$') - 1), 1)
+      let h = goda_himalaya#header#lines()
+      call cursor(h + 1 + a:op[1] % (line('$') - h), 1)
       call goda_himalaya#envelope#toggle_seen()
     endif
   elseif kind ==# 'more'

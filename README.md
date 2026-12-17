@@ -25,16 +25,20 @@ between the Vim and Go sides may still change between releases.
   himalaya-query) sources into one list the same way (e.g. every
   account's inbox at once; nothing of the kind predefined on its own).
 - A read buffer (showing a decoded, user-level view by default, with a
-  raw-detail toggle), and a compose/reply/forward buffer.
+  raw-detail toggle), and a compose/reply/forward buffer whose field
+  labels (`To:`, `Subject:`, ...) are virtual text, so only the values
+  can be edited.
 - A full-screen finder combining Go-side fuzzy matching
   (subject/sender) with a persistent background full-text index of
   message bodies in one live search (triggered manually per mailbox,
   or kept up automatically per account via `auto_index`, including
   following a move/delete into it -- see Known limitations below).
-- Every buffer starts with a header line saying what it shows (e.g.
-  `work/INBOX`) and, while something runs for it, an animated status
-  (`:help goda-himalaya-header`; restyle it by linking
-  `GodaHimalayaHeader`).
+- Every buffer has a header saying what it shows (e.g. `Work/INBOX`)
+  and, while something runs for it, an animated status. On Neovim it is
+  the window's `winbar`, so it stays at the top while the buffer
+  scrolls; on Vim it is the buffer's first line
+  (`:help goda-himalaya-header`, including what to do if another plugin
+  already draws `winbar`; restyle it by linking `GodaHimalayaHeader`).
 
 See `:help goda-himalaya.txt` for the full reference.
 

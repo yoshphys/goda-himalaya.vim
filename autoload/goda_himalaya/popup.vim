@@ -1,13 +1,11 @@
 " Shared rendering for this plugin's "pick one line, see it close"
 " family of buffers (the account picker, the move-target picker, and anything
-" later built the same way): a fixed line 1, {title}, that is never
-" itself an item -- the header every buffer of this plugin carries (see
-" autoload/goda_himalaya/header.vim), so it reads as this buffer's own
-" chrome rather than something to select -- then the real items below
-" it. Callers keep their own item list 0-indexed
-" exactly as if line 1 did not exist; goda_himalaya#popup#index()/item()/
-" goto() below are the one place the "+1 line for the title" offset
-" actually lives.
+" later built the same way): the header every buffer of this plugin
+" carries (see autoload/goda_himalaya/header.vim), tagged {title}, then the
+" real items. Callers keep their own item list 0-indexed whether or not
+" the header takes a line of the buffer ('buffer' mode);
+" goda_himalaya#popup#index()/item()/goto() below are the one place that
+" offset is applied.
 "
 " goda_himalaya#popup#render()/index()/item()/goto() below render into
 " whatever buffer is current; they manage no window of their own, same
@@ -16,13 +14,13 @@
 " shared singleton window THIS family of buffers takes turns occupying
 " (see its own doc comment).
 
-" (Re-)draws the current buffer: {title} on line 1, then {lines} (or
+" (Re-)draws the current buffer: {title} in the header, then {lines} (or
 " [{empty_placeholder}] if empty, default '(none)' -- a caller
 " deliberately rendering a still-loading, not-really-empty list (e.g.
 " the move-target picker before its background fetch lands) passes
-" '' here instead, to leave {title} as the last line rather than assert
-" "there is nothing to pick" while that is still unknown; the header's
-" own "loading..." status says the rest), nomodifiable. Does not move the cursor -- callers position it
+" '' here instead, rather than assert "there is nothing to pick" while that
+" is still unknown; the header's own "loading..." status says the rest),
+" nomodifiable. Does not move the cursor -- callers position it
 " with goda_himalaya#popup#goto() afterward. Clears every match already set
 " in the current window, so that a caller's own matchadd() (the account
 " picker's badges, say) starts from nothing (matchadd()'s own matches are
@@ -37,11 +35,10 @@ function! goda_himalaya#popup#render(title, lines, empty_placeholder = '(none)')
   call clearmatches()
 endfunction
 
-" The cursor's own 0-based index into this buffer's item list (line 2
-" is index 0, ...), or -1 on the title line itself (line 1) or past the
-" last rendered line.
+" The cursor's own 0-based index into this buffer's item list (the line
+" below the header is index 0, ...), or -1 on the header line itself.
 function! goda_himalaya#popup#index() abort
-  let idx = line('.') - 2
+  let idx = line('.') - 1 - goda_himalaya#header#lines()
   return idx >= 0 ? idx : -1
 endfunction
 
@@ -56,7 +53,7 @@ endfunction
 " Moves the cursor onto {idx}'s own line (the inverse of
 " goda_himalaya#popup#index()).
 function! goda_himalaya#popup#goto(idx) abort
-  call cursor(a:idx + 2, 1)
+  call cursor(a:idx + 1 + goda_himalaya#header#lines(), 1)
 endfunction
 
 " All of this plugin's own "pick one line, see it close" buffers (the

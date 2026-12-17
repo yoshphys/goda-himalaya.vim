@@ -193,7 +193,7 @@ function! s:render(list_winid, preview_winid) abort
     call s:set_preview_lines(preview_bufnr, 'Preview', ['(nothing selected)'])
     return
   endif
-  let tag = 'Preview  ' . target.account . '/' . target.mailbox
+  let tag = 'Preview  ' . goda_himalaya#account_label(target.account) . '/' . target.mailbox
   let list_bufnr = winbufnr(a:list_winid)
   let key = target.account . "\x01" . target.mailbox . "\x01" . target.envelope.id
   let cache = getbufvar(list_bufnr, 'himalaya_preview_cache', {})

@@ -105,7 +105,8 @@ endfunction
 " What {bufnr}'s header says: the message's account/mailbox, and which
 " view it is in when not the readable one.
 function! s:tag(bufnr) abort
-  return getbufvar(a:bufnr, 'himalaya_account') . '/' . getbufvar(a:bufnr, 'himalaya_mailbox')
+  return goda_himalaya#account_label(getbufvar(a:bufnr, 'himalaya_account'))
+        \ . '/' . getbufvar(a:bufnr, 'himalaya_mailbox')
         \ . (getbufvar(a:bufnr, 'himalaya_read_detail', v:false) ? '  (raw)' : '')
 endfunction
 

@@ -191,7 +191,7 @@ function! goda_himalaya#search#render(account, mailbox, target) abort
   call setbufvar(target_bufnr, 'himalaya_search_winid', win_getid())
   " Line 1 is the header (autoload/goda_himalaya/header.vim), the fields
   " below it. No colon in the tag: build_query() reads every "label:" line.
-  let b:himalaya_header_tag = 'Search  ' . a:account . '/' . a:mailbox
+  let b:himalaya_header_tag = 'Search  ' . goda_himalaya#account_label(a:account) . '/' . a:mailbox
   if !same_context
     " Every line replaced, not just the fields' own: any further ones (e.g.
     " the user appended one by hand) would sit below the form otherwise.
