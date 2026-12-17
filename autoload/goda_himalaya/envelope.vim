@@ -5,7 +5,7 @@
 " Envelopes are loaded a page (goda_himalaya#list()'s own pagination) at a
 " time and appended to the buffer as the cursor nears the bottom (see
 " goda_himalaya#envelope#maybe_load_more(),
-" g:goda_himalaya#envelope_prefetch_margin) rather than all at once, so
+" goda_himalaya#config()'s envelope_prefetch_margin) rather than all at once, so
 " opening a large mailbox stays cheap. That fetch itself runs in the
 " background, so Vim does not block while it runs, the header (line 1,
 " autoload/goda_himalaya/header.vim) saying "loading more..." meanwhile.
@@ -313,7 +313,7 @@ endfunction
 " what was page 2, which this buffer would then be missing outright).
 "
 " Says so when nothing arrived. When that first row cannot be found within
-" g:goda_himalaya#fetch_new_mail_max_pages (default 10) -- moved, deleted
+" goda_himalaya#config()'s fetch_new_mail_max_pages (default 10) -- moved, deleted
 " or expunged from another client, so there is no boundary to stop at --
 " there is nothing to prepend onto and goda_himalaya#envelope#refresh_all()
 " takes over instead. That cap is also what stops this paging forever.
@@ -336,7 +336,7 @@ function! goda_himalaya#envelope#fetch_new_mail() abort
     return
   endif
   let st = #{bufnr: bufnr, page: 1, arrived: [],
-        \ cap: max([1, get(g:, 'goda_himalaya#fetch_new_mail_max_pages', 10)]),
+        \ cap: max([1, goda_himalaya#option('fetch_new_mail_max_pages')]),
         \ requestId: s:begin_list_request(bufnr, 'fetching new mail...')}
   call s:list_page(st, function('s:new_mail_page'))
 endfunction
@@ -602,7 +602,7 @@ endfunction
 
 " Starts (in the background, see goda_himalaya#list_more(); Vim does not
 " block while it runs) a fetch of the next not-yet-loaded page once the
-" cursor comes within g:goda_himalaya#envelope_prefetch_margin (default 5)
+" cursor comes within goda_himalaya#config()'s envelope_prefetch_margin (default 5)
 " lines of the end of what is loaded, saying "loading more..." in the
 " header meanwhile. No-op if there is no more, any list request is already
 " underway (a refresh landing would make this one's window meaningless),
@@ -616,7 +616,7 @@ function! goda_himalaya#envelope#maybe_load_more() abort
         \ || s:list_request_running(bufnr('%'))
     return
   endif
-  if line('$') - line('.') > get(g:, 'goda_himalaya#envelope_prefetch_margin', 5)
+  if line('$') - line('.') > goda_himalaya#option('envelope_prefetch_margin')
     return
   endif
   let bufnr = bufnr('%')
@@ -634,7 +634,7 @@ endfunction
 
 " Starts warming the Go side's own message-body cache (see
 " goda_himalaya#prefetch_read(), cache.go's own bodyCache), in the
-" background, for every envelope within g:goda_himalaya#read_prefetch_radius
+" background, for every envelope within goda_himalaya#config()'s read_prefetch_radius
 " (default 3) lines of the cursor not already warmed over this buffer's
 " own lifetime (b:himalaya_prefetched) -- so that e.g. goda-himalaya-preview
 " opening on one of them finds it already fetched rather than paying
@@ -648,7 +648,7 @@ function! goda_himalaya#envelope#maybe_prefetch_body() abort
   if &filetype !=# 'goda-himalaya-envelope' || !exists('b:himalaya_envelopes')
     return
   endif
-  let radius = get(g:, 'goda_himalaya#read_prefetch_radius', 3)
+  let radius = goda_himalaya#option('read_prefetch_radius')
   if radius <= 0
     return
   endif

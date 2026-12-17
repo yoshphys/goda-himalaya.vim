@@ -21,7 +21,7 @@ filetype plugin on
 " GH_HEADER: the header mode to run under, 'buffer' (default) or 'none'
 " (no header line; 'winbar' draws the same as 'none' in the buffer).
 if !empty($GH_HEADER)
-  let g:goda_himalaya#header = $GH_HEADER
+  call goda_himalaya#config(#{header: $GH_HEADER})
 endif
 
 let s:out = []

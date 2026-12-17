@@ -33,6 +33,12 @@ let s:config = #{
       \ max_concurrent_requests: 1,
       \ sender_width: 24,
       \ account_width: 12,
+      \ header: exists('+winbar') ? 'winbar' : 'buffer',
+      \ preview_split: 'below',
+      \ envelope_prefetch_margin: 5,
+      \ mailbox_load_more_lines: 5,
+      \ fetch_new_mail_max_pages: 10,
+      \ read_prefetch_radius: 3,
       \ }
 
 " (Re-)configures this plugin. {opts} is merged into whatever was set
@@ -163,6 +169,27 @@ let s:config = #{
 "                     no such column (every row there is already known
 "                     to be the same one mailbox), so this does not
 "                     apply there.
+"   header            (default "winbar" on Neovim, "buffer" on Vim) Where
+"                     every buffer's header is drawn: "winbar", "buffer"
+"                     or "none" (see autoload/goda_himalaya/header.vim).
+"                     Read once, when the first header is drawn: set it
+"                     before opening any of this plugin's buffers.
+"   preview_split     (default "below") Which side of a list window a
+"                     fresh preview opens on: "below", "above", "left"
+"                     or "right" (see autoload/goda_himalaya/preview.vim).
+"   envelope_prefetch_margin (default 5) How close (in lines) to the end
+"                     of an envelope list the cursor gets before its next
+"                     page is fetched.
+"   mailbox_load_more_lines (default 5) The same, for a registered
+"                     mailbox's merged view.
+"   fetch_new_mail_max_pages (default 10) How many pages fetching new
+"                     mail looks through for the list's first row before
+"                     giving up and refreshing the whole list instead.
+"   read_prefetch_radius (default 3) How many envelopes on each side of
+"                     the cursor have their message read ahead in the
+"                     background.
+" Unknown keys, and a header value that is none of the three, are warned
+" about and ignored.
 " s:config.index_dir, resolved to an absolute path (the Go side's own
 " fulltext.Store refuses a relative one outright -- see its own doc
 " comment -- rather than risk resolving against whatever its process'
@@ -181,7 +208,23 @@ endfunction
 " startup, logging into every configured IMAP account whether this
 " session ever actually opens mail or not.
 function! goda_himalaya#config(opts) abort
-  call extend(s:config, a:opts)
+  let opts = copy(a:opts)
+  for key in keys(opts)
+    if !has_key(s:config, key)
+      call s:warn(printf('goda_himalaya#config(): unknown key %s, ignored', string(key)))
+      call remove(opts, key)
+    endif
+  endfor
+  if has_key(opts, 'header')
+    if index(['winbar', 'buffer', 'none'], opts.header) < 0
+      call s:warn(printf('goda_himalaya#config(): header must be "winbar", "buffer" or "none", not %s; ignored',
+            \ string(opts.header)))
+      call remove(opts, 'header')
+    elseif goda_himalaya#header#fixed() && opts.header !=# goda_himalaya#header#mode()
+      call s:warn('goda_himalaya#config(): header takes effect from the next start of Vim')
+    endif
+  endif
+  call extend(s:config, opts)
   if exists('*goda#is_running') && goda#is_running('himalaya')
     call s:request_ok('fulltextIndexDir', s:fulltext_index_dir())
   endif
@@ -253,6 +296,17 @@ endfunction
 " goda_himalaya#accounts_registry()'s own entry named {name} (its own
 " "name" field, not a dict key -- this list has no keys), or {} if
 " there is none by that name.
+" The current value of goda_himalaya#config()'s own option {name}.
+function! goda_himalaya#option(name) abort
+  return s:config[a:name]
+endfunction
+
+function! s:warn(message) abort
+  echohl WarningMsg
+  echomsg 'himalaya: ' . a:message
+  echohl None
+endfunction
+
 function! goda_himalaya#account_spec(name) abort
   return s:find_by_name(s:config.accounts, a:name)
 endfunction
@@ -957,7 +1011,7 @@ endfunction
 " background warming. See autoload/goda_himalaya/envelope.vim's own
 " maybe_prefetch_body()/autoload/goda_himalaya/mailbox.vim's own
 " s:maybe_prefetch_body() for who calls this and when
-" (g:goda_himalaya#read_prefetch_radius).
+" (goda_himalaya#config()'s read_prefetch_radius).
 function! goda_himalaya#prefetch_read(items) abort
   try
     call goda#notify('himalaya', 'prefetchRead', a:items)

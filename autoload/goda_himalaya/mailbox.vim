@@ -52,7 +52,7 @@
 " already drawn stay on screen and usable meanwhile, and are replaced only
 " when the answer lands. Rows start at line 2 (s:lnum()/s:idx()).
 "
-" g:goda_himalaya#mailbox_load_more_lines: how close (in lines) the cursor
+" goda_himalaya#config()'s mailbox_load_more_lines: how close (in lines) the cursor
 " must get to the last loaded row before more is fetched automatically
 " (default 5).
 "
@@ -174,7 +174,7 @@ function! goda_himalaya#mailbox#open(name, pages = 0) abort
       autocmd CursorMoved <buffer> call goda_himalaya#preview#schedule()
       " Warms the message-body cache for whatever is nearby (see
       " s:maybe_prefetch_body()); a no-op once
-      " g:goda_himalaya#read_prefetch_radius is 0 or below, or everything
+      " goda_himalaya#config()'s read_prefetch_radius is 0 or below, or everything
       " currently nearby is already warmed.
       autocmd CursorMoved <buffer> call s:maybe_prefetch_body()
       " Closes this buffer's own attached preview pane (if any) once
@@ -426,7 +426,7 @@ function! goda_himalaya#mailbox#fetch_new_mail() abort
         \ requestId: s:begin_list_request(bufnr, 'fetching new mail...')}
   if !goda_himalaya#mailbox_view_new('goda_himalaya#mailbox#_new_loaded', token,
         \ b:himalaya_mailbox_sources, held, complete, since,
-        \ max([1, get(g:, 'goda_himalaya#fetch_new_mail_max_pages', 10)]))
+        \ max([1, goda_himalaya#option('fetch_new_mail_max_pages')]))
     call s:end_list_request(bufnr)
     echomsg 'himalaya: could not start the request'
   endif
@@ -593,7 +593,7 @@ function! s:clamp_cursor() abort
 endfunction
 
 " Bound to CursorMoved on every mailbox buffer (see goda_himalaya#mailbox#
-" open()). Once the cursor is within g:goda_himalaya#mailbox_load_more_lines
+" open()). Once the cursor is within goda_himalaya#config()'s mailbox_load_more_lines
 " (default 5) rows of the last loaded one, starts (asynchronously, see
 " goda_himalaya#mailbox_view_more()) a fetch of one more page per source,
 " saying "loading more..." in the header meanwhile, so scrolling past what
@@ -606,7 +606,7 @@ function! s:maybe_load_more() abort
         \ || !get(b:, 'himalaya_mailbox_loaded', v:false)
     return
   endif
-  let threshold = get(g:, 'goda_himalaya#mailbox_load_more_lines', 5)
+  let threshold = goda_himalaya#option('mailbox_load_more_lines')
   if line('.') < line('$') - threshold
     return
   endif
@@ -628,7 +628,7 @@ endfunction
 " identical here except for how each row's own account/mailbox is found
 " (this buffer's rows carry their own).
 function! s:maybe_prefetch_body() abort
-  let radius = get(g:, 'goda_himalaya#read_prefetch_radius', 3)
+  let radius = goda_himalaya#option('read_prefetch_radius')
   if radius <= 0 || !exists('b:himalaya_envelopes')
     return
   endif

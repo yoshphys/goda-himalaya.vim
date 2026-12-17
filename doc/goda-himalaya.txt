@@ -204,6 +204,30 @@ goda_himalaya#config({opts})			*goda_himalaya#config()*
 				(every row there is already known to be the
 				same one mailbox), so this does not apply
 				there.
+		header		(default "winbar" on Neovim, "buffer" on
+				Vim) Where buffer headers are drawn; see
+				|goda-himalaya-config-header|.
+		preview_split	(default "below") See
+				|goda-himalaya-config-preview_split|.
+		envelope_prefetch_margin
+				(default 5) See
+				|goda-himalaya-config-envelope_prefetch_margin|.
+		mailbox_load_more_lines
+				(default 5) See
+				|goda-himalaya-config-mailbox_load_more_lines|.
+		fetch_new_mail_max_pages
+				(default 10) See
+				|goda-himalaya-config-fetch_new_mail_max_pages|.
+		read_prefetch_radius
+				(default 3) See
+				|goda-himalaya-config-read_prefetch_radius|.
+	A key that is none of these, or a "header" that is none of
+	"winbar", "buffer" and "none", is warned about and ignored.
+	NOTE: before v0.4.0 the last six were the global variables
+	g:goda_himalaya#header, g:goda_himalaya#preview_split, ...  Those are
+	no longer read: pass them here instead.  Global variables remain
+	only where goda.vim needs one before this function can run:
+	|g:goda_himalaya#binary| and |g:goda_himalaya#config_dir|.
 
 goda_himalaya#default_mailbox()			*goda_himalaya#default_mailbox()*
 	goda_himalaya#config()'s own current default_mailbox.
@@ -586,7 +610,7 @@ goda_himalaya#prefetch_read({items})		*goda_himalaya#prefetch_read()*
 	waited on or callback): see
 	|goda_himalaya#envelope#maybe_prefetch_body()|/goda-himalaya-mailbox's
 	own equivalent for who calls this and when
-	(|g:goda_himalaya#read_prefetch_radius|).
+	(|goda-himalaya-config-read_prefetch_radius|).
 
 goda_himalaya#read({account}, {mailbox}, {id} [, {mark_seen}])
 						*goda_himalaya#read()*
@@ -826,7 +850,7 @@ The header (|goda-himalaya-header|) is tagged "{account}/{mailbox}" (plus
 "  search: {query}" while search results are shown); envelope N (0-based) is
 on line N + 1 + |goda_himalaya#header#lines()|.  Envelopes load a page at a time, fetching and
 appending the next one as the cursor nears the bottom (see
-|g:goda_himalaya#envelope_prefetch_margin|).  Every list request -- opening,
+|goda-himalaya-config-envelope_prefetch_margin|).  Every list request -- opening,
 |goda_himalaya#envelope#refresh_all()|,
 |goda_himalaya#envelope#fetch_new_mail()|, loading more, a search -- runs in
 the background, the header saying "loading...", "refreshing...", "fetching
@@ -868,18 +892,18 @@ explicit,
 by leaving this buffer, which would also drop it just from opening a
 message to read.
 
-				*g:goda_himalaya#envelope_prefetch_margin*
-g:goda_himalaya#envelope_prefetch_margin
+				*goda-himalaya-config-envelope_prefetch_margin*
+config: envelope_prefetch_margin
 	How many lines from the end of what is loaded the cursor triggers
 	loading the next page (default 5).
 
-				*g:goda_himalaya#read_prefetch_radius*
-g:goda_himalaya#read_prefetch_radius
+				*goda-himalaya-config-read_prefetch_radius*
+config: read_prefetch_radius
 	How many envelopes above/below the cursor
 	|goda_himalaya#envelope#maybe_prefetch_body()|/goda-himalaya-mailbox's
 	own equivalent warm the message-body cache for in the background
 	(default 3; 0 or below disables this outright). Not to be confused
-	with |g:goda_himalaya#envelope_prefetch_margin| above, which is about
+	with |goda-himalaya-config-envelope_prefetch_margin| above, which is about
 	loading more ROWS, not message bodies.
 
 goda_himalaya#envelope#open({account}, {mailbox})	*goda_himalaya#envelope#open()*
@@ -897,7 +921,7 @@ goda_himalaya#envelope#fetch_new_mail()
 	holds, and keeps only what sat above that, so the cost follows how
 	much new mail there is rather than how far down the list the cursor
 	has gone.  Reports how many arrived, or that none did. If that row is
-	not in the first |g:goda_himalaya#fetch_new_mail_max_pages| pages --
+	not in the first |goda-himalaya-config-fetch_new_mail_max_pages| pages --
 	moved, deleted or expunged from another client, so there is no
 	boundary to stop at -- |goda_himalaya#envelope#refresh_all()| takes
 	over instead.  On a |goda-himalaya-search| result it re-runs that
@@ -925,8 +949,8 @@ range rather than walked (see |goda_himalaya#mailbox_view_new()|) and has no
 such limit.  |goda_himalaya#envelope#refresh_all()| and
 |goda_himalaya#mailbox#refresh_all()| recover either way.
 
-g:goda_himalaya#fetch_new_mail_max_pages
-				*g:goda_himalaya#fetch_new_mail_max_pages*
+config: fetch_new_mail_max_pages
+				*goda-himalaya-config-fetch_new_mail_max_pages*
 	How many pages |goda_himalaya#envelope#fetch_new_mail()| and
 	|goda_himalaya#mailbox#fetch_new_mail()| page through, per source for
 	the latter, looking for a boundary before giving up and refreshing
@@ -937,7 +961,7 @@ goda_himalaya#envelope#maybe_load_more()
 					*goda_himalaya#envelope#maybe_load_more()*
 	Starts a background fetch (|goda_himalaya#list_more()|) of the next
 	not-yet-loaded page once the cursor is within
-	|g:goda_himalaya#envelope_prefetch_margin| lines of the end of what is
+	|goda-himalaya-config-envelope_prefetch_margin| lines of the end of what is
 	loaded, appending it once it comes back ("loading more..." in the
 	header meanwhile). No-op otherwise, if there is no more, the first
 	load has not landed yet, or any list request (a refresh, a fetch of
@@ -948,11 +972,11 @@ goda_himalaya#envelope#maybe_prefetch_body()
 					*goda_himalaya#envelope#maybe_prefetch_body()*
 	Starts warming the message-body cache
 	(|goda_himalaya#prefetch_read()|), in the background, for every
-	envelope within |g:goda_himalaya#read_prefetch_radius| lines of the
+	envelope within |goda-himalaya-config-read_prefetch_radius| lines of the
 	cursor not already warmed over this buffer's own lifetime -- so a
 	later |goda-himalaya-preview| (or any other markSeen=false read) of
 	one of these finds it already fetched. No-op once
-	|g:goda_himalaya#read_prefetch_radius| is 0 or below. Called on
+	|goda-himalaya-config-read_prefetch_radius| is 0 or below. Called on
 	CursorMoved; not meant to be bound to a key.
 
 goda_himalaya#envelope#open_finder()		*goda_himalaya#envelope#open_finder()*
@@ -1663,13 +1687,13 @@ closes this preview once the list buffer itself is genuinely gone
 (|goda_himalaya#preview#close_for()|) -- merely hiding it (bufhidden=hide,
 e.g. switching to a different list view) leaves it alone.
 
-				*g:goda_himalaya#preview_split*
-g:goda_himalaya#preview_split
+				*goda-himalaya-config-preview_split*
+config: preview_split
 	Which side of the list window a fresh preview opens on --
 	"below" (default), "above", "left", or "right".
 
 goda_himalaya#preview#toggle()			*goda_himalaya#preview#toggle()*
-	Opens a fresh preview split (g:goda_himalaya#preview_split) for this
+	Opens a fresh preview split (|goda-himalaya-config-preview_split|) for this
 	list window if none is open yet, or closes the existing one otherwise.
 	Leaves the list window itself current either way.
 
@@ -1726,9 +1750,10 @@ Tag per buffer kind ({account} is the account's display_name, see
 	pickers		their title ("Account picker", "Move picker",
 			"Flag color", "Actions")
 
-						*g:goda_himalaya#header*
-Where the header is drawn is g:goda_himalaya#header, read once, the first
-time any header is drawn (so set it before opening any of these buffers):
+						*goda-himalaya-config-header*
+Where the header is drawn is the "header" option of |goda_himalaya#config()|,
+read once, the first time any header is drawn (so set it before opening any
+of these buffers):
 
 	"winbar"	The window's 'winbar'.  The default on Neovim.  Stays at
 			the top of the window however far the buffer scrolls.
@@ -1767,7 +1792,7 @@ included, and the two then overwrite each other.  Either:
 	    'goda-himalaya-read', --[[ and the rest of the list above ]] },
 	} } })
 <
-2. Or set g:goda_himalaya#header to "none" and show
+2. Or set the "header" option to "none" and show
    |goda_himalaya#header#winbar()| in the other plugin, e.g. as a lualine
    winbar component: >lua
 	winbar = { lualine_c = { function()
@@ -1810,7 +1835,7 @@ its own needs them only to build a buffer the same way.
 
 goda_himalaya#header#mode()			*goda_himalaya#header#mode()*
 	The mode in effect: "winbar", "buffer" or "none" (see
-	|g:goda_himalaya#header|).
+	|goda-himalaya-config-header|).
 
 goda_himalaya#header#lines()			*goda_himalaya#header#lines()*
 	How many lines the header takes at the top of a buffer: 1 in
@@ -2193,8 +2218,8 @@ only once a load has actually found nothing.  Actions on rows run in the
 background the same way as in |goda-himalaya-envelope| (see there): a move
 or delete drops the rows locally once it succeeds, rather than reloading.
 
-				*g:goda_himalaya#mailbox_load_more_lines*
-g:goda_himalaya#mailbox_load_more_lines
+				*goda-himalaya-config-mailbox_load_more_lines*
+config: mailbox_load_more_lines
 	How close (in lines) the cursor must get to the last loaded row
 	before more is fetched automatically, in the background (see
 	below). Default 5.
@@ -2209,7 +2234,7 @@ goda_himalaya#mailbox#open({name} [, {pages}])	*goda_himalaya#mailbox#open()*
 	only takes effect on a fresh open; an already-open buffer keeps
 	however many pages it has already grown to (see below).
 
-	Once the cursor comes within |g:goda_himalaya#mailbox_load_more_lines|
+	Once the cursor comes within |goda-himalaya-config-mailbox_load_more_lines|
 	rows of the last loaded one, one more page per source is fetched
 	automatically, in the background (|goda_himalaya#mailbox_view_more()|,
 	so Vim does not block while it runs) -- scrolling past what is loaded
@@ -2225,7 +2250,7 @@ goda_himalaya#mailbox#open({name} [, {pages}])	*goda_himalaya#mailbox#open()*
 	rather than starting one only to have it come back empty.
 
 	Also warms the message-body cache in the background for every
-	envelope within |g:goda_himalaya#read_prefetch_radius| lines of the
+	envelope within |goda-himalaya-config-read_prefetch_radius| lines of the
 	cursor not already warmed over this buffer's own lifetime, same as
 	|goda_himalaya#envelope#maybe_prefetch_body()| -- each row's own
 	account/mailbox (this buffer may merge several), not a single
@@ -2242,7 +2267,7 @@ goda_himalaya#mailbox#fetch_new_mail()
 	|goda_himalaya#mailbox#refresh_all()| re-merges every page the view
 	covers across every source.  Reports how many arrived, or that none
 	did.  Falls back to refresh_all() when a source's boundary is not
-	within |g:goda_himalaya#fetch_new_mail_max_pages| pages, or when
+	within |goda-himalaya-config-fetch_new_mail_max_pages| pages, or when
 	nothing is held yet: in either case there is nothing to merge onto.
 	See |goda-himalaya-prefix| for what a merged list is and is not.
 

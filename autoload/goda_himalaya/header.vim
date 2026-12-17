@@ -3,7 +3,7 @@
 " runs in the background for that buffer, an animated " {frame} {label}"
 " after it.
 "
-" Where it is drawn is g:goda_himalaya#header, read once, the first time
+" Where it is drawn is goda_himalaya#config()'s header, read once, the first time
 " any header is drawn:
 "   'winbar'  the window's 'winbar' (Neovim only; the default there): stays
 "             at the top of the window however the buffer scrolls. Set
@@ -49,16 +49,16 @@
 " Where headers are drawn: 'winbar', 'buffer' or 'none' (see above).
 function! goda_himalaya#header#mode() abort
   if !exists('s:mode')
-    let mode = get(g:, 'goda_himalaya#header', exists('+winbar') ? 'winbar' : 'buffer')
-    if index(['winbar', 'buffer', 'none'], mode) < 0
-      echomsg printf('himalaya: g:goda_himalaya#header: unknown mode %s, using the default', string(mode))
-      let mode = exists('+winbar') ? 'winbar' : 'buffer'
-    elseif mode ==# 'winbar' && !exists('+winbar')
-      let mode = 'buffer'
-    endif
-    let s:mode = mode
+    let mode = goda_himalaya#option('header')
+    " goda_himalaya#config() accepts only the three; Vim has no 'winbar'.
+    let s:mode = mode ==# 'winbar' && !exists('+winbar') ? 'buffer' : mode
   endif
   return s:mode
+endfunction
+
+" Whether the mode is fixed already (some header has been drawn).
+function! goda_himalaya#header#fixed() abort
+  return exists('s:mode')
 endfunction
 
 " How many lines the header takes at the top of a buffer: 1 in 'buffer'

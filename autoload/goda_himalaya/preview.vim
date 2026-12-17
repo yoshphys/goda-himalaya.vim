@@ -16,7 +16,7 @@
 " the timer actually fires, since the cursor (or the window layout
 " entirely) may have moved on by then.
 "
-" g:goda_himalaya#preview_split: which side of the list window a fresh
+" goda_himalaya#config()'s preview_split: which side of the list window a fresh
 " preview opens on -- 'below' (default), 'above', 'left', or 'right'.
 "
 " Buffer-local state, on the LIST buffer (envelope/mailbox), not on the
@@ -121,7 +121,7 @@ function! s:target_at(list_winid) abort
 endfunction
 
 function! s:split_command() abort
-  let dir = get(g:, 'goda_himalaya#preview_split', 'below')
+  let dir = goda_himalaya#option('preview_split')
   if dir ==# 'above'
     return 'aboveleft new'
   elseif dir ==# 'left'
@@ -137,7 +137,7 @@ function! s:setup_preview_buffer(list_bufnr) abort
   setlocal filetype=goda-himalaya-preview
 endfunction
 
-" Opens a fresh preview split (g:goda_himalaya#preview_split) for this list
+" Opens a fresh preview split (goda_himalaya#config()'s preview_split) for this list
 " window if none is open yet, or closes the existing one otherwise.
 " Leaves the list window itself current either way.
 function! goda_himalaya#preview#toggle() abort
