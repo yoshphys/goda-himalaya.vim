@@ -239,10 +239,12 @@ function! s:loaded(preview_winid, preview_bufnr, request, list_bufnr, key, tag, 
   endif
 endfunction
 
-" Draws {msg} (goda_himalaya#format_readable() turns {} into a "failed to
-" load" line) into the preview window, scrolled to its top.
+" Draws {msg} (see autoload/goda_himalaya/message.vim; {} becomes a "failed
+" to load" line) into the preview window, scrolled to its top.
 function! s:show(preview_winid, tag, msg) abort
-  call s:set_preview_lines(winbufnr(a:preview_winid), a:tag, goda_himalaya#format_readable(a:msg))
+  let bufnr = winbufnr(a:preview_winid)
+  call setbufvar(bufnr, 'himalaya_header_tag', a:tag)
+  call goda_himalaya#message#draw(bufnr, a:msg)
   call win_execute(a:preview_winid, 'call winrestview(#{topline: 1, lnum: 1})')
 endfunction
 
@@ -250,6 +252,7 @@ endfunction
 " {lines}, without needing it current.
 function! s:set_preview_lines(bufnr, tag, lines) abort
   call setbufvar(a:bufnr, 'himalaya_header_tag', a:tag)
+  call goda_himalaya#message#clear(a:bufnr)
   call goda_himalaya#header#replace(a:bufnr, a:lines)
 endfunction
 

@@ -91,6 +91,7 @@ function! goda_himalaya#read#reload() abort
   let b:himalaya_read_ok = v:false
   call s:end_job(bufnr)
   let b:himalaya_header_tag = s:tag(bufnr)
+  call goda_himalaya#message#clear(bufnr)
   call goda_himalaya#header#replace(bufnr, [])
   let b:himalaya_read_job = goda_himalaya#header#begin(bufnr, 'loading...')
   let detail = get(b:, 'himalaya_read_detail', v:false)
@@ -126,13 +127,18 @@ function! s:loaded(bufnr, request, detail, msg, error) abort
   call s:end_job(a:bufnr)
   if !empty(a:error) || empty(a:msg)
     echomsg 'himalaya: reading the message failed' . (empty(a:error) ? '' : ': ' . a:error)
+    call goda_himalaya#message#clear(a:bufnr)
     call goda_himalaya#header#replace(a:bufnr, ['(could not read this message)'])
     return
   endif
   call setbufvar(a:bufnr, 'himalaya_read_ok', v:true)
-  let lines = a:detail ? split(substitute(a:msg, "\r", '', 'g'), "\n")
-        \ : goda_himalaya#format_readable(a:msg)
-  call goda_himalaya#header#replace(a:bufnr, lines)
+  if a:detail
+    call goda_himalaya#message#clear(a:bufnr)
+    call goda_himalaya#header#replace(a:bufnr, split(substitute(a:msg, "\r", '', 'g'), "\n"))
+  else
+    " Labels and a rule around the values, see autoload/goda_himalaya/message.vim.
+    call goda_himalaya#message#draw(a:bufnr, a:msg)
+  endif
   for winid in win_findbuf(a:bufnr)
     call win_execute(winid, printf('call cursor(%d, 1)', 1 + goda_himalaya#header#lines()))
   endfor

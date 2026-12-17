@@ -428,6 +428,7 @@ endfunction
 " window, never called directly against a window that isn't one of this
 " finder's own.
 function! s:render_lines(lines) abort
+  call goda_himalaya#message#clear(bufnr('%'))
   call goda_himalaya#header#replace(bufnr('%'), a:lines)
   call cursor(1 + goda_himalaya#header#lines(), 1)
 endfunction
@@ -620,7 +621,9 @@ endfunction
 " Draws {msg} into the current (preview) window, with the query words
 " highlighted.
 function! s:show_preview(msg) abort
-  call s:render_lines(goda_himalaya#format_readable(a:msg))
+  " Labels and a rule around the values, see autoload/goda_himalaya/message.vim.
+  call goda_himalaya#message#draw(bufnr('%'), a:msg)
+  call cursor(1 + goda_himalaya#header#lines(), 1)
   call clearmatches()
   for word in split(t:himalaya_finder_query)
     " Below the header only: the tag is no part of the message.

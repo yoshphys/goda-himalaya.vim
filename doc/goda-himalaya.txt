@@ -612,9 +612,10 @@ goda_himalaya#format_readable({msg})		*goda_himalaya#format_readable()*
 	{msg} (as |goda_himalaya#readable()| returns it) laid out as plain
 	lines: a header block, a blank line, then the body. {} (e.g.
 	|goda_himalaya#readable()| itself having failed) renders as a single
-	explanatory line rather than erroring. Shared by the read buffer
-	(|goda-himalaya-read|) and the finder's preview
-	(|goda-himalaya-finder|).
+	explanatory line rather than erroring. The plain-text form: this
+	plugin's own buffers draw a message with
+	|goda_himalaya#message#draw()| instead (see
+	|goda-himalaya-message-layout|).
 
 goda_himalaya#html({account}, {mailbox}, {id} [, {mark_seen}])
 							*goda_himalaya#html()*
@@ -1453,6 +1454,48 @@ keymaps -- including closing it: bind that to |goda_himalaya#read#close()|,
 not a bare :bwipeout (see its own doc below for why). Fires
 |goda-himalaya-events|' own GodaHimalaya:EmailRead once a fetch has
 succeeded.
+
+					*goda-himalaya-message-layout*
+The readable view (here, and in |goda-himalaya-preview| and the finder's
+preview) is laid out like |goda-himalaya-compose|: the field labels are
+virtual text, right-aligned at the start of each field's line, and the rule
+above the body a virtual line, so the buffer holds only the values (yanking
+an address gets just the address).  An address list and the attachments go
+one per line, lined up under the first; a comma inside a quoted name
+("Doe, John" <john@example.com>) does not split it.  The labels are as wide
+as the widest one the message shows: >
+	       From: Alice <alice@example.com>
+	         To: bob@example.com
+	             "Doe, John" <john@example.com>
+	       Date: 2026-12-17 10:00
+	    Subject: Hello
+	Attachments: report.pdf
+	─────────────────────────────────
+	Body...
+<
+The detail (raw) view shows the raw message as is.
+
+						*GodaHimalayaMessageLabel*
+						*GodaHimalayaMessageSeparator*
+GodaHimalayaMessageLabel	The labels.  Linked to Label by default.
+GodaHimalayaMessageSeparator	The rule above the body.  Linked to NonText.
+
+goda_himalaya#message#draw({bufnr}, {msg})	*goda_himalaya#message#draw()*
+	Replaces {bufnr}'s content (below its header, see
+	|goda_himalaya#header#replace()|) with {msg}
+	(|goda_himalaya#readable()|'s dict) laid out as above, or with a
+	"(failed to load this message)" line if {msg} is empty.
+
+goda_himalaya#message#clear({bufnr})		*goda_himalaya#message#clear()*
+	Takes the labels and the rule off {bufnr}.  Whatever draws something
+	else into a buffer |goda_himalaya#message#draw()| drew into has to
+	call this first: on Neovim they would otherwise stay behind.
+
+goda_himalaya#message#layout({msg})		*goda_himalaya#message#layout()*
+	{msg} laid out without drawing it: a dict with {lines} (the values,
+	then the body), {labels} (a list of [index into {lines}, label
+	text]), {pads} (indexes of continuation lines), {body} (the index
+	the body starts at) and {width} (the labels' width).
 
 |goda_himalaya#read#open()| opens a genuinely separate buffer per
 (account, mailbox, id) (left around, hidden, once some other id is the
