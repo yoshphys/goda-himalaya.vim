@@ -781,7 +781,87 @@ endfunction
 " The mailboxes of {account} ('' for the default account): a list of
 " {id, name, role, total, unread}.
 function! goda_himalaya#mailboxes(account = '') abort
-  return s:request([], 'mailboxes', a:account)
+  let mailboxes = s:request([], 'mailboxes', a:account)
+  call s:remember_roles(a:account, mailboxes)
+  return mailboxes
+endfunction
+
+" Mailbox roles by account, {account: {mailbox name: role}}, filled from
+" every answer goda_himalaya#mailboxes() and
+" goda_himalaya#load_mailbox_roles() get. Kept for the session: a role
+" only changes when himalaya's own config.toml does.
+let s:roles = {}
+" Accounts whose roles goda_himalaya#load_mailbox_roles() is fetching,
+" each with the callbacks waiting for them.
+let s:roles_waiting = {}
+
+function! s:remember_roles(account, mailboxes) abort
+  if type(a:mailboxes) != v:t_list || empty(a:mailboxes)
+    return
+  endif
+  let roles = {}
+  for m in a:mailboxes
+    let role = get(m, 'role', '')
+    let roles[m.name] = type(role) == v:t_string ? tolower(role) : ''
+  endfor
+  let s:roles[a:account] = roles
+endfunction
+
+" {account}'s {mailbox}'s role as himalaya reports it ('inbox', 'sent',
+" 'drafts', 'trash', ...; '' for none): the backend's own, or what
+" mailbox.alias.* in himalaya's config.toml names. Also '' while
+" {account}'s mailboxes are not known yet -- see
+" goda_himalaya#load_mailbox_roles().
+function! goda_himalaya#mailbox_role(account, mailbox) abort
+  return get(get(s:roles, a:account, {}), a:mailbox, '')
+endfunction
+
+" Starts fetching {account}'s mailbox roles in the background unless they
+" are known already, and calls {Then}() once they land. Returns true if
+" they were known (then {Then} is never called), false otherwise.
+" Concurrent calls for one account share one fetch. A failed fetch calls
+" nothing; the next call tries again.
+function! goda_himalaya#load_mailbox_roles(account, Then) abort
+  if has_key(s:roles, a:account)
+    return v:true
+  endif
+  if has_key(s:roles_waiting, a:account)
+    call add(s:roles_waiting[a:account], a:Then)
+    return v:false
+  endif
+  let s:roles_waiting[a:account] = [a:Then]
+  if !goda_himalaya#mailboxes_async('goda_himalaya#_roles_loaded', a:account, a:account)
+    call remove(s:roles_waiting, a:account)
+  endif
+  return v:false
+endfunction
+
+function! goda_himalaya#_roles_loaded(account, result) abort
+  let waiting = has_key(s:roles_waiting, a:account) ? remove(s:roles_waiting, a:account) : []
+  if !empty(get(a:result, 'error', ''))
+    return
+  endif
+  call s:remember_roles(a:account, get(a:result, 'mailboxes', []))
+  for F in waiting
+    call F()
+  endfor
+endfunction
+
+" What a list row shows in its sender column for {envelope} of
+" {account}/{mailbox}: in a mailbox whose role is "sent" or "drafts"
+" (goda_himalaya#mailbox_role()) -- one's own mail, sent by oneself --
+" "To: " and the first recipient, with "+N" for any more; elsewhere the
+" sender.
+function! goda_himalaya#correspondent(account, mailbox, envelope) abort
+  if index(['sent', 'drafts'], goda_himalaya#mailbox_role(a:account, a:mailbox)) < 0
+    return a:envelope.sender
+  endif
+  let to = get(a:envelope, 'to', [])
+  if type(to) != v:t_list || empty(to)
+    return 'To: '
+  endif
+  let name = empty(get(to[0], 'name', '')) ? get(to[0], 'email', '') : to[0].name
+  return 'To: ' . name . (len(to) > 1 ? printf(' +%d', len(to) - 1) : '')
 endfunction
 
 " goda_himalaya#mailboxes()'s asynchronous equivalent: starts a background

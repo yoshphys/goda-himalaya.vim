@@ -51,6 +51,10 @@ function! s:serve(method, args) abort
     endif
     call call(a:args[0], [a:args[1], reply])
     return v:true
+  elseif a:method ==# 'mailboxesAsync'
+    " Mailbox roles for the sender column: accepted, never answered, so
+    " every row shows its sender, as before the roles are known.
+    return v:true
   elseif a:method ==# 'async'
     " goda_himalaya#async(): {callback, token, method, args}. Every action
     " succeeds at once; what it did is recorded like any other call.

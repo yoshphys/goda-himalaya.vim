@@ -116,6 +116,10 @@ function! goda_himalaya#envelope#open(account, mailbox) abort
     call s:draw(bufnr('%'))
   endif
   call goda_himalaya#envelope#refresh_all()
+  " The sender column shows recipients in a sent or drafts mailbox, which
+  " takes the mailbox's role; redrawn once it is known.
+  let bufnr = bufnr('%')
+  call goda_himalaya#load_mailbox_roles(a:account, {-> s:redraw_rows(bufnr)})
   if fresh
     call cursor(s:first_lnum(), 1)
   endif
@@ -822,6 +826,16 @@ function! s:replace_rows(bufnr, envelopes) abort
   for i in range(len(wins))
     call win_execute(wins[i], 'call s:restore_cursor(' . string(ids[i]) . ')')
   endfor
+endfunction
+
+" Redraws {bufnr}'s rows as they are, every window's cursor staying on its
+" envelope: for a change in how rows render, not in which rows there are.
+" No-op once the buffer is gone or before anything has loaded.
+function! s:redraw_rows(bufnr) abort
+  if !bufexists(a:bufnr) || empty(getbufvar(a:bufnr, 'himalaya_envelopes', []))
+    return
+  endif
+  call s:replace_rows(a:bufnr, getbufvar(a:bufnr, 'himalaya_envelopes'))
 endfunction
 
 " The id of the row {bufnr} draws on line {lnum}, or ''.
@@ -1797,6 +1811,7 @@ function! s:render_line(bufnr, envelope) abort
   let staged = s:is_staged(a:bufnr, a:envelope) ? '»' : ' '
   let w = goda_himalaya#sender_width()
   let fmt = printf('%%s%%-3S %%-16S  %%-%d.%dS  %%s', w, w)
-  return printf(fmt,
-        \ staged, marks, a:envelope.date[:15], a:envelope.sender, a:envelope.subject)
+  let who = goda_himalaya#correspondent(getbufvar(a:bufnr, 'himalaya_account'),
+        \ getbufvar(a:bufnr, 'himalaya_mailbox'), a:envelope)
+  return printf(fmt, staged, marks, a:envelope.date[:15], who, a:envelope.subject)
 endfunction

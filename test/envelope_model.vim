@@ -82,6 +82,10 @@ function! s:serve(method, args) abort
     call add(s:m.pending, #{cb: a:args[0], token: a:args[1], method: a:args[2],
           \ args: a:args[3], held: s:m.hold})
     return v:true
+  elseif a:method ==# 'mailboxesAsync'
+    " Mailbox roles for the sender column: accepted, never answered, so
+    " every row shows its sender, as before the roles are known.
+    return v:true
   elseif a:method ==# 'delete' || a:method ==# 'move'
     let ids = a:args[-1]
     call filter(s:m.srv, 'index(ids, v:val.id) < 0')

@@ -409,6 +409,41 @@ goda_himalaya#mailboxes({account})			*goda_himalaya#mailboxes()*
 	The mailboxes of {account} (the default account when omitted or
 	empty): a list of dicts {id, name, role, total, unread}.
 
+goda_himalaya#mailbox_role({account}, {mailbox})
+						*goda_himalaya#mailbox_role()*
+	{account}'s {mailbox}'s role, lower-cased, as himalaya reports it:
+	"inbox", "sent", "drafts", "trash", ..., or '' for none.  himalaya
+	takes it from the backend, or from mailbox.alias.* in its
+	config.toml.  Also '' while {account}'s mailboxes are not known
+	yet: they are remembered for the session from every
+	|goda_himalaya#mailboxes()| answer and every
+	|goda_himalaya#load_mailbox_roles()| fetch.
+
+goda_himalaya#load_mailbox_roles({account}, {Then})
+						*goda_himalaya#load_mailbox_roles()*
+	Starts fetching {account}'s mailbox roles in the background unless
+	they are known already, and calls {Then}() once they land.  Returns
+	true if they were known (then {Then} is never called), false
+	otherwise.  Concurrent calls for one account share one fetch; a
+	failed fetch calls nothing, and the next call tries again.
+
+goda_himalaya#correspondent({account}, {mailbox}, {envelope})
+						*goda_himalaya#correspondent()*
+						*goda-himalaya-sender-column*
+	What a list row shows in its sender column for {envelope} of
+	{account}/{mailbox}.  In a mailbox whose role
+	(|goda_himalaya#mailbox_role()|) is "sent" or "drafts" -- one's own
+	mail, where the sender is always oneself -- it is "To: " and the
+	first recipient's name (or address), with "+N" for N more; anywhere
+	else the sender.  So setting, in himalaya's config.toml, >
+		mailbox.alias.sent = "Sent"
+		mailbox.alias.drafts = "Drafts"
+<	is what makes those two mailboxes list their recipients.  A list
+	view fetches the roles it needs when it opens and redraws once they
+	land, so the first rows of a session may briefly show the sender.
+	|goda-himalaya-finder| still shows the sender: what it matches is
+	the subject and the sender.
+
 goda_himalaya#mailboxes_async({callback}, {token}, {account})
 						*goda_himalaya#mailboxes_async()*
 	|goda_himalaya#mailboxes()|'s asynchronous equivalent: starts a
@@ -936,7 +971,8 @@ no separator, the two acting as one combined status prefix; a flagged
 row's own '!' there is colored per |goda-himalaya-flag-color| when it
 resolves to one. The sender column right after that is
 |goda_himalaya#sender_width()| display cells wide (default 24, see
-|goda_himalaya#config()|).
+|goda_himalaya#config()|); in a sent or drafts mailbox it shows the
+recipient instead (|goda-himalaya-sender-column|).
 
 Buffer-local: b:himalaya_staged ({key: true}, see
 |goda_himalaya#envelope#stage_current()|) -- independent of what
@@ -2238,7 +2274,8 @@ default: the account name itself) is |goda_himalaya#account_width()| display
 cells wide (default 12);
 the sender column after it is |goda_himalaya#sender_width()| (default 24,
 shared with |goda-himalaya-envelope|'s own) -- both set via
-|goda_himalaya#config()|.
+|goda_himalaya#config()|.  A row from a sent or drafts mailbox shows its
+recipient there instead (|goda-himalaya-sender-column|).
 
 A source's {query}, when given, is himalaya's own query language
 verbatim (`himalaya envelope search --help`), not anything this plugin
