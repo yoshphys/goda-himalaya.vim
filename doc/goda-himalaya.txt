@@ -549,8 +549,8 @@ goda_himalaya#match_envelopes({envelopes}, {query} [, {global}])
 	result that was not matched this way), then any other of
 	{envelopes} whose body the full-text index already covers and
 	matches. With {global} (default false), a third pass additionally
-	reaches into each (account, mailbox) pair's whole indexed history,
-	not merely {envelopes} itself, synthesizing a row ({flags} left
+	searches every mailbox the full-text index holds, of every account,
+	newest first, synthesizing a row ({flags} left
 	v:null, unknowable from the index alone) for a hit not among
 	{envelopes} at all. An empty {query} returns {envelopes} as given,
 	unranked. Not normally called directly;
@@ -634,6 +634,23 @@ goda_himalaya#fulltext_index({account}, {mailbox})	*goda_himalaya#fulltext_index
 	{account}'s own accounts registry entry setting auto_index (see
 	|goda_himalaya#config()|) runs this for every one of its real
 	mailboxes on its own, once configured.
+
+goda_himalaya#fulltext_coverage()		*goda_himalaya#fulltext_coverage()*
+	How much of each mailbox the full-text index holds, over every
+	account: a list of dicts {account, mailbox, count, done, oldest,
+	newest}, one per mailbox ever indexed with
+	|goda_himalaya#fulltext_index()|.  {count} is how many of its
+	messages are indexed, {done} whether indexing has reached its
+	oldest message, {oldest}/{newest} the dates (RFC 3339) of the
+	oldest/newest indexed.  [] when nothing is indexed, or the index
+	cannot be read.
+
+goda_himalaya#fulltext_coverage_summary({coverage})
+				*goda_himalaya#fulltext_coverage_summary()*
+	{coverage} (as |goda_himalaya#fulltext_coverage()| returns it) as
+	the one line the finder's header shows: "index: 3 mailboxes", with
+	", 1 partial (from 2024-03-02)" while some are indexed only part
+	way -- the date the least covered of those reaches back to.
 
 goda_himalaya#fulltext_status({account}, {mailbox})	*goda_himalaya#fulltext_status()*
 	{mailbox}'s current indexing progress: a dict {indexed, total,
@@ -1963,7 +1980,7 @@ Tag per buffer kind ({account} is the account's display_name, see
 			or Forward  {account}/{mailbox}, plus
 			"  from: {address}" once the draft has loaded
 	search form	Search  {account}/{mailbox}
-	finder list	Finder  {local|global}: {N} matches
+	finder list	Finder  {local|global}: {N} matches  [index: ...]
 	finder preview	Preview  {account}/{mailbox}
 	pickers		their title ("Account picker", "Move picker",
 			"Flag color", "Actions")
@@ -3000,19 +3017,28 @@ Two search modes, toggled with goda_himalaya#finder#toggle_global():
 				to also count a body match (whatever the
 				full-text index already covers) as a hit.
 				Never shows a row that was not already there.
-	global			additionally reaches into each (account,
-				mailbox) pair those envelopes represent's
-				whole indexed history (not merely what was
-				loaded so far), surfacing rows that were not
-				there at all. Such a row's flags are
-				unknowable from the index alone and show as
-				"?" rather than a guessed seen/unseen.
+	global			additionally searches every mailbox the
+				full-text index holds, of every account
+				(|goda_himalaya#fulltext_index()|), whatever
+				the finder was opened on, surfacing rows that
+				were not there at all, newest first.  A
+				message filed in several mailboxes (a Gmail
+				label is one) is one row.  Such a row's flags
+				are unknowable from the index alone and show
+				as "?" rather than a guessed seen/unseen.
+
+Each row shows where the message is: its account, and its mailbox too
+unless that is the inbox.  The list's header also says how far the
+index reaches: "[index: 3 mailboxes]", or, while some are indexed only
+part way, "[index: 3 mailboxes, 1 partial (from 2024-03-02)]" -- the
+date the least covered of those reaches back to, before which a body
+search of it finds nothing yet.
 
 Results are ordered: subject/sender fuzzy matches first (most relevant
 first, with the matched characters themselves highlighted
 (|hl-GodaHimalayaFinderMatch|) in the list), then local body-only matches (in
-their given order), then (global only) newly discovered hits (most
-relevant first). Whichever query word(s) landed a body match are also
+their given order), then (global only) newly discovered hits (newest
+first). Whichever query word(s) landed a body match are also
 highlighted in the preview, a plain word search over the already-rendered
 text rather than the exact character positions subject/sender highlighting
 uses: there is no equivalent "which characters matched" for a body hit the

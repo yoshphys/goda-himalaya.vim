@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"html"
 	"strings"
+	"time"
 
 	"github.com/blevesearch/bleve/v2"
 	"github.com/blevesearch/bleve/v2/analysis"
@@ -184,10 +185,49 @@ func (s *Store) GetStatus(account, mailbox string) Status {
 type SearchResult struct {
 	Mailbox string `json:"mailbox"`
 	ID      string `json:"id"`
-	Subject string `json:"subject"`
-	From    string `json:"from"`
-	Date    string `json:"date"`
-	Snippet string `json:"snippet"`
+	// MessageID is the Message-ID, angle brackets dropped ("" when the
+	// message has none, or the hit did not ask for it).
+	MessageID string `json:"messageId"`
+	Subject   string `json:"subject"`
+	From      string `json:"from"`
+	Date      string `json:"date"`
+	Snippet   string `json:"snippet"`
+}
+
+// MatchAccount runs liveQuery(query) against account's whole index,
+// every mailbox of it, newest first, at most {limit} hits: for a
+// finder's global mode. A hit's Date is RFC 3339, from the indexed time
+// when the message had a parsable date.
+func (s *Store) MatchAccount(account, query string, limit int) ([]SearchResult, error) {
+	idx, release, err := s.acquire(account, false)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	req := bleve.NewSearchRequestOptions(liveQuery(idx, query), limit, 0, false)
+	req.Fields = []string{fieldMailbox, fieldID, fieldMessageID, fieldSubject, fieldFrom, fieldDate, fieldTime}
+	// Newest first, as a mail search is read; the score breaks ties.
+	req.SortBy([]string{"-" + fieldTime, "-_score"})
+	res, err := idx.Search(req)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]SearchResult, 0, len(res.Hits))
+	for _, hit := range res.Hits {
+		date := fieldString(hit.Fields[fieldDate])
+		if t, err := time.Parse(time.RFC3339Nano, fieldString(hit.Fields[fieldTime])); err == nil {
+			date = t.Local().Format(time.RFC3339)
+		}
+		out = append(out, SearchResult{
+			Mailbox:   fieldString(hit.Fields[fieldMailbox]),
+			ID:        fieldString(hit.Fields[fieldID]),
+			MessageID: fieldString(hit.Fields[fieldMessageID]),
+			Subject:   fieldString(hit.Fields[fieldSubject]),
+			From:      fieldString(hit.Fields[fieldFrom]),
+			Date:      date,
+		})
+	}
+	return out, nil
 }
 
 // Search runs query (bleve's own query string syntax, e.g. `body:foo

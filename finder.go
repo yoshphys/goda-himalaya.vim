@@ -1,6 +1,10 @@
 package main
 
 import (
+	"slices"
+	"strings"
+	"time"
+
 	"github.com/sahilm/fuzzy"
 	"github.com/yoshphys/goda-himalaya.vim/fulltext"
 	"github.com/yoshphys/goda-himalaya.vim/himalayacli"
@@ -51,6 +55,10 @@ func unifiedFuzzyMatch(envelopes []UnifiedEnvelope, query string) []MatchedEnvel
 	return out
 }
 
+// globalLimit is how many hits a finder's global mode takes from each
+// account's index: the newest that many.
+const globalLimit = 500
+
 func envelopeKey(account, mailbox, id string) string {
 	return account + "\x00" + mailbox + "\x00" + id
 }
@@ -62,12 +70,13 @@ func envelopeKey(account, mailbox, id string) string {
 // of envelopes whose body the full-text index already covers and
 // matches (store.MatchDocs, restricted to exactly envelopes' own ids so
 // a bleve top-N cutoff never hides a known one of them). With global, a
-// third pass (store.MatchBodyInMailbox) additionally reaches into each
-// (account, mailbox) pair's whole indexed history, synthesizing a row
+// third pass (store.MatchAccount) additionally searches every account's
+// whole index, every mailbox of it, newest first, synthesizing a row
 // (its Flags left nil: unknowable from the index alone, rendered as
 // "unknown" by the caller rather than guessed either way) for a hit not
-// among envelopes at all. Duplicates (by account+mailbox+id) are kept
-// only once, in that same order. An empty query returns envelopes as
+// among envelopes at all, one per Message-ID within an account.
+// Duplicates (by account+mailbox+id) are kept only once, in that same
+// order. An empty query returns envelopes as
 // given, unranked, with no highlight.
 //
 // The second return value is the full-text index's own error, non-empty
@@ -151,57 +160,43 @@ func findMatches(envelopes []UnifiedEnvelope, query string, global bool, store *
 	}
 
 	if global {
-		var pairsDone []pairKey
-		seenPair := map[pairKey]bool{}
-		for _, e := range envelopes {
-			pk := pairKey{e.Account, e.Mailbox}
-			if seenPair[pk] {
-				continue
-			}
-			seenPair[pk] = true
-			pairsDone = append(pairsDone, pk)
+		// Every indexed mailbox of every account, newest first: where a
+		// message is, or that it was ever loaded, is no longer needed to
+		// find it.
+		var found []MatchedEnvelope
+		accounts, err := store.Accounts()
+		if err != nil {
+			rememberIndexErr(err)
 		}
-		for _, pk := range pairsDone {
-			// How many of this pair's own envelopes the passes above
-			// already matched (and so would filter right back out
-			// below): asking the index for only as many hits as there
-			// are unmatched envelopes left in {envelopes} for this pair
-			// would systematically under-count whenever some of the
-			// index's own top hits for {query} are ones already seen,
-			// silently crowding out hits this pass exists to surface
-			// that would otherwise have made the cut.
-			alreadySeen := 0
-			for _, e := range envelopes {
-				if e.Account == pk.account && e.Mailbox == pk.mailbox &&
-					seen[envelopeKey(e.Account, e.Mailbox, e.ID)] {
-					alreadySeen++
-				}
-			}
-			limit := 500 + alreadySeen
-			hits, err := store.MatchBodyInMailbox(pk.account, pk.mailbox, query, limit)
+		for _, account := range accounts {
+			hits, err := store.MatchAccount(account, query, globalLimit)
 			if err != nil {
 				rememberIndexErr(err)
 				continue
 			}
+			// One message filed in several mailboxes (a Gmail label is
+			// one) is one row.
+			sameMessage := map[string]bool{}
 			for _, h := range hits {
-				k := envelopeKey(pk.account, h.Mailbox, h.ID)
-				if seen[k] {
+				k := envelopeKey(account, h.Mailbox, h.ID)
+				if seen[k] || (h.MessageID != "" && sameMessage[h.MessageID]) {
 					continue
 				}
 				seen[k] = true
-				// byKey already has the real envelope (with real
-				// Flags) for anything in {envelopes}: that only failed
-				// to end up in {seen} already if MatchDocs's own pass
-				// above errored out (and `continue`d) for this pair,
-				// not because this one is actually new. Synthesizing a
-				// Flags: nil row for it instead would needlessly
-				// render it "unknown" in place of the real flags
-				// already on hand.
+				if h.MessageID != "" {
+					sameMessage[h.MessageID] = true
+				}
+				// byKey already has the real envelope (with real Flags)
+				// for anything in {envelopes}: that only failed to end
+				// up in {seen} already if MatchDocs's own pass above
+				// errored out for its pair, not because this one is
+				// actually new. A synthesized row with Flags nil would
+				// needlessly render it "unknown".
 				if e, ok := byKey[k]; ok {
-					out = append(out, MatchedEnvelope{UnifiedEnvelope: e})
+					found = append(found, MatchedEnvelope{UnifiedEnvelope: e})
 					continue
 				}
-				out = append(out, MatchedEnvelope{UnifiedEnvelope: UnifiedEnvelope{
+				found = append(found, MatchedEnvelope{UnifiedEnvelope: UnifiedEnvelope{
 					Envelope: himalayacli.Envelope{
 						ID:      h.ID,
 						Subject: h.Subject,
@@ -209,11 +204,22 @@ func findMatches(envelopes []UnifiedEnvelope, query string, global bool, store *
 						Date:    h.Date,
 						Flags:   nil,
 					},
-					Account: pk.account,
+					Account: account,
 					Mailbox: h.Mailbox,
 				}})
 			}
 		}
+		// Newest first across accounts too: each account's hits come
+		// sorted, but one after another.
+		slices.SortStableFunc(found, func(a, b MatchedEnvelope) int {
+			ta, errA := time.Parse(time.RFC3339, a.Date)
+			tb, errB := time.Parse(time.RFC3339, b.Date)
+			if errA != nil || errB != nil {
+				return strings.Compare(b.Date, a.Date)
+			}
+			return tb.Compare(ta)
+		})
+		out = append(out, found...)
 	}
 
 	return out, indexErr

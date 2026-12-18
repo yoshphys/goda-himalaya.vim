@@ -152,6 +152,7 @@ func (p plugin) Handlers() map[string]sdk.Handler {
 		"delete":               sdk.Func3(p.delete),
 		"fulltextIndex":        sdk.Pure2(p.fulltextIndex),
 		"fulltextStatus":       sdk.Pure2(p.fulltextStatus),
+		"fulltextCoverage":     sdk.Pure0(p.fulltextCoverage),
 		"fulltextSearch":       sdk.Pure2(p.fulltextSearch),
 		"fulltextRemove":       sdk.Pure3(p.fulltextRemove),
 		"fulltextReindexMoved": sdk.Pure4(p.fulltextReindexMoved),
@@ -729,6 +730,20 @@ func (p plugin) fulltextIndex(account, mailbox string) (any, error) {
 
 func (p plugin) fulltextStatus(account, mailbox string) (any, error) {
 	return sdk.Generic(p.fulltext.GetStatus(account, mailbox))
+}
+
+// fulltextCoverage is how much of each indexed mailbox the full-text
+// index holds (fulltext.Store.Coverage), for a finder to say how far
+// back a body search can reach.
+func (p plugin) fulltextCoverage() (any, error) {
+	c, err := p.fulltext.Coverage()
+	if err != nil {
+		return nil, err
+	}
+	if c == nil {
+		c = []fulltext.Coverage{}
+	}
+	return sdk.Generic(c)
 }
 
 func (p plugin) fulltextSearch(account, query string) (any, error) {

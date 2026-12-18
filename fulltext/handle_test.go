@@ -194,3 +194,42 @@ func TestSyncStateIDsAndDeleteMailbox(t *testing.T) {
 		t.Errorf("another mailbox lost its message: %v", ids)
 	}
 }
+
+func TestCoverage(t *testing.T) {
+	s, account := newTestStore(t)
+	if c, err := s.Coverage(); err != nil || len(c) != 0 {
+		t.Fatalf("nothing indexed: %+v, %v", c, err)
+	}
+	docs := []Doc{
+		{Account: account, Mailbox: "INBOX", ID: "1", Body: "x", Date: "2024-03-02T10:00:00Z"},
+		{Account: account, Mailbox: "INBOX", ID: "2", Body: "x", Date: "2026-12-01T10:00:00Z"},
+		{Account: account, Mailbox: "Sent", ID: "3", Body: "x", Date: "2025-01-01T10:00:00Z"},
+		// Indexed, but never synced: not a mailbox the index keeps.
+		{Account: account, Mailbox: "Other", ID: "4", Body: "x"},
+	}
+	if err := s.IndexBatch(account, docs); err != nil {
+		t.Fatal(err)
+	}
+	s.SetSyncState(account, "INBOX", SyncState{UIDValidity: 1, Done: false})
+	s.SetSyncState(account, "Sent", SyncState{UIDValidity: 1, Done: true})
+
+	c, err := s.Coverage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c) != 2 || c[0].Mailbox != "INBOX" || c[1].Mailbox != "Sent" {
+		t.Fatalf("coverage %+v", c)
+	}
+	if c[0].Count != 2 || c[0].Done || !strings.HasPrefix(c[0].Oldest, "2024-03-02") || !strings.HasPrefix(c[0].Newest, "2026-12-01") {
+		t.Errorf("INBOX %+v", c[0])
+	}
+	if c[1].Count != 1 || !c[1].Done {
+		t.Errorf("Sent %+v", c[1])
+	}
+	if err := s.DeleteMailbox(account, "Sent"); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := s.Coverage(); len(c) != 1 {
+		t.Errorf("after DeleteMailbox: %+v", c)
+	}
+}

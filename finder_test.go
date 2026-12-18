@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/yoshphys/goda-himalaya.vim/fulltext"
@@ -96,16 +97,34 @@ func TestFindMatchesGlobalModeAddsRowsNotInList(t *testing.T) {
 	}
 }
 
-func TestFindMatchesGlobalModeRestrictedToSameMailboxPerPair(t *testing.T) {
+// Global mode searches every indexed mailbox of every account, whatever
+// the list it was opened from holds, newest first, one row per message
+// however many mailboxes it is filed in.
+func TestFindMatchesGlobalModeReachesEveryIndexedMailbox(t *testing.T) {
 	store, account := newFinderTestStore(t)
-	// Same account, different mailbox: must not leak into the inbox-only
-	// global search this envelope list implies.
-	mustIndex(t, store, fulltext.Doc{Account: account, Mailbox: "Archive", ID: "99", Body: "budget talk"})
+	mustIndex(t, store, fulltext.Doc{Account: account, Mailbox: "Archive", ID: "99", Body: "budget talk", Date: "2026-01-01T00:00:00Z"})
+	mustIndex(t, store, fulltext.Doc{Account: "other", Mailbox: "INBOX", ID: "5", Body: "budget plan", Date: "2026-03-01T00:00:00Z"})
+	// The same message under two labels.
+	mustIndex(t, store, fulltext.Doc{Account: account, Mailbox: "Work", ID: "7", MessageID: "<m@x>", Body: "budget memo", Date: "2026-02-01T00:00:00Z"})
+	mustIndex(t, store, fulltext.Doc{Account: account, Mailbox: "Later", ID: "8", MessageID: "<m@x>", Body: "budget memo", Date: "2026-02-01T00:00:00Z"})
 	envelopes := []UnifiedEnvelope{env(account, "INBOX", "1", "unrelated", "x")}
 
-	got, _ := findMatches(envelopes, "budget", true, store)
-	if len(got) != 0 {
-		t.Errorf("got %+v, want nothing: the hit is in a different mailbox than the given list represents", got)
+	got, indexErr := findMatches(envelopes, "budget", true, store)
+	if indexErr != "" {
+		t.Fatal(indexErr)
+	}
+	var keys []string
+	for _, e := range got {
+		keys = append(keys, e.Account+"/"+e.Mailbox)
+	}
+	if len(got) != 3 || keys[0] != "other/INBOX" || keys[2] != account+"/Archive" {
+		t.Errorf("got %v, want other/INBOX, then the memo once, then Archive", keys)
+	}
+	if got[0].Flags != nil {
+		t.Errorf("a row from the index claims to know its flags: %v", got[0].Flags)
+	}
+	if !strings.HasPrefix(got[0].Date, "2026-03-01") {
+		t.Errorf("date %q, want RFC 3339", got[0].Date)
 	}
 }
 

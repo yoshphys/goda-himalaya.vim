@@ -45,18 +45,17 @@
 "                        match (via whatever the full-text index already
 "                        covers) as a hit. Never shows a row {envelopes}
 "                        did not already have.
-"   global            -- additionally reaches into each (account,
-"                        mailbox) pair {envelopes} represents' whole
-"                        indexed history (not merely what {envelopes}
-"                        happened to have loaded), surfacing rows that
-"                        were not in {envelopes} at all. Such a row's
-"                        flags are unknowable from the index alone and
-"                        render as "?" rather than a guessed seen/unseen.
+"   global            -- additionally searches every mailbox the
+"                        full-text index holds, of every account,
+"                        surfacing rows that were not in {envelopes} at
+"                        all, newest first. Such a row's flags are
+"                        unknowable from the index alone and render as
+"                        "?" rather than a guessed seen/unseen.
 " Results are ordered: subject/sender fuzzy matches first (most relevant
 " first, with the matched characters themselves highlighted
 " (GodaHimalayaFinderMatch) in the list), then local body-only matches (in
 " {envelopes}'s own order), then (global only) newly discovered hits
-" (most relevant first). Whichever query word(s) landed a body match are
+" (newest first). Whichever query word(s) landed a body match are
 " also highlighted in the preview -- a plain word search over the
 " already-rendered text, not the exact character positions subject/
 " sender highlighting uses: there is no equivalent "which characters
@@ -124,6 +123,10 @@ function! goda_himalaya#finder#open(envelopes) abort
   " (and so this value) is already gone -- never during the prompt
   " itself, which echomsg would visibly corrupt.
   let t:himalaya_finder_index_error = ''
+  " How far the full-text index reaches, for the list's header: read once
+  " per finder, not per keystroke.
+  let t:himalaya_finder_coverage =
+        \ goda_himalaya#fulltext_coverage_summary(goda_himalaya#fulltext_coverage())
 
   call s:relayout()
   call win_gotoid(t:himalaya_finder_list_winid)
@@ -433,9 +436,9 @@ function! s:render_lines(lines) abort
   call cursor(1 + goda_himalaya#header#lines(), 1)
 endfunction
 
-" Layout: always an {account} column (every entry is normalized to carry
-" one, whether this session started from a single mailbox or
-" goda_himalaya#bundle_more()). A global-mode entry with no known flags
+" Layout: always a place column, {account} or {account}/{mailbox} (see
+" s:place(); every entry is normalized to carry an account, whether this
+" session started from a single mailbox or goda_himalaya#bundle_more()). A global-mode entry with no known flags
 " (synthesized from the full-text index, which does not carry them)
 " shows "?" rather than guessing seen or unseen.
 function! s:render_line(envelope) abort
@@ -444,9 +447,17 @@ function! s:render_line(envelope) abort
         \ : (index(flags, 'seen') < 0 ? 'N' : ' ')
         \ . (index(flags, 'flagged') < 0 ? ' ' : '!')
         \ . (index(flags, 'answered') < 0 ? ' ' : 'R')
-  return printf('%-3S %-12.12S  %-16S  %-24.24S  %s',
-        \ marks, a:envelope.account, a:envelope.date[:15],
+  return printf('%-3S %-20.20S  %-16S  %-24.24S  %s',
+        \ marks, s:place(a:envelope), a:envelope.date[:15],
         \ a:envelope.sender, a:envelope.subject)
+endfunction
+
+" Where {envelope} is: its account, and its mailbox too unless that is
+" the inbox -- a global search reaches every indexed mailbox.
+function! s:place(envelope) abort
+  let mailbox = get(a:envelope, 'mailbox', '')
+  return empty(mailbox) || mailbox ==? 'INBOX'
+        \ ? a:envelope.account : a:envelope.account . '/' . mailbox
 endfunction
 
 " Highlights (GodaHimalayaFinderMatch) each envelope's subjectMatch/
@@ -468,7 +479,7 @@ endfunction
 function! s:highlight_entry(lnum, e) abort
   " The marks column's own content never affects its byte width (always
   " exactly 3 ASCII characters), so a placeholder is fine here.
-  let prefix_bytes = strlen(printf('%-3S %-12.12S  %-16S  ', '   ', a:e.account, a:e.date[:15]))
+  let prefix_bytes = strlen(printf('%-3S %-20.20S  %-16S  ', '   ', s:place(a:e), a:e.date[:15]))
   let sender_field_bytes = strlen(printf('%-24.24S', a:e.sender))
   let positions = []
 
@@ -512,6 +523,9 @@ function! s:update_list_label() abort
   " count out.
   if !empty(get(t:, 'himalaya_finder_index_error', ''))
     let text .= ' (body search unavailable)'
+  endif
+  if !empty(get(t:, 'himalaya_finder_coverage', ''))
+    let text .= '  [' . t:himalaya_finder_coverage . ']'
   endif
   let bufnr = winbufnr(t:himalaya_finder_list_winid)
   call setbufvar(bufnr, 'himalaya_header_tag', 'Finder  ' . text)

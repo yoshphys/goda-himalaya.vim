@@ -1594,6 +1594,43 @@ endfunction
 " so far; himalaya has no cheap way to report a mailbox's total message
 " count upfront, so there is no "out of N" to show alongside it. {error}
 " is why the last pass stopped early, '' if it did not.
+" How much of each indexed mailbox the full-text index holds: a list of
+" dicts {account, mailbox, count, done, oldest, newest} (see
+" |goda_himalaya#fulltext_coverage()|), [] when nothing is indexed or the
+" index cannot be read.
+function! goda_himalaya#fulltext_coverage() abort
+  try
+    return goda#request('himalaya', 'fulltextCoverage')
+  catch
+    return []
+  endtry
+endfunction
+
+" One line for a finder's header: how many mailboxes the full-text index
+" covers and, when some of them are indexed only part way, how far back
+" the least covered reaches. {coverage} as goda_himalaya#fulltext_coverage()
+" returns it.
+function! goda_himalaya#fulltext_coverage_summary(coverage) abort
+  if empty(a:coverage)
+    return 'index: none'
+  endif
+  let n = len(a:coverage)
+  let text = printf('index: %d mailbox%s', n, n == 1 ? '' : 'es')
+  let partial = filter(copy(a:coverage), '!v:val.done')
+  if empty(partial)
+    return text
+  endif
+  " The least covered: the one whose oldest indexed message is newest.
+  let since = ''
+  for c in partial
+    if !empty(c.oldest) && c.oldest[:9] ># since
+      let since = c.oldest[:9]
+    endif
+  endfor
+  return text . printf(', %d partial', len(partial))
+        \ . (empty(since) ? '' : ' (from ' . since . ')')
+endfunction
+
 function! goda_himalaya#fulltext_status(account, mailbox) abort
   try
     return goda#request('himalaya', 'fulltextStatus', a:account, a:mailbox)

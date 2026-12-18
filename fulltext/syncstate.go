@@ -2,7 +2,12 @@ package fulltext
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
 
 	"github.com/blevesearch/bleve/v2"
 )
@@ -67,7 +72,152 @@ func (s *Store) SetSyncState(account, mailbox string, st SyncState) error {
 		return err
 	}
 	defer release()
+	if err := updateSynced(idx, mailbox, true); err != nil {
+		return err
+	}
 	return idx.SetInternal(syncStateKey(mailbox), raw)
+}
+
+// syncedKey lists, in the index's internal storage, every mailbox with a
+// SyncState: bleve cannot list its internal keys itself.
+var syncedKey = []byte("goda_himalaya.synced")
+
+func syncedMailboxes(idx bleve.Index) ([]string, error) {
+	raw, err := idx.GetInternal(syncedKey)
+	if err != nil || raw == nil {
+		return nil, err
+	}
+	var out []string
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, fmt.Errorf("reading the list of indexed mailboxes: %w", err)
+	}
+	return out, nil
+}
+
+func updateSynced(idx bleve.Index, mailbox string, add bool) error {
+	list, err := syncedMailboxes(idx)
+	if err != nil {
+		return err
+	}
+	i := slices.Index(list, mailbox)
+	switch {
+	case add && i < 0:
+		list = append(list, mailbox)
+		slices.Sort(list)
+	case !add && i >= 0:
+		list = slices.Delete(list, i, i+1)
+	default:
+		return nil
+	}
+	raw, err := json.Marshal(list)
+	if err != nil {
+		return err
+	}
+	return idx.SetInternal(syncedKey, raw)
+}
+
+// Coverage is how much of one mailbox the index holds.
+type Coverage struct {
+	Account string `json:"account"`
+	Mailbox string `json:"mailbox"`
+	// Count is how many of its messages are indexed.
+	Count uint64 `json:"count"`
+	// Done is whether indexing has reached its oldest message.
+	Done bool `json:"done"`
+	// Oldest and Newest are the dates (RFC 3339) of the oldest and
+	// newest message indexed, "" when none has a date.
+	Oldest string `json:"oldest"`
+	Newest string `json:"newest"`
+}
+
+// Coverage is every synced mailbox's Coverage, over every account with
+// an index (Accounts).
+func (s *Store) Coverage() ([]Coverage, error) {
+	accounts, err := s.Accounts()
+	if err != nil {
+		return nil, err
+	}
+	var out []Coverage
+	for _, account := range accounts {
+		c, err := s.accountCoverage(account)
+		if err != nil {
+			return out, err
+		}
+		out = append(out, c...)
+	}
+	return out, nil
+}
+
+func (s *Store) accountCoverage(account string) ([]Coverage, error) {
+	idx, release, err := s.acquire(account, false)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	mailboxes, err := syncedMailboxes(idx)
+	if err != nil {
+		return nil, err
+	}
+	var out []Coverage
+	for _, mailbox := range mailboxes {
+		c := Coverage{Account: account, Mailbox: mailbox}
+		if raw, err := idx.GetInternal(syncStateKey(mailbox)); err == nil && raw != nil {
+			var st SyncState
+			if json.Unmarshal(raw, &st) == nil {
+				c.Done = st.Done
+			}
+		}
+		in := bleve.NewTermQuery(mailbox)
+		in.SetField(fieldMailbox)
+		for _, order := range []string{fieldTime, "-" + fieldTime} {
+			req := bleve.NewSearchRequestOptions(in, 1, 0, false)
+			req.Fields = []string{fieldTime}
+			req.SortBy([]string{order})
+			res, err := idx.Search(req)
+			if err != nil {
+				return nil, err
+			}
+			c.Count = res.Total
+			if len(res.Hits) > 0 {
+				t := fieldString(res.Hits[0].Fields[fieldTime])
+				if order == fieldTime {
+					c.Oldest = t
+				} else {
+					c.Newest = t
+				}
+			}
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+// Accounts are the accounts with an index under the base directory, in
+// name order: none, and no error, before anything was ever indexed.
+func (s *Store) Accounts() ([]string, error) {
+	s.mu.Lock()
+	base := s.baseDir
+	s.mu.Unlock()
+	if base == "" || !filepath.IsAbs(base) {
+		return nil, fmt.Errorf("the full-text index has no base directory configured yet (got %q): see goda_himalaya#config()", base)
+	}
+	entries, err := os.ReadDir(base)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, e := range entries {
+		if !e.IsDir() || !validAccountDirName(e.Name()) {
+			continue
+		}
+		if _, err := os.Stat(indexDir(base, e.Name())); err == nil {
+			out = append(out, e.Name())
+		}
+	}
+	return out, nil
 }
 
 // idsPage is how many ids IDs and DeleteMailbox read from the index at a
@@ -132,6 +282,9 @@ func (s *Store) DeleteMailbox(account, mailbox string) error {
 		if err := idx.Batch(b); err != nil {
 			return err
 		}
+	}
+	if err := updateSynced(idx, mailbox, false); err != nil {
+		return err
 	}
 	return idx.DeleteInternal(syncStateKey(mailbox))
 }
