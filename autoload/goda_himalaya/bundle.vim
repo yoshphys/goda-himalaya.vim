@@ -305,23 +305,53 @@ endfunction
 " be current nor to be in a window. With {reset} false it keeps the page
 " count the view has grown to instead: for recovering from a fetch of new
 " mail that could not be merged, where shrinking the view would throw the
-" cursor off whatever the user had scrolled to.
-function! s:refresh_all(bufnr, reset = v:true) abort
+" cursor off whatever the user had scrolled to. {auto}: started by (or on
+" behalf of) an automatic fetch, see goda_himalaya#bundle#fetch_new_mail_for().
+function! s:refresh_all(bufnr, reset = v:true, auto = v:false) abort
   let loaded = getbufvar(a:bufnr, 'himalaya_bundle_loaded', v:false)
-  let request_id = s:begin_list_request(a:bufnr, loaded ? 'refreshing...' : 'loading...')
+  let label = a:auto ? 'checking mail...' : loaded ? 'refreshing...' : 'loading...'
+  let request_id = s:begin_list_request(a:bufnr, label)
   if a:reset
     call setbufvar(a:bufnr, 'himalaya_page_count',
           \ getbufvar(a:bufnr, 'himalaya_bundle_pages', 1))
   endif
   call setbufvar(a:bufnr, 'himalaya_bundle_exhausted', v:false)
-  let token = #{bufnr: a:bufnr, requestId: request_id}
+  let token = #{bufnr: a:bufnr, requestId: request_id, auto: a:auto}
   if !goda_himalaya#bundle_more('goda_himalaya#bundle#_reload_loaded', token,
         \ getbufvar(a:bufnr, 'himalaya_bundle_sources'),
         \ getbufvar(a:bufnr, 'himalaya_page_count'), v:true,
         \ getbufvar(a:bufnr, 'himalaya_bundle_page_size'))
     call s:end_list_request(a:bufnr)
-    echomsg 'himalaya: could not start the request'
+    call s:report(token, 'himalaya: could not start the request', v:true)
   endif
+endfunction
+
+" Says {msg} about the list request {token} belongs to: always for one the
+" user asked for, and for an automatic one (see
+" goda_himalaya#bundle#fetch_new_mail_for()) only when it is an {error}.
+function! s:report(token, msg, error = v:false) abort
+  if !get(a:token, 'auto', v:false)
+    echomsg a:msg
+  elseif a:error
+    call goda_himalaya#auto#report_error(a:token.bufnr, a:msg)
+  endif
+endfunction
+
+" Ends the automatic list request {token} belongs to (a no-op for any
+" other): an error-free end clears the last error reported, and every
+" window on its buffer gets the load-more that could not start while the
+" request ran (load-more is CursorMoved-driven, so nothing else would
+" start it before the cursor moves).
+function! s:auto_settled(token, ok) abort
+  if !get(a:token, 'auto', v:false) || !bufexists(a:token.bufnr)
+    return
+  endif
+  if a:ok
+    call goda_himalaya#auto#succeeded(a:token.bufnr)
+  endif
+  for winid in win_findbuf(a:token.bufnr)
+    call win_execute(winid, 'call s:maybe_load_more()')
+  endfor
 endfunction
 
 
@@ -412,9 +442,26 @@ function! goda_himalaya#bundle#fetch_new_mail() abort
   if &filetype !=# 'goda-himalaya-bundle'
     return
   endif
-  let bufnr = bufnr('%')
-  if empty(get(b:, 'himalaya_envelopes', []))
-    call s:refresh_all(bufnr)
+  call goda_himalaya#bundle#fetch_new_mail_for(bufnr('%'))
+endfunction
+
+" goda_himalaya#bundle#fetch_new_mail() for {bufnr}, which needs neither
+" to be current nor to be in a window.
+"
+" {opts}.auto set means the fetch was started by the automatic fetch
+" (autoload/goda_himalaya/auto.vim): its header says "checking mail...",
+" it reports nothing but an error that differs from the last one (see
+" goda_himalaya#auto#report_error()), and once it is over every window on
+" {bufnr} gets the load-more the fetch held off.
+function! goda_himalaya#bundle#fetch_new_mail_for(bufnr, opts = {}) abort
+  if !bufexists(a:bufnr) || getbufvar(a:bufnr, '&filetype') !=# 'goda-himalaya-bundle'
+    return
+  endif
+  let auto = get(a:opts, 'auto', v:false)
+  let bufnr = a:bufnr
+  let envelopes = getbufvar(bufnr, 'himalaya_envelopes', [])
+  if empty(envelopes)
+    call s:refresh_all(bufnr, v:true, auto)
     return
   endif
   " A load-more in flight is about to be superseded and its answer
@@ -423,7 +470,7 @@ function! goda_himalaya#bundle#fetch_new_mail() abort
   " Whether this view holds everything its sources have: only then can a
   " source contributing no rows at all be bounded (see
   " goda_himalaya#bundle_new()).
-  let complete = get(b:, 'himalaya_bundle_exhausted', v:false)
+  let complete = getbufvar(bufnr, 'himalaya_bundle_exhausted', v:false)
   " The oldest DATED row on screen dates the bottom of this view, which is
   " how far down a query source has to be re-evaluated (see
   " goda_himalaya#bundle_new()). Not simply the last row: one whose
@@ -432,7 +479,7 @@ function! goda_himalaya#bundle#fetch_new_mail() abort
   " unbounded and send every fetch into a full refresh.
   let since = ''
   let floor_at = 0
-  for envelope in reverse(copy(b:himalaya_envelopes))
+  for envelope in reverse(copy(envelopes))
     if get(envelope, 'at', 0) > 0
       let since = get(envelope, 'date', '')
       let floor_at = envelope.at
@@ -442,13 +489,14 @@ function! goda_himalaya#bundle#fetch_new_mail() abort
   let held = s:held_ids(bufnr)
   " {complete}/{floorAt} travel so the callback can drop what the bound's own
   " slack let through (see goda_himalaya#bundle#_new_loaded()).
-  let token = #{bufnr: bufnr, complete: complete, floorAt: floor_at,
-        \ requestId: s:begin_list_request(bufnr, 'fetching new mail...')}
+  let token = #{bufnr: bufnr, complete: complete, floorAt: floor_at, auto: auto,
+        \ requestId: s:begin_list_request(bufnr,
+        \   auto ? 'checking mail...' : 'fetching new mail...')}
   if !goda_himalaya#bundle_new('goda_himalaya#bundle#_new_loaded', token,
-        \ b:himalaya_bundle_sources, held, complete, since,
+        \ getbufvar(bufnr, 'himalaya_bundle_sources'), held, complete, since,
         \ max([1, goda_himalaya#option('fetch_new_mail_max_pages')]))
     call s:end_list_request(bufnr)
-    echomsg 'himalaya: could not start the request'
+    call s:report(token, 'himalaya: could not start the request', v:true)
   endif
 endfunction
 
@@ -462,22 +510,24 @@ function! goda_himalaya#bundle#_new_loaded(token, result) abort
   if !empty(get(a:result, 'error', ''))
     " The rows stay: nothing was merged in, so what is drawn is still
     " exactly this view's own list.
-    echomsg 'himalaya: fetch new mail failed: ' . a:result.error
+    call s:report(a:token, 'himalaya: fetch new mail failed: ' . a:result.error, v:true)
+    call s:auto_settled(a:token, v:false)
     return
   endif
-  if !empty(get(a:result, 'failed', []))
+  let failed = get(a:result, 'failed', [])
+  if !empty(failed)
     " A source that errored outright rather than answering. Its own rows
     " stay (they are still this view's own), and its boundary has not
     " moved, so the next fetch picks its arrivals up -- but saying nothing
     " at all would read as "no new mail" for it.
-    echomsg 'himalaya: could not reach ' . join(a:result.failed, ', ')
+    call s:report(a:token, 'himalaya: could not reach ' . join(failed, ', '), v:true)
   endif
   if !empty(get(a:result, 'unbounded', []))
     " At least one source could not say where its arrivals stop, so
     " merging what did come back would leave a gap under it. Re-merge
     " everything instead -- once, by bufnr, however many windows show it.
-    echomsg 'himalaya: cannot bound what arrived; refreshing all of it'
-    call s:refresh_all(bufnr, v:false)
+    call s:report(a:token, 'himalaya: cannot bound what arrived; refreshing all of it')
+    call s:refresh_all(bufnr, v:false, get(a:token, 'auto', v:false))
     return
   endif
   let envelopes = getbufvar(bufnr, 'himalaya_envelopes')
@@ -511,14 +561,15 @@ function! goda_himalaya#bundle#_new_loaded(token, result) abort
     call add(merged, envelope)
   endfor
   call s:replace_rows(bufnr, s:merge_by_date(merged, envelopes))
-  echomsg empty(merged) ? 'himalaya: no new mail'
-        \ : printf('himalaya: %d new', len(merged))
+  call s:report(a:token, empty(merged) ? 'himalaya: no new mail'
+        \ : printf('himalaya: %d new', len(merged)))
+  call s:auto_settled(a:token, empty(failed))
 endfunction
 
 " goda_himalaya#bundle_more()'s own callback for goda_himalaya#bundle#
 " refresh_all()'s own fetch (open included). {token} is exactly what that
-" call passed: {bufnr, requestId}. Discarded as stale (not applied) if a
-" later list request has superseded it.
+" call passed: {bufnr, requestId, auto}. Discarded as stale (not applied)
+" if a later list request has superseded it.
 function! goda_himalaya#bundle#_reload_loaded(token, result) abort
   let bufnr = a:token.bufnr
   if !s:current_request(bufnr, a:token.requestId)
@@ -527,7 +578,8 @@ function! goda_himalaya#bundle#_reload_loaded(token, result) abort
   call s:end_list_request(bufnr)
   if !empty(get(a:result, 'error', ''))
     " The rows already drawn stay; only a later refresh can move them on.
-    echomsg 'himalaya: load failed: ' . a:result.error
+    call s:report(a:token, 'himalaya: load failed: ' . a:result.error, v:true)
+    call s:auto_settled(a:token, v:false)
     return
   endif
   " See goda_himalaya#bundle_more()'s own doc comment for
@@ -537,6 +589,7 @@ function! goda_himalaya#bundle#_reload_loaded(token, result) abort
   call setbufvar(bufnr, 'himalaya_bundle_exhausted', get(a:result, 'exhausted', v:false))
   call setbufvar(bufnr, 'himalaya_bundle_loaded', v:true)
   call s:replace_rows(bufnr, s:without_gone(bufnr, a:result.envelopes))
+  call s:auto_settled(a:token, v:true)
 endfunction
 
 " Draws {bufnr} from scratch: its header, then b:himalaya_envelopes, one

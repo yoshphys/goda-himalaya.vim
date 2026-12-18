@@ -329,20 +329,70 @@ function! goda_himalaya#envelope#fetch_new_mail() abort
   if &filetype !=# 'goda-himalaya-envelope' || !exists('b:himalaya_account')
     return
   endif
-  let bufnr = bufnr('%')
-  if get(b:, 'himalaya_search_active', v:false)
-    call s:refresh_search(bufnr)
+  call goda_himalaya#envelope#fetch_new_mail_for(bufnr('%'))
+endfunction
+
+" goda_himalaya#envelope#fetch_new_mail() for {bufnr}, which needs neither
+" to be current nor to be in a window.
+"
+" {opts}.auto set means the fetch was started by the automatic fetch
+" (autoload/goda_himalaya/auto.vim): its header says "checking mail...",
+" it reports nothing but an error that differs from the last one (see
+" goda_himalaya#auto#report_error()), a search-results view is left
+" alone (re-running the search on every tick would be far too costly),
+" and once it is over every window on {bufnr} gets the load-more the
+" fetch held off.
+function! goda_himalaya#envelope#fetch_new_mail_for(bufnr, opts = {}) abort
+  if !bufexists(a:bufnr)
+        \ || getbufvar(a:bufnr, '&filetype') !=# 'goda-himalaya-envelope'
+        \ || getbufvar(a:bufnr, 'himalaya_account', '') ==# ''
     return
   endif
-  if empty(b:himalaya_envelopes)
+  let auto = get(a:opts, 'auto', v:false)
+  if getbufvar(a:bufnr, 'himalaya_search_active', v:false)
+    if !auto
+      call s:refresh_search(a:bufnr)
+    endif
+    return
+  endif
+  if empty(getbufvar(a:bufnr, 'himalaya_envelopes', []))
     " Nothing to anchor on.
-    call s:refresh_all(bufnr)
+    call s:refresh_all(a:bufnr, v:true, auto)
     return
   endif
-  let st = #{bufnr: bufnr, page: 1, arrived: [],
+  let st = #{bufnr: a:bufnr, page: 1, arrived: [], auto: auto,
         \ cap: max([1, goda_himalaya#option('fetch_new_mail_max_pages')]),
-        \ requestId: s:begin_list_request(bufnr, 'fetching new mail...')}
+        \ requestId: s:begin_list_request(a:bufnr,
+        \   auto ? 'checking mail...' : 'fetching new mail...')}
   call s:list_page(st, function('s:new_mail_page'))
+endfunction
+
+" Says {msg} about list request {st}: always for one the user asked for,
+" and for an automatic one (see goda_himalaya#envelope#fetch_new_mail_for())
+" only when it is an {error}.
+function! s:report(st, msg, error = v:false) abort
+  if !get(a:st, 'auto', v:false)
+    echomsg a:msg
+  elseif a:error
+    call goda_himalaya#auto#report_error(a:st.bufnr, a:msg)
+  endif
+endfunction
+
+" Ends automatic list request {st} (a no-op for any other): an error-free
+" end clears the last error reported, and every window on its buffer gets
+" the load-more that could not start while the request ran (load-more is
+" CursorMoved-driven, so nothing else would start it before the cursor
+" moves).
+function! s:auto_settled(st, ok) abort
+  if !get(a:st, 'auto', v:false) || !bufexists(a:st.bufnr)
+    return
+  endif
+  if a:ok
+    call goda_himalaya#auto#succeeded(a:st.bufnr)
+  endif
+  for winid in win_findbuf(a:st.bufnr)
+    call win_execute(winid, 'call goda_himalaya#envelope#maybe_load_more()')
+  endfor
 endfunction
 
 " Asks for page {st}.page of {st}.bufnr's mailbox in the background and
@@ -364,8 +414,10 @@ endfunction
 function! s:new_mail_page(st, rows, error) abort
   let bufnr = a:st.bufnr
   if !empty(a:error)
-    echomsg 'himalaya: fetching page ' . a:st.page . ' failed; nothing added: ' . a:error
     call s:end_list_request(bufnr)
+    call s:report(a:st, 'himalaya: fetching page ' . a:st.page
+          \ . ' failed; nothing added: ' . a:error, v:true)
+    call s:auto_settled(a:st, v:false)
     return
   endif
   call s:observe_page_size(bufnr, a:rows)
@@ -403,19 +455,21 @@ function! s:new_mail_page(st, rows, error) abort
   endif
   call s:end_list_request(bufnr)
   if !found
-    echomsg 'himalaya: nothing this list holds is in the first '
-          \ . a:st.cap . ' pages any more; refreshing all of it'
-    call s:refresh_all(bufnr, v:false)
+    call s:report(a:st, 'himalaya: nothing this list holds is in the first '
+          \ . a:st.cap . ' pages any more; refreshing all of it')
+    call s:refresh_all(bufnr, v:false, get(a:st, 'auto', v:false))
     return
   endif
   let prepend = []
   call s:extend_unique(prepend, seen, s:without_gone(bufnr, a:st.arrived))
   if empty(prepend)
-    echomsg 'himalaya: no new mail'
+    call s:report(a:st, 'himalaya: no new mail')
+    call s:auto_settled(a:st, v:true)
     return
   endif
   call s:replace_rows(bufnr, prepend + getbufvar(bufnr, 'himalaya_envelopes'))
-  echomsg printf('himalaya: %d new', len(prepend))
+  call s:report(a:st, printf('himalaya: %d new', len(prepend)))
+  call s:auto_settled(a:st, v:true)
 endfunction
 
 " Re-fetches the first page in the background, bypassing the cache, and
@@ -442,16 +496,21 @@ endfunction
 " be current nor to be in a window. With {reset} false it re-fetches every
 " page the list currently covers instead (s:covered_pages()): for
 " recovering from a list that drifted from the mailbox, where shrinking it
-" would throw the cursor off whatever the user had scrolled to.
-function! s:refresh_all(bufnr, reset = v:true) abort
+" would throw the cursor off whatever the user had scrolled to. {auto}:
+" started by (or on behalf of) an automatic fetch, see
+" goda_himalaya#envelope#fetch_new_mail_for().
+function! s:refresh_all(bufnr, reset = v:true, auto = v:false) abort
   if getbufvar(a:bufnr, 'himalaya_search_active', v:false)
-    call s:refresh_search(a:bufnr)
+    if !a:auto
+      call s:refresh_search(a:bufnr)
+    endif
     return
   endif
   let loaded = getbufvar(a:bufnr, 'himalaya_loaded', v:false)
   let depth = a:reset ? 1 : s:covered_pages(a:bufnr)
-  let st = #{bufnr: a:bufnr, page: 1, depth: depth, rows: [], seen: {},
-        \ requestId: s:begin_list_request(a:bufnr, loaded ? 'refreshing...' : 'loading...')}
+  let label = a:auto ? 'checking mail...' : loaded ? 'refreshing...' : 'loading...'
+  let st = #{bufnr: a:bufnr, page: 1, depth: depth, rows: [], seen: {}, auto: a:auto,
+        \ requestId: s:begin_list_request(a:bufnr, label)}
   call s:list_page(st, function('s:refresh_page'))
 endfunction
 
@@ -462,8 +521,10 @@ function! s:refresh_page(st, rows, error) abort
     " Taking the rows gathered so far would truncate the list to
     " whatever answered, and marking it exhausted would stop load-more
     " ever filling the rest in. Leave what is on screen alone.
-    echomsg 'himalaya: refreshing page ' . a:st.page . ' failed; keeping what is loaded: ' . a:error
     call s:end_list_request(bufnr)
+    call s:report(a:st, 'himalaya: refreshing page ' . a:st.page
+          \ . ' failed; keeping what is loaded: ' . a:error, v:true)
+    call s:auto_settled(a:st, v:false)
     return
   endif
   call s:observe_page_size(bufnr, a:rows)
@@ -483,6 +544,7 @@ function! s:refresh_page(st, rows, error) abort
   call setbufvar(bufnr, 'himalaya_has_more', !empty(a:rows))
   call setbufvar(bufnr, 'himalaya_loaded', v:true)
   call s:replace_rows(bufnr, s:without_gone(bufnr, a:st.rows))
+  call s:auto_settled(a:st, v:true)
 endfunction
 
 " Drops {ids} from {bufnr}'s own list and redraws, fetching nothing:

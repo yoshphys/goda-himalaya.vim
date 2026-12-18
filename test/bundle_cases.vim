@@ -267,17 +267,61 @@ function! s:case_gone() abort
   call s:cleanup(bufnr)
 endfunction
 
+" An automatic fetch (goda_himalaya#bundle#fetch_new_mail_for() with
+" {auto}) merges what arrived like gR does but says nothing about it, and
+" reports an error only when it differs from the last one it reported --
+" so the same unreachable source is reported once, and again only after a
+" fetch has succeeded in between.
+function! s:case_auto() abort
+  let old = [s:envelope('o1', 'a', 'INBOX', '2026-01-02T00:00:00Z', 1767312000)]
+  let bufnr = s:open_with(old, v:true)
+  let arrived = #{bundleNew: #{envelopes: [
+        \ s:envelope('n1', 'a', 'INBOX', '2026-01-03T00:00:00Z', 1767398400)],
+        \ error: '', unbounded: [], failed: []}}
+  let unreachable = #{bundleNew: #{envelopes: [], error: '',
+        \ unbounded: [], failed: ['a/INBOX']}}
+  messages clear
+  let s:answer = arrived
+  call goda_himalaya#bundle#fetch_new_mail_for(bufnr, #{auto: v:true})
+  if s:ids() !=# ['n1', 'o1']
+    call s:fail('auto', printf('rows became %s, want [n1, o1]', string(s:ids())))
+  endif
+  let said = filter(split(execute('messages'), "\n"), 'v:val =~# "^himalaya:"')
+  if !empty(said)
+    call s:fail('auto', 'an arrival was reported: ' . string(said))
+  endif
+  if goda_himalaya#header#busy(bufnr)
+    call s:fail('auto', 'the header still says something is running')
+  endif
+  let s:answer = unreachable
+  call goda_himalaya#bundle#fetch_new_mail_for(bufnr, #{auto: v:true})
+  call goda_himalaya#bundle#fetch_new_mail_for(bufnr, #{auto: v:true})
+  let said = filter(split(execute('messages'), "\n"), 'v:val =~# "could not reach"')
+  if len(said) != 1
+    call s:fail('auto', printf('the same error was reported %d times, want once', len(said)))
+  endif
+  let s:answer = arrived
+  call goda_himalaya#bundle#fetch_new_mail_for(bufnr, #{auto: v:true})
+  let s:answer = unreachable
+  call goda_himalaya#bundle#fetch_new_mail_for(bufnr, #{auto: v:true})
+  let said = filter(split(execute('messages'), "\n"), 'v:val =~# "could not reach"')
+  if len(said) != 2
+    call s:fail('auto', printf('reported %d times, want it again after a success', len(said)))
+  endif
+  call s:cleanup(bufnr)
+endfunction
+
 " --------------------------------------------------------------------------
 
 function! s:main() abort
-  for name in ['order', 'cursor', 'failed', 'unbounded', 'hidden', 'gone']
+  for name in ['order', 'cursor', 'failed', 'unbounded', 'hidden', 'gone', 'auto']
     try
       call call('s:case_' . name, [])
     catch
       call s:fail(name, 'EXCEPTION ' . v:exception . ' at ' . v:throwpoint)
     endtry
   endfor
-  call add(s:out, printf('6 cases, %d failed', s:failed))
+  call add(s:out, printf('7 cases, %d failed', s:failed))
   call writefile(s:out, $GH_CASES_OUT ==# '' ? '/dev/stdout' : $GH_CASES_OUT)
   return s:failed
 endfunction
