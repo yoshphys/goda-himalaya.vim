@@ -41,6 +41,10 @@ type SyncState struct {
 	// GaveUp are ids that failed in as many runs as a sync tries: no
 	// longer fetched, only counted.
 	GaveUp []string `json:"gaveUp,omitempty"`
+	// Canary is the last message the sync fetched and indexed (0: none):
+	// one the server is known able to return, to tell a server failing
+	// from a message failing.
+	Canary uint64 `json:"canary,omitempty"`
 }
 
 func syncStateKey(mailbox string) []byte {
@@ -310,7 +314,9 @@ func (s *Store) DeleteMailbox(account, mailbox string) error {
 // DeleteIDs removes ids, in mailbox, from account's index in one write;
 // ids never indexed are no error.
 func (s *Store) DeleteIDs(account, mailbox string, ids []string) error {
-	if len(ids) == 0 {
+	// Nothing to delete from an account with no index, and no index to
+	// create for it.
+	if len(ids) == 0 || !s.HasIndex(account) {
 		return nil
 	}
 	idx, release, err := s.acquire(account, true)

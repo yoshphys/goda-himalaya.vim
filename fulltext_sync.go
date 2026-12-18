@@ -56,10 +56,9 @@ const (
 	// maxTries is how many runs a message may fail in before the sync
 	// gives up on it.
 	maxTries = 3
-	// maxUnproven is how many messages may fail before any is indexed,
-	// with none indexed in earlier runs either, before the run takes
-	// the server for what fails (see failOne).
-	maxUnproven = 8
+	// recheckEvery is how many failures of one chunk pass between two
+	// checks of the server (see failOne).
+	recheckEvery = 8
 )
 
 // indexMailbox indexes mailbox: by syncMailbox on an IMAP account, else
@@ -179,13 +178,9 @@ func syncMailbox(ctx context.Context, client himalayacli.Client, store *fulltext
 		return
 	}
 	var gone []string
-	var canary uint64
 	for _, id := range indexed {
-		u, err := strconv.ParseUint(id, 10, 64)
-		if err != nil || !present[u] {
+		if u, err := strconv.ParseUint(id, 10, 64); err != nil || !present[u] {
 			gone = append(gone, id)
-		} else {
-			canary = max(canary, u)
 		}
 	}
 	if err := store.DeleteIDs(account, mailbox, gone); err != nil {
@@ -215,6 +210,12 @@ func syncMailbox(ctx context.Context, client himalayacli.Client, store *fulltext
 			gaveUp[u] = true
 		}
 	}
+	// The canary: the last message this sync itself fetched, kept while
+	// the server still lists it and it has not failed since.
+	canary := state.Canary
+	if !present[canary] || failed[canary] > 0 || gaveUp[canary] {
+		canary = 0
+	}
 	for _, u := range uids {
 		switch {
 		case gaveUp[u]:
@@ -235,6 +236,7 @@ func syncMailbox(ctx context.Context, client himalayacli.Client, store *fulltext
 
 	r := &syncRun{ctx: ctx, client: client, store: store, account: account, mailbox: mailbox, st: &st, canary: canary}
 	save := func() bool {
+		state.Canary = r.canary
 		state.Failed, state.Tries, state.GaveUp = nil, nil, nil
 		for _, u := range slices.Sorted(maps.Keys(failed)) {
 			id := strconv.FormatUint(u, 10)
@@ -341,14 +343,11 @@ type syncRun struct {
 	account, mailbox string
 	st               *fulltext.Status
 	fetched          int
-	// bad is how many messages of the chunk at hand have failed, and
-	// checked whether the canary was fetched again since its first.
-	bad     int
-	checked bool
-	// canary is a message the server returned before, in this run or an
-	// earlier one (0: none yet), and good how many this run indexed.
+	// bad is how many messages of the chunk at hand have failed.
+	bad int
+	// canary is the last message this sync fetched and indexed, in this
+	// run or an earlier one (0: none known): see serverCheck.
 	canary uint64
-	good   int
 }
 
 func (r *syncRun) canGoOn() bool {
@@ -356,16 +355,16 @@ func (r *syncRun) canGoOn() bool {
 }
 
 // errServer stops a run when a message's failure is the server's, or
-// himalaya's, not the message's: see failOne. None of the chunk's
+// himalaya's, not the message's: see serverCheck. None of the chunk's
 // failures is then counted against its messages.
 var errServer = errors.New("the server stopped returning messages")
 
 // indexChunk indexes the messages of {uids}, returning those that could
 // not be (one expunged meanwhile among them, until the next run's list
 // drops it). An error is for what stops the run (the server or the index
-// out of reach: see failOne), not one message.
+// out of reach: see serverCheck), not one message.
 func (r *syncRun) indexChunk(uids []uint64) ([]uint64, error) {
-	r.bad, r.checked = 0, false
+	r.bad = 0
 	bad, err := r.indexChunkBad(uids)
 	if errors.Is(err, errServer) {
 		err = fmt.Errorf("%w (in %s); index it again later", err, r.mailbox)
@@ -373,42 +372,48 @@ func (r *syncRun) indexChunk(uids []uint64) ([]uint64, error) {
 	return bad, err
 }
 
-// failOne records one more message of the chunk as failed, and decides
-// whether the server is what fails: the first failure of a chunk fetches
-// again a message the server returned before (the canary), and that
-// failing too stops the run. With no such message yet, the run stops
-// once maxUnproven have failed and none has been indexed.
+// failOne records one more message of the chunk as failed: the first,
+// and every recheckEvery-th after it, first make sure it is the
+// message's failure and not the server's (serverCheck).
 func (r *syncRun) failOne() error {
 	r.bad++
-	if r.checked {
-		return nil
+	if r.bad%recheckEvery == 1 {
+		return r.serverCheck()
 	}
-	if r.canary == 0 {
-		if r.good == 0 && r.bad > maxUnproven {
-			return fmt.Errorf("%w: none of the first %d could be read", errServer, r.bad)
-		}
-		return nil
-	}
-	r.checked = true
-	return r.checkCanary()
+	return nil
 }
 
-// checkCanary fetches the canary again, structure and text, as the sync
-// fetches any message.
-func (r *syncRun) checkCanary() error {
-	metas, err := r.client.IMAPFetchMeta(r.ctx, r.account, r.mailbox, []uint64{r.canary})
-	if err != nil {
+// serverCheck tells whether the server still does what the sync needs,
+// erring with errServer if not: it fetches the canary again, structure
+// and text, as the sync fetches any message. A canary the server no
+// longer has (expunged meanwhile) is dropped, and with none the server
+// answering a status is taken for well -- what then fails is the
+// messages', counted and in the end given up on, as messages only ever
+// broken are.
+func (r *syncRun) serverCheck() error {
+	if r.canary != 0 {
+		metas, err := r.client.IMAPFetchMeta(r.ctx, r.account, r.mailbox, []uint64{r.canary})
+		if err != nil {
+			return fmt.Errorf("%w: %v", errServer, err)
+		}
+		if len(metas) == 1 {
+			docs, bad, err := r.fetchBatchOnce([]messagePlan{planMessage(metas[0])})
+			switch {
+			case errors.Is(err, errUnreadableAnswer):
+				return fmt.Errorf("%w: message %d came back unreadable", errServer, r.canary)
+			case err != nil:
+				return fmt.Errorf("%w: %v", errServer, err)
+			case len(docs) == 1:
+				return nil
+			case len(bad) > 0:
+				return fmt.Errorf("%w: message %d is not returned again", errServer, r.canary)
+			}
+		}
+		// Answered, without it: gone from the mailbox.
+		r.canary = 0
+	}
+	if _, err := r.client.IMAPStatus(r.ctx, r.account, r.mailbox); err != nil {
 		return fmt.Errorf("%w: %v", errServer, err)
-	}
-	if len(metas) != 1 {
-		return fmt.Errorf("%w: message %d is not returned again", errServer, r.canary)
-	}
-	docs, _, err := r.fetchBatchOnce([]messagePlan{planMessage(metas[0])})
-	if err != nil && !errors.Is(err, errUnreadableAnswer) {
-		return err
-	}
-	if len(docs) != 1 {
-		return fmt.Errorf("%w: message %d is not returned again", errServer, r.canary)
 	}
 	return nil
 }
@@ -446,23 +451,10 @@ func (r *syncRun) indexChunkBad(uids []uint64) ([]uint64, error) {
 		docs = append(docs, got...)
 		bad = append(bad, failed...)
 	}
-	if len(docs) > 0 {
-		if u, err := strconv.ParseUint(docs[len(docs)-1].ID, 10, 64); err == nil {
-			if r.canary == 0 {
-				r.canary = u
-			}
-			r.good += len(docs)
-		}
-	}
 	if len(bad) > 0 {
-		// Whatever failed, the server must still return what it did
-		// before for it to count against the messages: checked again
-		// at the end of the chunk, as a failure late in it may be the
-		// server's even when the first was not.
-		if r.canary == 0 {
-			return nil, fmt.Errorf("%w: none of %d could be read", errServer, len(bad))
-		}
-		if err := r.checkCanary(); err != nil {
+		// Checked again at the end of the chunk: a failure late in it
+		// may be the server's even when the first was not.
+		if err := r.serverCheck(); err != nil {
 			return nil, err
 		}
 	}
@@ -476,15 +468,19 @@ func (r *syncRun) indexChunkBad(uids []uint64) ([]uint64, error) {
 
 // fetchMeta fetches the structure of the messages of {uids}. When that
 // fails, either some message of them is what the server cannot describe,
-// or the server fails: fetchMeta halves {uids} until it finds the
-// messages, returned as bad, or failOne finds it is the server.
+// or the server fails: once serverCheck clears the server, fetchMeta
+// halves {uids} until it finds the messages, returned as bad -- or
+// failOne, checking again as failures add up, finds it is the server.
 func (r *syncRun) fetchMeta(uids []uint64) ([]himalayacli.FetchedMessage, []uint64, error) {
 	metas, err := r.client.IMAPFetchMeta(r.ctx, r.account, r.mailbox, uids)
 	if err == nil || r.ctx.Err() != nil {
 		return metas, nil, err
 	}
-	// The halving stops at its first failing message if the canary
-	// shows the server is what fails (failOne).
+	// The server first, before halving: a failing one would otherwise
+	// cost a fetch per message.
+	if err := r.serverCheck(); err != nil {
+		return nil, nil, err
+	}
 	return r.bisectMeta(uids)
 }
 
@@ -520,6 +516,11 @@ func (r *syncRun) bisectMeta(uids []uint64) ([]himalayacli.FetchedMessage, []uin
 // message it is about.
 func (r *syncRun) fetchBatch(batch []messagePlan) ([]fulltext.Doc, []uint64, error) {
 	docs, bad, err := r.fetchBatchOnce(batch)
+	if len(docs) > 0 {
+		if u, perr := strconv.ParseUint(docs[len(docs)-1].ID, 10, 64); perr == nil {
+			r.canary = u
+		}
+	}
 	if err == nil {
 		for range bad {
 			if err := r.failOne(); err != nil {

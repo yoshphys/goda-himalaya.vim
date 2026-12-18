@@ -761,11 +761,7 @@ func (p plugin) fulltextSearch(account, query string) (any, error) {
 // bleve deletes should not hold up the delete the caller already
 // completed.
 func (p plugin) fulltextRemove(account, mailbox string, ids []string) (any, error) {
-	go func() {
-		for _, id := range ids {
-			p.fulltext.Delete(account, mailbox, id)
-		}
-	}()
+	go p.fulltext.DeleteIDs(account, mailbox, ids)
 	return true, nil
 }
 

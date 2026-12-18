@@ -110,9 +110,7 @@ func reindexMoved(ctx context.Context, client himalayacli.Client, store *fulltex
 	if !store.HasIndex(account) {
 		return
 	}
-	for _, id := range ids {
-		store.Delete(account, from, id)
-	}
+	store.DeleteIDs(account, from, ids)
 	if imap, err := hasIMAP(ctx, client, account); err != nil || imap {
 		return
 	}

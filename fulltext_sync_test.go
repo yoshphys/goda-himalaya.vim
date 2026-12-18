@@ -87,12 +87,12 @@ func fakeIMAP(dir string, args []string) int {
 	if len(args) >= 2 && args[0] == "imap" {
 		n, _ := os.ReadFile(filepath.Join(dir, "fetches"))
 		count, _ := strconv.Atoi(string(n))
+		if args[1] == "fetch" {
+			os.WriteFile(filepath.Join(dir, "fetches"), []byte(strconv.Itoa(count+1)), 0o644)
+		}
 		if mb.DieAfterFetches > 0 && count >= mb.DieAfterFetches {
 			fmt.Println(`{"error":"connection reset"}`)
 			return 1
-		}
-		if args[1] == "fetch" {
-			os.WriteFile(filepath.Join(dir, "fetches"), []byte(strconv.Itoa(count+1)), 0o644)
 		}
 	}
 	out := json.NewEncoder(os.Stdout)
@@ -291,7 +291,8 @@ func (f *fakeIMAPServer) save() {
 	os.Remove(filepath.Join(f.dir, "statused"))
 }
 
-// fetches is how many structure fetches were made since the last save.
+// fetches is how many structure fetches were tried since the last save,
+// failed ones included.
 func (f *fakeIMAPServer) fetches() int {
 	b, _ := os.ReadFile(filepath.Join(f.dir, "fetches"))
 	n, _ := strconv.Atoi(string(b))
@@ -623,27 +624,135 @@ func TestSyncMailboxDoesNotFinishOnAShortList(t *testing.T) {
 	}
 }
 
-// When every structure fetch fails while the server still answers, the
-// run stops with an error, counting no try against any message.
+// When every structure fetch fails, the message the sync fetched last
+// failing with them, the run stops with an error, counting no try.
 func TestSyncMailboxStopsWhenEverythingFails(t *testing.T) {
 	f := newFakeIMAPServer(t)
-	for u := uint64(1); u <= 40; u++ {
+	f.mb.Messages[1] = singlePart("a", "text")
+	s := newSyncStore(t)
+	runSync(t, f, s)
+	f.mb.PoisonMeta = []uint64{1}
+	for u := uint64(2); u <= 41; u++ {
 		f.mb.Messages[u] = singlePart(fmt.Sprint("m", u), "text")
 		f.mb.PoisonMeta = append(f.mb.PoisonMeta, u)
 	}
-	s := newSyncStore(t)
 	for run := 1; run <= maxTries+1; run++ {
-		if st := runSync(t, f, s); !strings.Contains(st.Error, "stopped returning") {
+		if st := runSync(t, f, s); !strings.Contains(st.Error, "stopped returning") || st.Unreadable != 0 {
 			t.Fatalf("run %d: %+v", run, st)
 		}
 	}
 	state, _, _ := s.SyncState("acct", "INBOX")
-	if len(state.Failed)+len(state.GaveUp) != 0 || state.Done {
+	if len(state.Failed)+len(state.GaveUp) != 0 {
 		t.Errorf("state %+v", state)
 	}
 	f.mb.PoisonMeta = nil
 	if st := runSync(t, f, s); st.Indexed != 40 {
 		t.Errorf("once the server is well: %+v", st)
+	}
+}
+
+// A mailbox the sync never fetched anything of has nothing to check the
+// server against but its status: while that answers, what fails is
+// counted, and given up on -- one only ever broken never sticks -- and
+// gI brings it back once readable.
+func TestSyncMailboxCountsFailuresWithNothingFetchedYet(t *testing.T) {
+	f := newFakeIMAPServer(t)
+	f.mb.Messages[1] = singlePart("a", "text")
+	f.mb.PoisonMeta = []uint64{1}
+	s := newSyncStore(t)
+	for run := 1; run <= maxTries; run++ {
+		if st := runSync(t, f, s); st.Error != "" || st.Unreadable != 1 {
+			t.Fatalf("run %d: %+v", run, st)
+		}
+	}
+	state, _, _ := s.SyncState("acct", "INBOX")
+	if !state.Done || strings.Join(state.GaveUp, " ") != "1" {
+		t.Errorf("state %+v", state)
+	}
+	f.mb.PoisonMeta = nil
+	f.retry = true
+	if st := runSync(t, f, s); st.Indexed != 1 {
+		t.Errorf("retried once readable: %+v", st)
+	}
+}
+
+// A new mailbox whose first chunk has many broken messages among good
+// ones indexes the good ones and counts the broken.
+func TestSyncMailboxFirstChunkWithManyBroken(t *testing.T) {
+	f := newFakeIMAPServer(t)
+	for u := uint64(1); u <= 200; u++ {
+		m := singlePart(fmt.Sprint("m", u), "text")
+		m.FailRaw = u%20 == 0
+		f.mb.Messages[u] = m
+	}
+	s := newSyncStore(t)
+	if st := runSync(t, f, s); st.Error != "" || st.Indexed != 190 || st.Unreadable != 10 {
+		t.Errorf("status %+v", st)
+	}
+}
+
+// A message indexed because it was read (indexQueue), not by the sync,
+// is never taken as one the server can return: here its structure
+// cannot be fetched, and mail arriving after it is still indexed.
+func TestSyncMailboxCanaryIsOnlyWhatTheSyncFetched(t *testing.T) {
+	f := newFakeIMAPServer(t)
+	for u := uint64(1); u <= 5; u++ {
+		f.mb.Messages[u] = singlePart(fmt.Sprint("m", u), "text")
+	}
+	s := newSyncStore(t)
+	runSync(t, f, s)
+	f.mb.Messages[6] = singlePart("m6", "text")
+	f.mb.PoisonMeta = []uint64{6}
+	if err := s.Index(fulltext.Doc{Account: "acct", Mailbox: "INBOX", ID: "6", Body: "read before the sync"}); err != nil {
+		t.Fatal(err)
+	}
+	f.mb.Messages[7] = singlePart("m7", "text")
+	if st := runSync(t, f, s); st.Error != "" || st.Indexed != 1 || st.Unreadable != 1 {
+		t.Errorf("status %+v", st)
+	}
+}
+
+// The canary expunged meanwhile is not the server failing.
+func TestSyncMailboxCanaryGoneIsNotTheServer(t *testing.T) {
+	f := newFakeIMAPServer(t)
+	for u := uint64(1); u <= 3; u++ {
+		f.mb.Messages[u] = singlePart(fmt.Sprint("m", u), "text")
+	}
+	s := newSyncStore(t)
+	runSync(t, f, s)
+	// Still listed, but no longer returned: gone between the list and
+	// the check.
+	f.mb.OmitMeta = []uint64{3}
+	// Failing before anything else of the run succeeds: checked
+	// against the canary from the last run.
+	m := singlePart("m4", "text")
+	m.FailRaw = true
+	f.mb.Messages[4] = m
+	if st := runSync(t, f, s); st.Error != "" || st.Unreadable != 1 {
+		t.Errorf("status %+v", st)
+	}
+}
+
+// The check at the end of a chunk catches a server that failed after the
+// first check passed.
+func TestSyncMailboxChecksTheServerAtTheEndOfAChunk(t *testing.T) {
+	f := newFakeIMAPServer(t)
+	f.mb.Messages[1] = singlePart("a", "text")
+	s := newSyncStore(t)
+	runSync(t, f, s)
+	m := singlePart("b", "text")
+	m.FailRaw = true
+	f.mb.Messages[2] = m
+	f.mb.Messages[3] = singlePart("c", "text")
+	// Fetch 1: the chunk; 2: the first failure's check; 3: the end's,
+	// whose text fetch then finds the server gone.
+	f.mb.DieAfterFetches = 3
+	if st := runSync(t, f, s); st.Error == "" || st.Unreadable != 0 {
+		t.Errorf("status %+v", st)
+	}
+	state, _, _ := s.SyncState("acct", "INBOX")
+	if len(state.Failed) != 0 {
+		t.Errorf("state %+v", state)
 	}
 }
 
@@ -847,9 +956,9 @@ func TestReindexMoved(t *testing.T) {
 }
 
 // Telling the server's failure from the messages' stops at once, not
-// after halving the whole chunk down to every message: with a canary
-// from an earlier run, at the first failing message; with none, after a
-// few.
+// after halving the whole chunk down to every message: checked before
+// the halving, against the canary from an earlier run, or with none
+// against the status.
 func TestSyncMailboxBlamesTheServerEarly(t *testing.T) {
 	for _, synced := range []bool{true, false} {
 		t.Run(fmt.Sprint("synced=", synced), func(t *testing.T) {
@@ -865,13 +974,40 @@ func TestSyncMailboxBlamesTheServerEarly(t *testing.T) {
 			}
 			if synced {
 				f.mb.PoisonMeta = append(f.mb.PoisonMeta, 1)
+			} else {
+				// Nothing to check against but the status: the
+				// server gone altogether.
+				f.mb.DieAfterFetches = 1
 			}
 			if st := runSync(t, f, s); !strings.Contains(st.Error, "stopped returning") {
 				t.Fatalf("status %+v", st)
 			}
-			if n := f.fetches(); n > 30 {
+			if n := f.fetches(); n > 3 {
 				t.Errorf("%d structure fetches before giving the server the blame", n)
 			}
 		})
+	}
+}
+
+// A server dying while a poison message is being looked for is caught
+// within a few failures, not after halving the whole chunk.
+func TestSyncMailboxNoticesTheServerDyingMidSearch(t *testing.T) {
+	f := newFakeIMAPServer(t)
+	f.mb.Messages[1] = singlePart("a", "text")
+	s := newSyncStore(t)
+	runSync(t, f, s)
+	for u := uint64(2); u <= 201; u++ {
+		f.mb.Messages[u] = singlePart(fmt.Sprint("m", u), "text")
+	}
+	// The leftmost message is the poison, so the halving reaches it
+	// first: the chunk, the check before halving, 7 halvings, the leaf's
+	// check and one more -- and then the server dies, failing the rest.
+	f.mb.PoisonMeta = []uint64{2}
+	f.mb.DieAfterFetches = 11
+	if st := runSync(t, f, s); st.Error == "" || st.Unreadable != 0 {
+		t.Fatalf("status %+v", st)
+	}
+	if n := f.fetches(); n > 40 {
+		t.Errorf("%d structure fetches", n)
 	}
 }
