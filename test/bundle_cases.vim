@@ -376,17 +376,64 @@ function! s:case_heartbeat() abort
   call s:cleanup(first)
 endfunction
 
+" The watchdog: an automatic fetch with no answer past its deadline is
+" given up on (its late answer dropped, the give-up reported), unless gR
+" or a refresh has superseded it, which is then left alone.
+function! s:case_watchdog() abort
+  let old = [s:envelope('o1', 'a', 'INBOX', '2026-01-02T00:00:00Z', 1767312000)]
+  call goda_himalaya#config(#{auto_fetch_interval: 60})
+  let bufnr = s:open_with(old, v:true)
+  let now = localtime()
+  call setbufvar(bufnr, 'himalaya_fetched_at', 0)
+  let s:held = {}
+  let s:answer = #{bundleNew: #{envelopes: [
+        \ s:envelope('n1', 'a', 'INBOX', '2026-01-03T00:00:00Z', 1767398400)],
+        \ error: '', unbounded: [], failed: [], _hold: 1}}
+  messages clear
+  if goda_himalaya#auto#_tick(now, v:false) != bufnr
+    call s:fail('watchdog', 'the fetch did not start')
+  endif
+  let late = s:held
+  call goda_himalaya#auto#_tick(now + 100, v:false)
+  if !goda_himalaya#header#busy(bufnr)
+    call s:fail('watchdog', 'gave up before the deadline')
+  endif
+  call goda_himalaya#auto#_tick(now + 200, v:false)
+  if goda_himalaya#header#busy(bufnr)
+    call s:fail('watchdog', 'did not give up past the deadline')
+  endif
+  let said = filter(split(execute('messages'), "\n"), 'v:val =~# "gave up"')
+  if len(said) != 1
+    call s:fail('watchdog', printf('the give-up was reported %d times, want once', len(said)))
+  endif
+  call call(late.cb, [late.token, late.reply])
+  if s:ids() !=# ['o1']
+    call s:fail('watchdog', 'the late answer was applied: ' . string(s:ids()))
+  endif
+  " Superseded by gR: the watchdog leaves gR's own fetch running.
+  call setbufvar(bufnr, 'himalaya_fetched_at', 0)
+  call goda_himalaya#auto#_tick(now + 300, v:false)
+  silent call goda_himalaya#bundle#fetch_new_mail()
+  call goda_himalaya#auto#_tick(now + 500, v:false)
+  if !goda_himalaya#header#busy(bufnr)
+    call s:fail('watchdog', "gave up on gR's own fetch")
+  endif
+  call call(s:held.cb, [s:held.token, s:held.reply])
+  call goda_himalaya#config(#{auto_fetch_interval: 0})
+  call s:cleanup(bufnr)
+endfunction
+
 " --------------------------------------------------------------------------
 
 function! s:main() abort
-  for name in ['order', 'cursor', 'failed', 'unbounded', 'hidden', 'gone', 'auto', 'heartbeat']
+  for name in ['order', 'cursor', 'failed', 'unbounded', 'hidden', 'gone', 'auto', 'heartbeat', 'watchdog']
     try
       call call('s:case_' . name, [])
     catch
       call s:fail(name, 'EXCEPTION ' . v:exception . ' at ' . v:throwpoint)
     endtry
   endfor
-  call add(s:out, printf('8 cases, %d failed', s:failed))
+  call add(s:out, printf('9 cases, %d failed', s:failed))
   call writefile(s:out, $GH_CASES_OUT ==# '' ? '/dev/stdout' : $GH_CASES_OUT)
   return s:failed
 endfunction

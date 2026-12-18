@@ -759,12 +759,17 @@ let s:async_next = 1
 " This is how an operation runs without holding Vim up for as long as
 " himalaya takes over it (a flag change, a move, ...): no method needs an
 " asynchronous twin of its own, the Go side's "async" runs any of them.
-function! goda_himalaya#async(method, args, Callback) abort
+"
+" {timeout} (seconds, 0 for none) bounds how long the method may run: past
+" it, the Go side kills whatever himalaya process it started and {Callback}
+" gets an error saying so.
+function! goda_himalaya#async(method, args, Callback, timeout = 0) abort
   let token = s:async_next
   let s:async_next += 1
   let s:async_callbacks[token] = a:Callback
   try
-    call goda#request('himalaya', 'async', 'goda_himalaya#_async_done', token, a:method, a:args)
+    call goda#request('himalaya', 'async', 'goda_himalaya#_async_done', token, a:method, a:args,
+          \ a:timeout)
     return v:true
   catch
     call remove(s:async_callbacks, token)
@@ -1077,9 +1082,11 @@ endfunction
 " a bundle merging many sources is not stuck fetching them
 " one at a time by default either (the same limit also caps the second,
 " verification round above, independently of the first).
-function! goda_himalaya#bundle_more(callback, token, sources, pages, refresh = v:false, page_size = 0) abort
+" {timeout}: as goda_himalaya#async()'s, the callback then getting an error.
+function! goda_himalaya#bundle_more(callback, token, sources, pages, refresh = v:false, page_size = 0, timeout = 0) abort
   return s:request(v:false, 'bundleMore', a:callback, a:token, a:sources, a:pages,
-        \ a:refresh ? v:true : v:false, goda_himalaya#max_concurrent_requests(), a:page_size)
+        \ a:refresh ? v:true : v:false, goda_himalaya#max_concurrent_requests(), a:page_size,
+        \ a:timeout)
 endfunction
 
 " Starts a background fetch of whatever arrived ABOVE the rows {held} says
@@ -1109,10 +1116,11 @@ endfunction
 "
 " Shares its cancellation key with goda_himalaya#bundle_more(), so
 " starting either supersedes the other.
-function! goda_himalaya#bundle_new(callback, token, sources, held, complete, since, max_pages) abort
+" {timeout}: as goda_himalaya#bundle_more()'s.
+function! goda_himalaya#bundle_new(callback, token, sources, held, complete, since, max_pages, timeout = 0) abort
   return s:request(v:false, 'bundleNew', a:callback, a:token, a:sources, a:held,
         \ a:complete ? v:true : v:false, a:since, a:max_pages,
-        \ goda_himalaya#max_concurrent_requests())
+        \ goda_himalaya#max_concurrent_requests(), a:timeout)
 endfunction
 
 " Starts warming the Go side's own body cache (keyed the same way,

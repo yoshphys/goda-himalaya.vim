@@ -175,6 +175,11 @@ function! goda_himalaya#envelope#invalidate_inflight(bufnr) abort
   call s:end_list_request(a:bufnr)
 endfunction
 
+" The id of {bufnr}'s latest list request (see s:current_request()).
+function! goda_himalaya#envelope#request_id(bufnr) abort
+  return getbufvar(a:bufnr, 'himalaya_load_more_request_id', 0)
+endfunction
+
 " Starts a new list request for {bufnr}, superseding any in flight, with
 " {label} in its header while it runs. Returns the request's id, which its
 " callback compares against b:himalaya_load_more_request_id (see
@@ -408,7 +413,8 @@ function! s:list_page(st, Then) abort
   if !goda_himalaya#async('list', [account, mailbox, st.page, v:true,
         \ goda_himalaya#account_page_size(account)],
         \ {rows, error -> s:current_request(st.bufnr, st.requestId)
-        \   ? Then(st, rows is v:null ? [] : rows, error) : 0})
+        \   ? Then(st, rows is v:null ? [] : rows, error) : 0},
+        \ get(st, 'auto', v:false) ? goda_himalaya#auto#timeout() : 0)
     call s:end_list_request(a:st.bufnr)
   endif
 endfunction

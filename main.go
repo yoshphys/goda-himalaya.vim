@@ -121,7 +121,7 @@ func (plugin) ScriptVersion() int { return ScriptVersion }
 func (p plugin) Handlers() map[string]sdk.Handler {
 	return map[string]sdk.Handler{
 		"accounts":             sdk.Func0(p.accounts),
-		"async":                sdk.Func4(p.async),
+		"async":                sdk.Func5(p.async),
 		"mailboxes":            sdk.Func1(p.mailboxes),
 		"mailboxesAsync":       sdk.Func3(p.mailboxesAsync),
 		"list":                 sdk.Func5(p.list),

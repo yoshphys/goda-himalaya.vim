@@ -75,16 +75,26 @@ func (p plugin) bundleMore(ctx context.Context, h sdk.Host, params []any) (any, 
 	var refresh bool
 	var limit int
 	var pageSize int
+	var timeout int
 	if err := sdk.DecodeArgs(params, &callback, &token, &sources, &pages,
-		sdk.Optional(&refresh), sdk.Optional(&limit), sdk.Optional(&pageSize)); err != nil {
+		sdk.Optional(&refresh), sdk.Optional(&limit), sdk.Optional(&pageSize),
+		sdk.Optional(&timeout)); err != nil {
 		return nil, err
 	}
 	reqCtx, done := p.cancels.start(p.bg, "bundle\x00"+bundleSourcesKey(sources))
 	go func() {
 		defer done()
-		envelopes, exhausted, errMsg := p.mergeSources(reqCtx, sources, pages, pageSize, refresh, limit)
+		// {timeout} (seconds, 0 for none) bounds the fetch on its own, apart
+		// from reqCtx: running out of time is an answer Vim still wants,
+		// being superseded is not.
+		runCtx, cancel := withTimeout(reqCtx, timeout)
+		defer cancel()
+		envelopes, exhausted, errMsg := p.mergeSources(runCtx, sources, pages, pageSize, refresh, limit)
 		if reqCtx.Err() != nil {
 			return // superseded; Vim has already moved on
+		}
+		if timedOut(runCtx) {
+			envelopes, exhausted, errMsg = nil, false, timeoutError(timeout).Error()
 		}
 		// p.bg, not reqCtx: reqCtx belongs to this request/response round
 		// trip, which has already finished by the time this goroutine
@@ -143,16 +153,23 @@ func (p plugin) bundleNew(ctx context.Context, h sdk.Host, params []any) (any, e
 	var since string
 	var maxPages int
 	var limit int
+	var timeout int
 	if err := sdk.DecodeArgs(params, &callback, &token, &sources, &held, &complete, &since, &maxPages,
-		sdk.Optional(&limit)); err != nil {
+		sdk.Optional(&limit), sdk.Optional(&timeout)); err != nil {
 		return nil, err
 	}
 	reqCtx, done := p.cancels.start(p.bg, "bundle\x00"+bundleSourcesKey(sources))
 	go func() {
 		defer done()
-		envelopes, unbounded, failed, errMsg := p.fetchNewSince(reqCtx, sources, held, complete, since, maxPages, limit)
+		// See bundleMore for {timeout}.
+		runCtx, cancel := withTimeout(reqCtx, timeout)
+		defer cancel()
+		envelopes, unbounded, failed, errMsg := p.fetchNewSince(runCtx, sources, held, complete, since, maxPages, limit)
 		if reqCtx.Err() != nil {
 			return // superseded; Vim has already moved on
+		}
+		if timedOut(runCtx) {
+			envelopes, unbounded, failed, errMsg = nil, nil, nil, timeoutError(timeout).Error()
 		}
 		// p.bg, not reqCtx: that one belongs to this request/response round
 		// trip, already over by the time this goroutine gets here (the same

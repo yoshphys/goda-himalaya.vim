@@ -247,6 +247,22 @@ function! s:begin_list_request(bufnr, label) abort
   return getbufvar(a:bufnr, 'himalaya_bundle_request_id')
 endfunction
 
+" Discards whatever list request {bufnr} has in flight: its answer, should
+" one still come, is dropped (s:current_request()), and its header status
+" ends. For goda_himalaya#auto's watchdog, giving up on a fetch that never
+" answered.
+function! goda_himalaya#bundle#invalidate_inflight(bufnr) abort
+  call s:give_back_load_more(a:bufnr)
+  call setbufvar(a:bufnr, 'himalaya_bundle_request_id',
+        \ getbufvar(a:bufnr, 'himalaya_bundle_request_id', 0) + 1)
+  call s:end_list_request(a:bufnr)
+endfunction
+
+" The id of {bufnr}'s latest list request (see s:current_request()).
+function! goda_himalaya#bundle#request_id(bufnr) abort
+  return getbufvar(a:bufnr, 'himalaya_bundle_request_id', 0)
+endfunction
+
 " Marks {bufnr}'s list request as over and ends its header status.
 function! s:end_list_request(bufnr) abort
   let job = getbufvar(a:bufnr, 'himalaya_bundle_list_job', 0)
@@ -322,7 +338,8 @@ function! s:refresh_all(bufnr, reset = v:true, auto = v:false) abort
   if !goda_himalaya#bundle_more('goda_himalaya#bundle#_reload_loaded', token,
         \ getbufvar(a:bufnr, 'himalaya_bundle_sources'),
         \ getbufvar(a:bufnr, 'himalaya_page_count'), v:true,
-        \ getbufvar(a:bufnr, 'himalaya_bundle_page_size'))
+        \ getbufvar(a:bufnr, 'himalaya_bundle_page_size'),
+        \ a:auto ? goda_himalaya#auto#timeout() : 0)
     call s:end_list_request(a:bufnr)
     call s:report(token, 'himalaya: could not start the request', v:true)
   endif
@@ -497,7 +514,8 @@ function! goda_himalaya#bundle#fetch_new_mail_for(bufnr, opts = {}) abort
         \   auto ? 'checking mail...' : 'fetching new mail...')}
   if !goda_himalaya#bundle_new('goda_himalaya#bundle#_new_loaded', token,
         \ getbufvar(bufnr, 'himalaya_bundle_sources'), held, complete, since,
-        \ max([1, goda_himalaya#option('fetch_new_mail_max_pages')]))
+        \ max([1, goda_himalaya#option('fetch_new_mail_max_pages')]),
+        \ auto ? goda_himalaya#auto#timeout() : 0)
     call s:end_list_request(bufnr)
     call s:report(token, 'himalaya: could not start the request', v:true)
   endif

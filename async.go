@@ -25,10 +25,14 @@ type asyncResult struct {
 // under the plugin's background context rather than this request's,
 // which is over as soon as this returns.
 //
+// {timeoutSec} (optional, default 0: none) bounds how long the method may
+// run: once it passes, the method's context is cancelled (killing any
+// himalaya process it started) and the callback is told it timed out.
+//
 // Fails at once, rather than in the background, for a method that does
 // not exist; "async" itself is refused, which would only ever add a
 // goroutine.
-func (p plugin) async(ctx context.Context, h sdk.Host, callback string, token any, method string, args []any) (any, error) {
+func (p plugin) async(ctx context.Context, h sdk.Host, callback string, token any, method string, args []any, timeoutOpt sdk.Opt[int]) (any, error) {
 	if method == "async" {
 		return nil, fmt.Errorf("async: cannot run async itself")
 	}
@@ -39,9 +43,15 @@ func (p plugin) async(ctx context.Context, h sdk.Host, callback string, token an
 	if args == nil {
 		args = []any{}
 	}
+	timeout := timeoutOpt.Or(0)
 	go func() {
 		var result asyncResult
-		value, err := handler(p.bg, h, args)
+		runCtx, cancel := withTimeout(p.bg, timeout)
+		defer cancel()
+		value, err := handler(runCtx, h, args)
+		if timedOut(runCtx) {
+			err = timeoutError(timeout)
+		}
 		if err != nil {
 			result.Error = err.Error()
 		} else {

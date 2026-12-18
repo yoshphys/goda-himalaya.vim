@@ -25,6 +25,12 @@
 "     the command-line window, or while the list itself has anything
 "     running (goda_himalaya#header#busy(): a fetch, a load-more, a move).
 "     A search-results view is never fetched for.
+"   - A fetch that never answers does not stop the automatic fetch for
+"     good. The Go side kills its himalaya process after
+"     s:timeout_s and answers with an error; should even that answer
+"     never come, the heartbeat gives up on the fetch after
+"     s:watchdog_s, discarding it (its answer is dropped if it comes
+"     after all) and reporting it once.
 "   - The heartbeat never starts the Go binary: while it is not running
 "     (e.g. before any request, or after it crashed) a tick does nothing.
 "     It stops itself once the interval is 0 or no list buffer is left,
@@ -39,12 +45,27 @@
 
 const s:heartbeat_ms = 10000
 
+" How long an automatic fetch may take on the Go side (seconds).
+const s:timeout_s = 120
+
+" How long the heartbeat waits for an automatic fetch to answer before
+" giving up on it (seconds): longer than s:timeout_s, so that the Go
+" side's own timeout normally answers first.
+const s:watchdog_s = s:timeout_s + 30
+
 const s:list_filetypes = ['goda-himalaya-envelope', 'goda-himalaya-bundle']
 
 let s:timer = -1
 
-" The automatic fetch running, as {bufnr}, or {} when none is.
+" The automatic fetch running, as {bufnr, started, request} (when it
+" started, and its list request's id), or {} when none is.
 let s:running = {}
+
+" goda_himalaya#auto#timeout(): how long, in seconds, an automatic fetch
+" may run on the Go side before it is cut short with an error.
+function! goda_himalaya#auto#timeout() abort
+  return s:timeout_s
+endfunction
 
 " Starts the heartbeat if goda_himalaya#config()'s auto_fetch_interval
 " asks for one and it is not running yet, or stops it when the interval
@@ -104,6 +125,11 @@ function! goda_himalaya#auto#_tick(now, check_user = v:true) abort
   endif
   if !empty(s:running)
     if bufexists(s:running.bufnr) && goda_himalaya#header#busy(s:running.bufnr)
+      if a:now - s:running.started < s:watchdog_s
+        return -1
+      endif
+      call s:give_up(s:running)
+      let s:running = {}
       return -1
     endif
     let s:running = {}
@@ -115,13 +141,29 @@ function! goda_himalaya#auto#_tick(now, check_user = v:true) abort
   if bufnr < 0
     return -1
   endif
-  let s:running = #{bufnr: bufnr}
-  if getbufvar(bufnr, '&filetype') ==# 'goda-himalaya-envelope'
-    call goda_himalaya#envelope#fetch_new_mail_for(bufnr, #{auto: v:true})
-  else
-    call goda_himalaya#bundle#fetch_new_mail_for(bufnr, #{auto: v:true})
-  endif
+  let kind = s:kind(bufnr)
+  call call('goda_himalaya#' . kind . '#fetch_new_mail_for', [bufnr, #{auto: v:true}])
+  let s:running = #{bufnr: bufnr, started: a:now,
+        \ request: call('goda_himalaya#' . kind . '#request_id', [bufnr])}
   return bufnr
+endfunction
+
+" "envelope" or "bundle", for {bufnr}'s own autoload functions.
+function! s:kind(bufnr) abort
+  return getbufvar(a:bufnr, '&filetype') ==# 'goda-himalaya-envelope' ? 'envelope' : 'bundle'
+endfunction
+
+" Gives up on {running}, an automatic fetch that has not answered within
+" s:watchdog_s: discards its list request, unless something else (gR, a
+" refresh) has superseded it since and is what is running now.
+function! s:give_up(running) abort
+  let kind = s:kind(a:running.bufnr)
+  if call('goda_himalaya#' . kind . '#request_id', [a:running.bufnr]) != a:running.request
+    return
+  endif
+  call call('goda_himalaya#' . kind . '#invalidate_inflight', [a:running.bufnr])
+  call goda_himalaya#auto#report_error(a:running.bufnr,
+        \ printf('himalaya: checking mail got no answer within %ds; gave up', s:watchdog_s))
 endfunction
 
 " The list shown in the current tab page whose automatic fetch is due at
