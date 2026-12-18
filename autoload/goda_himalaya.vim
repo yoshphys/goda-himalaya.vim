@@ -138,11 +138,10 @@ let s:config = #{
 "                     synchronously, every call, before anything else
 "                     this call might schedule could touch the index --
 "                     set it before auto_index (above) or
-"                     goda_himalaya#fulltext_index() ever run, since an
-"                     account's index, once opened, keeps using
-"                     whichever directory was in effect then for the
-"                     rest of this session regardless of a later change
-"                     here.
+"                     goda_himalaya#fulltext_index() ever run: an
+"                     account's index already open keeps its directory
+"                     until it is next closed (after a few seconds
+"                     unused).
 "   max_concurrent_requests (default 1) At most how many of this
 "                     plugin's own batched background fetches ever run
 "                     at once (goda_himalaya#max_concurrent_requests()):

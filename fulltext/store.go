@@ -6,20 +6,14 @@
 package fulltext
 
 import (
-	"errors"
 	"fmt"
 	"html"
-	"os"
-	"path/filepath"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/blevesearch/bleve/v2"
 	"github.com/blevesearch/bleve/v2/analysis"
 	"github.com/blevesearch/bleve/v2/mapping"
 	"github.com/blevesearch/bleve/v2/search/query"
-	"go.etcd.io/bbolt"
 )
 
 // Doc is one indexed message. Account picks the index (one per account)
@@ -63,198 +57,17 @@ type Status struct {
 	Error string `json:"error"`
 }
 
-// openFailure remembers one account's own failed bleve.OpenUsing/New
-// (never a baseDir/account-name validation error -- see index()'s own
-// doc comment on openFailed), so a second Vim's worth of searches
-// against an account some other process is actively holding the lock
-// on does not pay openTimeout's own wait on every single one of them.
-type openFailure struct {
-	err   error
-	until time.Time
-}
-
-// Store manages one bleve index per account, opened lazily and kept open
-// until Close.
-type Store struct {
-	// mu guards indexes, baseDir and openFailed. Opening an index may
-	// wait on another process's lock (see openTimeout), so it is not
-	// the same lock as progressMu: GetStatus must never wait on an
-	// index being opened.
-	mu      sync.Mutex
-	indexes map[string]bleve.Index
-	// baseDir is where every account's index lives, {baseDir}/{account}/
-	// bleve.index (see SetBaseDir); picking a default (e.g. falling back
-	// to the user's cache dir when the caller never sets this) is not
-	// this package's own concern -- see index_dir in goda_himalaya#config(),
-	// which always sends one.
-	baseDir string
-	// openFailed remembers a recent bleve.OpenUsing/New failure per
-	// account (see openFailureWindow), so index() can fail fast
-	// instead of waiting openTimeout out again on every call in the
-	// meantime -- cleared on that account's own next success, or
-	// outright by SetBaseDir (a new base directory invalidates
-	// whatever reason the old one failed for).
-	openFailed map[string]openFailure
-	// now is time.Now, overridable by tests so they never need an
-	// actual time.Sleep to exercise openFailureWindow's own boundary.
-	now func() time.Time
-
-	progressMu sync.Mutex
-	progress   map[string]Status
-}
-
-// NewStore returns an empty Store; indexes are opened on first use.
-func NewStore() *Store {
-	return &Store{indexes: map[string]bleve.Index{}, progress: map[string]Status{},
-		openFailed: map[string]openFailure{}, now: time.Now}
-}
-
-// SetBaseDir sets where every account's index lives from here on:
-// {dir}/{account}/bleve.index. See index_dir in goda_himalaya#config(), which
-// resends this on every call; an account whose index is already open
-// under a previous value (see Store's own indexes cache) keeps using it
-// for the rest of this process's life regardless -- set it before that
-// account's index is actually touched for the first time. Also clears
-// every remembered openFailed entry: whatever base directory they
-// failed against is no longer the one in effect.
-func (s *Store) SetBaseDir(dir string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.baseDir = dir
-	s.openFailed = map[string]openFailure{}
-}
-
-func indexDir(base, account string) string {
-	return filepath.Join(base, account, "bleve.index")
-}
-
-// validAccountDirName reports whether account is safe to use as a
-// single path component under baseDir: non-empty, not "." or "..",
-// and free of any path separator (checking for "\" too even outside
-// Windows, so a name valid on one platform does not quietly misbehave
-// on another) or NUL. Rejected outright rather than sanitized (e.g.
-// filepath.Base, which maps ".."/"a/.." back to ".." itself, not a
-// safe name) -- account names are user/config-chosen, not from mail
-// content, so a reject here means a config mistake, not an attack;
-// rejecting keeps distinct bad names from silently colliding onto the
-// same directory the way escaping them could.
-func validAccountDirName(account string) bool {
-	if account == "" || account == "." || account == ".." {
-		return false
-	}
-	return !strings.ContainsAny(account, "/\\\x00")
-}
-
-// openTimeout bounds how long opening an existing index waits for
-// another process (e.g. a second Vim's copy of this plugin) to
-// release its lock. Short, not generous: the other side of that lock
-// is a live process actively using it, not something expected to let
-// go within a search's own keystroke-to-keystroke budget, and
-// openFailureWindow below (not a long wait here) is what actually
-// keeps repeated searches from each paying this out in full one after
-// another.
-const openTimeout = "250ms"
-
-// openFailureWindow bounds how long index() keeps failing fast with a
-// bleve.OpenUsing/New failure's own remembered error, instead of
-// trying again. Long enough that a live full-text search (one call
-// per keystroke) does not pay openTimeout out again and again for as
-// long as another process keeps holding the lock; short enough that
-// closing that other process lets the next search recover well within
-// one real editing session, with no restart needed.
-const openFailureWindow = 30 * time.Second
-
-func (s *Store) index(account string) (bleve.Index, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if idx, ok := s.indexes[account]; ok {
-		return idx, nil
-	}
-	// baseDir empty (SetBaseDir never called this process) or relative
-	// both resolve against the Go process's own current directory --
-	// see SetBaseDir's own doc comment: the caller (goda_himalaya#config(),
-	// resent on every plugin (re)start -- see s:start() in
-	// autoload/goda_himalaya.vim) always sends an absolute one, but a
-	// caller that has not yet, or ever, must not silently scatter an
-	// index into wherever this process happened to be started from.
-	// Never remembered in openFailed: a config mistake like this
-	// should start working again the moment it is fixed, not sit
-	// behind openFailureWindow's own wait too.
-	if s.baseDir == "" || !filepath.IsAbs(s.baseDir) {
-		return nil, fmt.Errorf("the full-text index has no base directory configured yet (got %q): see goda_himalaya#config()", s.baseDir)
-	}
-	if !validAccountDirName(account) {
-		return nil, fmt.Errorf("the full-text index refuses this account name: %q", account)
-	}
-	if fail, ok := s.openFailed[account]; ok && s.now().Before(fail.until) {
-		return nil, fail.err
-	}
-	path := indexDir(s.baseDir, account)
-	idx, err := openOrCreate(path)
-	if err != nil {
-		if errors.Is(err, bbolt.ErrTimeout) {
-			err = fmt.Errorf("another process (another Vim's copy of this plugin?) is holding the full-text index for %q open", account)
-		} else {
-			err = fmt.Errorf("opening the full-text index for %q: %w", account, err)
-		}
-		s.openFailed[account] = openFailure{err: err, until: s.now().Add(openFailureWindow)}
-		return nil, err
-	}
-	delete(s.openFailed, account)
-	s.indexes[account] = idx
-	return idx, nil
-}
-
-// openOrCreate opens the index at path, creating it with indexMapping if
-// there is none, and building it again from nothing if it was made with
-// another schemaVersion (see there): a stale index cannot answer this
-// version's queries, and everything in it can be fetched again.
-func openOrCreate(path string) (bleve.Index, error) {
-	idx, err := bleve.OpenUsing(path, map[string]any{"bolt_timeout": openTimeout})
-	if err == nil {
-		v, verr := idx.GetInternal(schemaKey)
-		if verr == nil && string(v) == schemaVersion {
-			return idx, nil
-		}
-		idx.Close()
-		if verr != nil {
-			return nil, fmt.Errorf("reading the full-text index's schema version: %w", verr)
-		}
-		if err := os.RemoveAll(path); err != nil {
-			return nil, fmt.Errorf("removing an outdated full-text index: %w", err)
-		}
-	} else if !errors.Is(err, bleve.ErrorIndexPathDoesNotExist) {
-		return nil, err
-	}
-	// 0700: the index holds message bodies.
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, fmt.Errorf("creating %s: %w", filepath.Dir(path), err)
-	}
-	m, err := indexMapping()
-	if err != nil {
-		return nil, err
-	}
-	idx, err = bleve.New(path, m)
-	if err != nil {
-		return nil, err
-	}
-	if err := idx.SetInternal(schemaKey, []byte(schemaVersion)); err != nil {
-		idx.Close()
-		return nil, err
-	}
-	return idx, nil
-}
-
 func docID(mailbox, id string) string {
 	return mailbox + "/" + id
 }
 
 // Has reports whether message id, in mailbox, is already indexed.
 func (s *Store) Has(account, mailbox, id string) (bool, error) {
-	idx, err := s.index(account)
+	idx, release, err := s.acquire(account, false)
 	if err != nil {
 		return false, err
 	}
+	defer release()
 	doc, err := idx.Document(docID(mailbox, id))
 	if err != nil {
 		return false, err
@@ -262,13 +75,56 @@ func (s *Store) Has(account, mailbox, id string) (bool, error) {
 	return doc != nil, nil
 }
 
+// Missing returns those of ids, in mailbox, not indexed yet, in their
+// given order: one look at the index for a whole page of messages, so a
+// caller can fetch what is missing without holding the index meanwhile.
+func (s *Store) Missing(account, mailbox string, ids []string) ([]string, error) {
+	idx, release, err := s.acquire(account, false)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	var out []string
+	for _, id := range ids {
+		doc, err := idx.Document(docID(mailbox, id))
+		if err != nil {
+			return nil, err
+		}
+		if doc == nil {
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
 // Index adds or replaces d.
 func (s *Store) Index(d Doc) error {
-	idx, err := s.index(d.Account)
+	return s.IndexBatch(d.Account, []Doc{d})
+}
+
+// IndexBatch adds or replaces every one of docs, which must all be
+// account's, in one write: bleve applies a batch far faster than as
+// many single writes, and the index is held for writing only while it
+// does (see acquire).
+func (s *Store) IndexBatch(account string, docs []Doc) error {
+	if len(docs) == 0 {
+		return nil
+	}
+	idx, release, err := s.acquire(account, true)
 	if err != nil {
 		return err
 	}
-	return idx.Index(docID(d.Mailbox, d.ID), toIndexDoc(d))
+	defer release()
+	b := idx.NewBatch()
+	for _, d := range docs {
+		if d.Account != account {
+			return fmt.Errorf("IndexBatch: a document for %q in a batch for %q", d.Account, account)
+		}
+		if err := b.Index(docID(d.Mailbox, d.ID), toIndexDoc(d)); err != nil {
+			return err
+		}
+	}
+	return idx.Batch(b)
 }
 
 // Delete removes message id, in mailbox, from account's index -- a no-op,
@@ -278,10 +134,11 @@ func (s *Store) Index(d Doc) error {
 // message's old (mailbox, id) doc behind, pointing at wherever it used
 // to be rather than where it now is or that it is gone at all.
 func (s *Store) Delete(account, mailbox, id string) error {
-	idx, err := s.index(account)
+	idx, release, err := s.acquire(account, true)
 	if err != nil {
 		return err
 	}
+	defer release()
 	return idx.Delete(docID(mailbox, id))
 }
 
@@ -321,20 +178,6 @@ func (s *Store) GetStatus(account, mailbox string) Status {
 	return s.progress[statusKey(account, mailbox)]
 }
 
-// Close closes every index opened so far.
-func (s *Store) Close() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var errs []error
-	for account, idx := range s.indexes {
-		if err := idx.Close(); err != nil {
-			errs = append(errs, fmt.Errorf("closing the full-text index for %q: %w", account, err))
-		}
-		delete(s.indexes, account)
-	}
-	return errors.Join(errs...)
-}
-
 // SearchResult is one hit, with a plain-text body snippet around the match.
 type SearchResult struct {
 	Mailbox string `json:"mailbox"`
@@ -349,10 +192,11 @@ type SearchResult struct {
 // subject:bar`, see bleve.NewQueryStringQuery) against account's index,
 // most relevant first, each hit carrying a body snippet around the match.
 func (s *Store) Search(account, query string, limit int) ([]SearchResult, error) {
-	idx, err := s.index(account)
+	idx, release, err := s.acquire(account, false)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	req := bleve.NewSearchRequestOptions(bleve.NewQueryStringQuery(query), limit, 0, false)
 	req.Fields = []string{"mailbox", "id", "subject", "from", "date"}
 	req.Highlight = bleve.NewHighlight()
@@ -386,10 +230,11 @@ func (s *Store) Search(account, query string, limit int) ([]SearchResult, error)
 // up front means there is no top-N cutoff to silently miss one of them
 // under.
 func (s *Store) MatchDocs(account string, ids []string, query string) ([]SearchResult, error) {
-	idx, err := s.index(account)
+	idx, release, err := s.acquire(account, false)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -418,10 +263,11 @@ func (s *Store) MatchDocs(account string, ids []string, query string) ([]SearchR
 // "INBOX/Archive") inside the query itself, so the top {limit} are all
 // mailbox's own.
 func (s *Store) MatchBodyInMailbox(account, mailbox, query string, limit int) ([]SearchResult, error) {
-	idx, err := s.index(account)
+	idx, release, err := s.acquire(account, false)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	in := bleve.NewTermQuery(mailbox)
 	in.SetField(fieldMailbox)
 	req := bleve.NewSearchRequestOptions(bleve.NewConjunctionQuery(liveQuery(idx, query), in), limit, 0, false)

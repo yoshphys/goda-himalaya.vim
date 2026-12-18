@@ -226,10 +226,9 @@ goda_himalaya#config({opts})			*goda_himalaya#config()*
 				anything else this call might schedule could
 				touch the index -- set it before auto_index
 				(above) or |goda_himalaya#fulltext_index()|
-				ever run, since an account's index, once
-				opened, keeps using whichever directory was in
-				effect then for the rest of this session
-				regardless of a later change here.
+				ever run: an account's index already open
+				keeps its directory until it is next closed
+				(after a few seconds unused).
 		max_concurrent_requests
 				(default 1) At most how many of this plugin's
 				own batched background fetches ever run at
@@ -592,6 +591,14 @@ fields:
 	  the subject/sender matching the finder does itself still answers.
 	- In attachment names, ".", "_" and "-" separate words: "slides"
 	  finds "slides_v2.pdf".
+
+Several Vims can share the index.  Each holds an account's index only
+while it uses it -- for reading while it searches, for writing while it
+writes one batch of messages -- and closes it after a few seconds unused,
+so another Vim's finder can search while this one is indexing.  A finder
+search that meets another Vim's write in progress matches subject and
+sender only, its header saying "(body search unavailable)", and tries the
+index again after about 30 seconds.
 
 NOTE: Since v0.4.0 the index is laid out differently (it used to index
 Japanese one character at a time).  An index made by an earlier version is

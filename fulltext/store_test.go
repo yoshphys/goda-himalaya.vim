@@ -189,7 +189,7 @@ func TestIndexFailsFastWithinOpenFailureWindow(t *testing.T) {
 	remembered := errors.New("remembered failure")
 	s.openFailed[account] = openFailure{err: remembered, until: now.Add(openFailureWindow)}
 
-	_, err := s.index(account)
+	_, _, err := s.acquire(account, false)
 	if !errors.Is(err, remembered) {
 		t.Errorf("within the window: want the remembered error, got %v", err)
 	}
@@ -204,7 +204,7 @@ func TestIndexRetriesPastOpenFailureWindow(t *testing.T) {
 	s.now = func() time.Time { return now }
 	s.openFailed[account] = openFailure{err: errors.New("stale failure"), until: now.Add(-time.Second)}
 
-	if _, err := s.index(account); err != nil {
+	if _, _, err := s.acquire(account, false); err != nil {
 		t.Errorf("past the window: want a real retry to succeed, got %v", err)
 	}
 	if _, stillThere := s.openFailed[account]; stillThere {
@@ -227,7 +227,7 @@ func TestIndexClearsFailureMemoryOnSuccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.SetBaseDir(dir)
-	if _, err := s.index(account); err == nil {
+	if _, _, err := s.acquire(account, false); err == nil {
 		t.Fatal("opening a plain file as a bleve index: want an error, got none")
 	}
 	if _, ok := s.openFailed[account]; !ok {
@@ -243,7 +243,7 @@ func TestIndexClearsFailureMemoryOnSuccess(t *testing.T) {
 	fail.until = time.Now().Add(-time.Second)
 	s.openFailed[account] = fail
 
-	if _, err := s.index(account); err != nil {
+	if _, _, err := s.acquire(account, false); err != nil {
 		t.Errorf("fixed and past the window: want success, got %v", err)
 	}
 	if _, stillThere := s.openFailed[account]; stillThere {

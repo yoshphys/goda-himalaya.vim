@@ -36,22 +36,30 @@ func indexMailbox(ctx context.Context, client himalayacli.Client, store *fulltex
 			}
 			return
 		}
+		byID := make(map[string]himalayacli.Envelope, len(envelopes))
+		ids := make([]string, 0, len(envelopes))
 		for _, e := range envelopes {
+			byID[e.ID] = e
+			ids = append(ids, e.ID)
+		}
+		// One look at the index for the whole page, then the bodies
+		// fetched without holding it, then one write: the index is held
+		// only briefly, so a finder in another Vim can search meanwhile
+		// (see fulltext's handle.go).
+		missing, err := store.Missing(account, mailbox, ids)
+		if err != nil {
+			// The index itself is unusable (e.g. locked by another
+			// process): every later page would fail the same way.
+			st.Error = err.Error()
+			return
+		}
+		var docs []fulltext.Doc
+		for _, id := range missing {
 			if ctx.Err() != nil {
-				return
-			}
-			has, err := store.Has(account, mailbox, e.ID)
-			if err != nil {
-				// The index itself is unusable (e.g. locked by another
-				// process): every later message would fail the same way.
-				st.Error = err.Error()
-				return
-			}
-			if has {
-				continue
+				break
 			}
 			// One message failing to fetch or parse is skipped, not fatal.
-			raw, err := client.Read(ctx, account, mailbox, e.ID, false)
+			raw, err := client.Read(ctx, account, mailbox, id, false)
 			if err != nil {
 				continue
 			}
@@ -59,12 +67,18 @@ func indexMailbox(ctx context.Context, client himalayacli.Client, store *fulltex
 			if err != nil {
 				continue
 			}
-			if err := store.Index(indexDoc(account, mailbox, e.ID, e.Subject, e.Date, parsed)); err != nil {
-				st.Error = err.Error()
-				return
-			}
-			st.Indexed++
-			store.SetStatus(account, mailbox, st)
+			e := byID[id]
+			docs = append(docs, indexDoc(account, mailbox, id, e.Subject, e.Date, parsed))
+		}
+		// Written even when cancelled part way: what was fetched is kept.
+		if err := store.IndexBatch(account, docs); err != nil {
+			st.Error = err.Error()
+			return
+		}
+		st.Indexed += len(docs)
+		store.SetStatus(account, mailbox, st)
+		if ctx.Err() != nil {
+			return
 		}
 		if len(envelopes) < pageSize {
 			return
