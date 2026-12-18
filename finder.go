@@ -2,7 +2,6 @@ package main
 
 import (
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/sahilm/fuzzy"
@@ -58,6 +57,12 @@ func unifiedFuzzyMatch(envelopes []UnifiedEnvelope, query string) []MatchedEnvel
 // globalLimit is how many hits a finder's global mode takes from each
 // account's index: the newest that many.
 const globalLimit = 500
+
+// parsedDate is an RFC 3339 date, the zero time when it is not one.
+func parsedDate(date string) time.Time {
+	t, _ := time.Parse(time.RFC3339, date)
+	return t
+}
 
 func envelopeKey(account, mailbox, id string) string {
 	return account + "\x00" + mailbox + "\x00" + id
@@ -175,8 +180,14 @@ func findMatches(envelopes []UnifiedEnvelope, query string, global bool, store *
 				continue
 			}
 			// One message filed in several mailboxes (a Gmail label is
-			// one) is one row.
+			// one) is one row: the one already shown if any is, else
+			// the first.
 			sameMessage := map[string]bool{}
+			for _, h := range hits {
+				if h.MessageID != "" && seen[envelopeKey(account, h.Mailbox, h.ID)] {
+					sameMessage[h.MessageID] = true
+				}
+			}
 			for _, h := range hits {
 				k := envelopeKey(account, h.Mailbox, h.ID)
 				if seen[k] || (h.MessageID != "" && sameMessage[h.MessageID]) {
@@ -211,13 +222,9 @@ func findMatches(envelopes []UnifiedEnvelope, query string, global bool, store *
 		}
 		// Newest first across accounts too: each account's hits come
 		// sorted, but one after another.
+		// A date that does not parse counts as the oldest.
 		slices.SortStableFunc(found, func(a, b MatchedEnvelope) int {
-			ta, errA := time.Parse(time.RFC3339, a.Date)
-			tb, errB := time.Parse(time.RFC3339, b.Date)
-			if errA != nil || errB != nil {
-				return strings.Compare(b.Date, a.Date)
-			}
-			return tb.Compare(ta)
+			return parsedDate(b.Date).Compare(parsedDate(a.Date))
 		})
 		out = append(out, found...)
 	}

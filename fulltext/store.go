@@ -6,6 +6,7 @@
 package fulltext
 
 import (
+	"errors"
 	"fmt"
 	"html"
 	"strings"
@@ -54,6 +55,9 @@ type Status struct {
 	// (an account with no IMAP backend, read message by message).
 	Total   int  `json:"total"`
 	Running bool `json:"running"`
+	// Unreadable is how many messages of the mailbox could not be
+	// fetched or parsed (retried by later runs, then given up on).
+	Unreadable int `json:"unreadable"`
 	// Error is why the run stopped early ("" if it did not, or is still
 	// running). Messages that merely failed to fetch or parse one by one
 	// are skipped, not reported here.
@@ -68,6 +72,9 @@ func docID(mailbox, id string) string {
 func (s *Store) Has(account, mailbox, id string) (bool, error) {
 	idx, release, err := s.acquire(account, false)
 	if err != nil {
+		if errors.Is(err, errNoIndex) {
+			return false, nil
+		}
 		return false, err
 	}
 	defer release()
@@ -84,6 +91,9 @@ func (s *Store) Has(account, mailbox, id string) (bool, error) {
 func (s *Store) Missing(account, mailbox string, ids []string) ([]string, error) {
 	idx, release, err := s.acquire(account, false)
 	if err != nil {
+		if errors.Is(err, errNoIndex) {
+			return ids, nil
+		}
 		return nil, err
 	}
 	defer release()
@@ -201,6 +211,9 @@ type SearchResult struct {
 func (s *Store) MatchAccount(account, query string, limit int) ([]SearchResult, error) {
 	idx, release, err := s.acquire(account, false)
 	if err != nil {
+		if errors.Is(err, errNoIndex) {
+			return nil, nil
+		}
 		return nil, err
 	}
 	defer release()
@@ -236,6 +249,9 @@ func (s *Store) MatchAccount(account, query string, limit int) ([]SearchResult, 
 func (s *Store) Search(account, query string, limit int) ([]SearchResult, error) {
 	idx, release, err := s.acquire(account, false)
 	if err != nil {
+		if errors.Is(err, errNoIndex) {
+			return nil, nil
+		}
 		return nil, err
 	}
 	defer release()
@@ -274,6 +290,9 @@ func (s *Store) Search(account, query string, limit int) ([]SearchResult, error)
 func (s *Store) MatchDocs(account string, ids []string, query string) ([]SearchResult, error) {
 	idx, release, err := s.acquire(account, false)
 	if err != nil {
+		if errors.Is(err, errNoIndex) {
+			return nil, nil
+		}
 		return nil, err
 	}
 	defer release()
@@ -307,6 +326,9 @@ func (s *Store) MatchDocs(account string, ids []string, query string) ([]SearchR
 func (s *Store) MatchBodyInMailbox(account, mailbox, query string, limit int) ([]SearchResult, error) {
 	idx, release, err := s.acquire(account, false)
 	if err != nil {
+		if errors.Is(err, errNoIndex) {
+			return nil, nil
+		}
 		return nil, err
 	}
 	defer release()

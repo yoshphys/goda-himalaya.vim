@@ -193,7 +193,8 @@ func TestParseHeaderAndDecodePart(t *testing.T) {
 	}
 	// Cut short mid-base64, as a partial fetch leaves it: what decodes,
 	// decodes.
-	text, _ = DecodePart("Content-Transfer-Encoding: base64\r\n\r\n", []byte("5Lya6K2w5Lya"))
+	// 5Lya6K2w5Lya is 会議会: drop its last 2 characters, mid-quantum.
+	text, _ = DecodePart("Content-Transfer-Encoding: base64\r\n\r\n", []byte("5Lya6K2w5L"))
 	if !strings.HasPrefix(text, "会議") {
 		t.Errorf("partial %q", text)
 	}

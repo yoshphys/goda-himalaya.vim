@@ -1664,8 +1664,10 @@ function! goda_himalaya#fulltext_status_message(account, mailbox) abort
   let total = get(st, 'total', 0)
   let count = total > 0 ? printf('%d of %d message(s)', st.indexed, total)
         \ : printf('%d message(s)', st.indexed)
-  return printf('himalaya: %s/%s: indexed %s in this run (%s)', a:account, a:mailbox,
-        \ count, st.running ? 'still running'
+  let unreadable = get(st, 'unreadable', 0)
+  return printf('himalaya: %s/%s: indexed %s in this run%s (%s)', a:account, a:mailbox,
+        \ count, unreadable > 0 ? printf(', %d unreadable', unreadable) : '',
+        \ st.running ? 'still running'
         \ : empty(st.error) ? 'idle' : 'stopped: ' . st.error)
 endfunction
 

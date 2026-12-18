@@ -36,6 +36,11 @@ type SyncState struct {
 	// Failed are ids within [Low, High] whose message could not be
 	// fetched or parsed: what a later run should try again.
 	Failed []string `json:"failed,omitempty"`
+	// Tries is how many runs have failed each id of Failed.
+	Tries map[string]int `json:"tries,omitempty"`
+	// GaveUp are ids that failed in as many runs as a sync tries: no
+	// longer fetched, only counted.
+	GaveUp []string `json:"gaveUp,omitempty"`
 }
 
 func syncStateKey(mailbox string) []byte {
@@ -47,6 +52,9 @@ func syncStateKey(mailbox string) []byte {
 func (s *Store) SyncState(account, mailbox string) (SyncState, bool, error) {
 	idx, release, err := s.acquire(account, false)
 	if err != nil {
+		if errors.Is(err, errNoIndex) {
+			return SyncState{}, false, nil
+		}
 		return SyncState{}, false, err
 	}
 	defer release()
@@ -72,6 +80,8 @@ func (s *Store) SetSyncState(account, mailbox string, st SyncState) error {
 		return err
 	}
 	defer release()
+	s.syncedMu.Lock()
+	defer s.syncedMu.Unlock()
 	if err := updateSynced(idx, mailbox, true); err != nil {
 		return err
 	}
@@ -151,6 +161,9 @@ func (s *Store) Coverage() ([]Coverage, error) {
 func (s *Store) accountCoverage(account string) ([]Coverage, error) {
 	idx, release, err := s.acquire(account, false)
 	if err != nil {
+		if errors.Is(err, errNoIndex) {
+			return nil, nil
+		}
 		return nil, err
 	}
 	defer release()
@@ -230,6 +243,9 @@ const idsPage = 1000
 func (s *Store) IDs(account, mailbox string) ([]string, error) {
 	idx, release, err := s.acquire(account, false)
 	if err != nil {
+		if errors.Is(err, errNoIndex) {
+			return nil, nil
+		}
 		return nil, err
 	}
 	defer release()
@@ -283,6 +299,8 @@ func (s *Store) DeleteMailbox(account, mailbox string) error {
 			return err
 		}
 	}
+	s.syncedMu.Lock()
+	defer s.syncedMu.Unlock()
 	if err := updateSynced(idx, mailbox, false); err != nil {
 		return err
 	}

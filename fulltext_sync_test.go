@@ -48,6 +48,14 @@ type fakeMessage struct {
 type fakeMailbox struct {
 	UIDValidity uint64                 `json:"uidValidity"`
 	Messages    map[uint64]fakeMessage `json:"messages"`
+	// PoisonMeta makes a structure fetch that includes one of them fail
+	// as a whole; OmitMeta leaves them out of its answer; Unlisted leaves
+	// them out of `imap search`.
+	PoisonMeta []uint64 `json:"poisonMeta"`
+	OmitMeta   []uint64 `json:"omitMeta"`
+	Unlisted   []uint64 `json:"unlisted"`
+	// FailStatus makes `imap status` fail.
+	FailStatus bool `json:"failStatus"`
 }
 
 func fakeIMAP(dir string, args []string) int {
@@ -63,13 +71,21 @@ func fakeIMAP(dir string, args []string) int {
 		uids = append(uids, u)
 	}
 	slices.Sort(uids)
+	out := json.NewEncoder(os.Stdout)
+	if len(args) >= 2 && args[0] == "account" && args[1] == "list" {
+		out.Encode(map[string]any{"accounts": []map[string]any{{"name": "acct", "backends": []string{"imap", "smtp"}}}})
+		return 0
+	}
 	if len(args) < 2 || args[0] != "imap" {
 		fmt.Println(`{"error":"not imap"}`)
 		return 1
 	}
-	out := json.NewEncoder(os.Stdout)
 	switch args[1] {
 	case "status":
+		if mb.FailStatus {
+			fmt.Println(`{"error":"connection refused"}`)
+			return 1
+		}
 		next := uint64(1)
 		if len(uids) > 0 {
 			next = uids[len(uids)-1] + 1
@@ -78,14 +94,22 @@ func fakeIMAP(dir string, args []string) int {
 	case "search":
 		ids := []map[string]uint64{}
 		for _, u := range uids {
-			ids = append(ids, map[string]uint64{"id": u})
+			if !slices.Contains(mb.Unlisted, u) {
+				ids = append(ids, map[string]uint64{"id": u})
+			}
 		}
 		out.Encode(map[string]any{"uid_mode": true, "ids": ids})
 	case "fetch":
 		want := parseSet(args[len(args)-1])
 		var msgs []himalayacli.FetchedMessage
 		for _, u := range uids {
-			if !want(u) {
+			if want(u) && slices.Contains(mb.PoisonMeta, u) {
+				fmt.Println(`{"error":"cannot represent a structure"}`)
+				return 1
+			}
+		}
+		for _, u := range uids {
+			if !want(u) || slices.Contains(mb.OmitMeta, u) {
 				continue
 			}
 			m := mb.Messages[u]
@@ -419,5 +443,107 @@ func TestPlanMessage(t *testing.T) {
 	}
 	if got := pm.fetchItems(); got != "BODY.PEEK[HEADER] BODY.PEEK[1.1.MIME] BODY.PEEK[1.1]<0.262144>" {
 		t.Errorf("items %q", got)
+	}
+}
+
+// A mailbox synced while empty must still index the mail that arrives
+// in it later.
+func TestSyncMailboxIndexesMailArrivingInAnEmptyMailbox(t *testing.T) {
+	f := newFakeIMAPServer(t)
+	s := newSyncStore(t)
+	if st := runSync(t, f, s); st.Error != "" || st.Total != 0 {
+		t.Fatalf("empty: %+v", st)
+	}
+	f.mb.Messages[1] = singlePart("a", "first arrival")
+	f.mb.Messages[2] = singlePart("b", "second arrival")
+	if st := runSync(t, f, s); st.Error != "" || st.Indexed != 2 {
+		t.Fatalf("after mail arrived: %+v", st)
+	}
+	if got := strings.Join(hits(t, s, "arrival"), " "); got != "1 2" {
+		t.Errorf("hits %q", got)
+	}
+	state, _, _ := s.SyncState("acct", "INBOX")
+	if state.High != 2 || !state.Done {
+		t.Errorf("state %+v", state)
+	}
+}
+
+// A message whose structure the server cannot give, or leaves out, is
+// tried again in later runs and then given up on, never blocking the
+// rest of its chunk, and never taken for expunged.
+func TestSyncMailboxSkipsWhatItCannotDescribe(t *testing.T) {
+	f := newFakeIMAPServer(t)
+	for u := uint64(1); u <= 6; u++ {
+		f.mb.Messages[u] = singlePart(fmt.Sprint("m", u), "ordinary text")
+	}
+	f.mb.PoisonMeta = []uint64{2}
+	f.mb.OmitMeta = []uint64{5}
+	s := newSyncStore(t)
+
+	st := runSync(t, f, s)
+	if st.Error != "" || st.Indexed != 4 || st.Unreadable != 2 {
+		t.Fatalf("status %+v", st)
+	}
+	if got := strings.Join(hits(t, s, "ordinary"), " "); got != "1 3 4 6" {
+		t.Errorf("hits %q", got)
+	}
+	for run := 2; run <= maxTries; run++ {
+		if st := runSync(t, f, s); st.Error != "" || st.Total != 2 || st.Unreadable != 2 {
+			t.Fatalf("run %d: %+v", run, st)
+		}
+	}
+	state, _, _ := s.SyncState("acct", "INBOX")
+	if len(state.Failed) != 0 || strings.Join(state.GaveUp, " ") != "2 5" {
+		t.Errorf("after %d runs: %+v", maxTries, state)
+	}
+	if st := runSync(t, f, s); st.Total != 0 || st.Unreadable != 2 {
+		t.Errorf("given up on, still fetched: %+v", st)
+	}
+
+	// Readable again, but given up on: stays so. Expunged: forgotten.
+	delete(f.mb.Messages, 2)
+	f.mb.PoisonMeta = nil
+	runSync(t, f, s)
+	state, _, _ = s.SyncState("acct", "INBOX")
+	if strings.Join(state.GaveUp, " ") != "5" {
+		t.Errorf("an expunged message is still counted: %+v", state)
+	}
+}
+
+// A UID list shorter than the mailbox must not delete what it leaves
+// out; an empty one for a mailbox with messages stops the run.
+func TestSyncMailboxDistrustsAShortList(t *testing.T) {
+	f := newFakeIMAPServer(t)
+	f.mb.Messages[1] = singlePart("a", "kept text")
+	f.mb.Messages[2] = singlePart("b", "kept text")
+	s := newSyncStore(t)
+	runSync(t, f, s)
+
+	f.mb.Unlisted = []uint64{1}
+	if st := runSync(t, f, s); st.Error != "" {
+		t.Fatalf("short list: %+v", st)
+	}
+	if got := strings.Join(hits(t, s, "kept"), " "); got != "1 2" {
+		t.Errorf("after a short list: %q", got)
+	}
+	f.mb.Unlisted = []uint64{1, 2}
+	if st := runSync(t, f, s); st.Error == "" {
+		t.Errorf("an empty list for a mailbox of 2: want an error, got %+v", st)
+	}
+	if got := strings.Join(hits(t, s, "kept"), " "); got != "1 2" {
+		t.Errorf("after an empty list: %q", got)
+	}
+}
+
+// An IMAP account whose server does not answer reports the error, and
+// never falls back to reading whole messages.
+func TestSyncMailboxDoesNotFallBackOnAnError(t *testing.T) {
+	f := newFakeIMAPServer(t)
+	f.mb.Messages[1] = singlePart("a", "text")
+	f.mb.FailStatus = true
+	s := newSyncStore(t)
+	st := runSync(t, f, s)
+	if !strings.Contains(st.Error, "connection refused") || st.Indexed != 0 {
+		t.Errorf("status %+v", st)
 	}
 }

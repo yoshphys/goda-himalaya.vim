@@ -3,6 +3,7 @@ package fulltext
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -54,6 +55,11 @@ type Store struct {
 
 	progressMu sync.Mutex
 	progress   map[string]Status
+
+	// syncedMu serializes updates of the synced-mailbox list, one
+	// read-modify-write of one internal key that two syncs of one
+	// account's mailboxes would otherwise race on.
+	syncedMu sync.Mutex
 }
 
 // entry is one account's index, as far as it is open.
@@ -153,6 +159,10 @@ func validAccountDirName(account string) bool {
 	return !strings.ContainsAny(account, "/\\\x00")
 }
 
+// errNoIndex is acquire's answer, for reading, about an account with no
+// index yet: every reader takes it as an empty index.
+var errNoIndex = errors.New("no full-text index yet")
+
 // acquire returns account's index, opened for writing if {write} (one
 // already open for writing serves reads too), and the release func the
 // caller must call once done with it: the index stays open while anyone
@@ -200,6 +210,12 @@ func (s *Store) acquire(account string, write bool) (bleve.Index, func(), error)
 		if !write {
 			if err := s.recentFailure(account); err != nil {
 				return nil, nil, err
+			}
+			// Reading never creates an index: an account nothing was
+			// ever indexed for (a message merely read, a finder opened
+			// on it) stays without one, and out of Accounts.
+			if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+				return nil, nil, errNoIndex
 			}
 		}
 		timeout := openTimeout

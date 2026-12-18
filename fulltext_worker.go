@@ -161,8 +161,12 @@ func indexDoc(account, mailbox, id, subject, date string, parsed mailmime.Messag
 type indexQueue struct {
 	store *fulltext.Store
 	mu    sync.Mutex
-	docs  map[string][]fulltext.Doc // by account
+	queue map[string][]queuedMessage // by account
 	timer *time.Timer
+}
+
+type queuedMessage struct {
+	mailbox, id, raw string
 }
 
 // indexQueueDelay is how long indexQueue gathers messages before writing
@@ -170,19 +174,16 @@ type indexQueue struct {
 const indexQueueDelay = 3 * time.Second
 
 func newIndexQueue(store *fulltext.Store) *indexQueue {
-	return &indexQueue{store: store, docs: map[string][]fulltext.Doc{}}
+	return &indexQueue{store: store, queue: map[string][]queuedMessage{}}
 }
 
 // add queues message id of account/mailbox, {raw} its bytes. Cheap: the
-// parse and the index are left to the flush.
+// parse and the index are left to the flush, and only for a mailbox
+// that is synced.
 func (q *indexQueue) add(account, mailbox, id, raw string) {
-	parsed, err := mailmime.Parse(raw)
-	if err != nil {
-		return
-	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	q.docs[account] = append(q.docs[account], indexDoc(account, mailbox, id, "", "", parsed))
+	q.queue[account] = append(q.queue[account], queuedMessage{mailbox, id, raw})
 	if q.timer == nil {
 		q.timer = time.AfterFunc(indexQueueDelay, q.flush)
 	}
@@ -190,23 +191,30 @@ func (q *indexQueue) add(account, mailbox, id, raw string) {
 
 func (q *indexQueue) flush() {
 	q.mu.Lock()
-	docs := q.docs
-	q.docs = map[string][]fulltext.Doc{}
+	queue := q.queue
+	q.queue = map[string][]queuedMessage{}
 	q.timer = nil
 	q.mu.Unlock()
-	for account, ds := range docs {
+	for account, msgs := range queue {
 		synced := map[string]bool{}
-		var keep []fulltext.Doc
-		for _, d := range ds {
-			ok, seen := synced[d.Mailbox]
+		var docs []fulltext.Doc
+		for _, m := range msgs {
+			ok, seen := synced[m.mailbox]
 			if !seen {
-				_, ok, _ = q.store.SyncState(account, d.Mailbox)
-				synced[d.Mailbox] = ok
+				_, ok, _ = q.store.SyncState(account, m.mailbox)
+				synced[m.mailbox] = ok
 			}
-			if ok {
-				keep = append(keep, d)
+			if !ok {
+				continue
 			}
+			parsed, err := mailmime.Parse(m.raw)
+			if err != nil {
+				continue
+			}
+			docs = append(docs, indexDoc(account, m.mailbox, m.id, "", "", parsed))
 		}
-		q.store.IndexBatch(account, keep)
+		if len(docs) > 0 {
+			q.store.IndexBatch(account, docs)
+		}
 	}
 }

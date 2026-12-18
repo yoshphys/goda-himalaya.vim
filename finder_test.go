@@ -227,3 +227,35 @@ func mustIndex(t *testing.T, s *fulltext.Store, d fulltext.Doc) {
 		t.Fatal(err)
 	}
 }
+
+// A message already shown (here matched by subject in the list the
+// finder was opened on) is not shown again from another mailbox it is
+// filed in.
+func TestFindMatchesGlobalDedupesAgainstShownRows(t *testing.T) {
+	store, account := newFinderTestStore(t)
+	mustIndex(t, store, fulltext.Doc{Account: account, Mailbox: "INBOX", ID: "1", MessageID: "<m@x>", Subject: "Budget report", Body: "numbers", Date: "2026-02-01T00:00:00Z"})
+	mustIndex(t, store, fulltext.Doc{Account: account, Mailbox: "All Mail", ID: "9", MessageID: "<m@x>", Subject: "Budget report", Body: "numbers", Date: "2026-02-01T00:00:00Z"})
+	envelopes := []UnifiedEnvelope{env(account, "INBOX", "1", "Budget report", "alice")}
+
+	got, _ := findMatches(envelopes, "Budget", true, store)
+	if len(got) != 1 || got[0].Mailbox != "INBOX" {
+		t.Errorf("got %+v, want the INBOX row alone", got)
+	}
+}
+
+// Undated hits come after dated ones, across accounts too.
+func TestFindMatchesGlobalPutsUndatedLast(t *testing.T) {
+	store, account := newFinderTestStore(t)
+	mustIndex(t, store, fulltext.Doc{Account: account, Mailbox: "INBOX", ID: "1", Body: "budget", Date: "garbage"})
+	mustIndex(t, store, fulltext.Doc{Account: "other", Mailbox: "INBOX", ID: "2", Body: "budget", Date: "2020-01-01T00:00:00Z"})
+	mustIndex(t, store, fulltext.Doc{Account: account, Mailbox: "INBOX", ID: "3", Body: "budget", Date: "2026-01-01T00:00:00Z"})
+
+	got, _ := findMatches(nil, "budget", true, store)
+	var ids []string
+	for _, e := range got {
+		ids = append(ids, e.ID)
+	}
+	if strings.Join(ids, " ") != "3 2 1" {
+		t.Errorf("order %v, want 3 2 1", ids)
+	}
+}

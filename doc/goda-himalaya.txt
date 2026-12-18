@@ -619,12 +619,17 @@ goda_himalaya#fulltext_index({account}, {mailbox})	*goda_himalaya#fulltext_index
 	last one stopped: new mail first, then messages that failed to
 	fetch last time, then older mail, newest first, down to the oldest.
 	Messages expunged since the last run (by another client, say) leave
-	the index, and a mailbox the server renumbered (a new UIDVALIDITY)
-	is indexed again from nothing.  A run stops after fetching 1 GiB,
+	the index -- unless the server listed fewer messages than the
+	mailbox holds, when that waits for a run that lists them all -- and
+	a mailbox the server renumbered (a new UIDVALIDITY) is indexed
+	again from nothing.  A message that cannot be fetched or parsed is
+	skipped, tried again by the next runs, and given up on after
+	failing in 3 (see {unreadable} in |goda_himalaya#fulltext_status()|).  A run stops after fetching 1 GiB,
 	so a provider's daily download limit (Gmail's is 2.5 GB) is not
-	spent at once; start it again to go on.  On an account with no
-	IMAP backend, every message not indexed yet is read whole, one by
-	one.
+	spent at once; start it again to go on.  If the server cannot be
+	reached the run stops with that error.  On an account whose
+	backends (as himalaya's config declares them) include no IMAP,
+	every message not indexed yet is read whole, one by one.
 
 	Once a mailbox has been indexed, a message of it the plugin fetches
 	anyway -- to read or preview it, or reading ahead
@@ -654,10 +659,13 @@ goda_himalaya#fulltext_coverage_summary({coverage})
 
 goda_himalaya#fulltext_status({account}, {mailbox})	*goda_himalaya#fulltext_status()*
 	{mailbox}'s current indexing progress: a dict {indexed, total,
-	running, error}.  {indexed} is how many messages the current (or
-	last) run has indexed so far, out of the {total} it set out to
-	index (0 when it cannot tell: an account with no IMAP backend).
-	{error} is why the last run stopped early, '' if it did not.
+	unreadable, running, error}.  {indexed} is how many messages the
+	current (or last) run has indexed so far, out of the {total} it set
+	out to index (0 when it cannot tell: an account with no IMAP
+	backend).  {unreadable} is how many of the mailbox's messages could
+	not be fetched or parsed: each is tried again in the next runs, and
+	given up on after failing in 3.  {error} is why the last run
+	stopped early, '' if it did not.
 
 goda_himalaya#fulltext_index_message({account}, {mailbox})
 					*goda_himalaya#fulltext_index_message()*
@@ -668,8 +676,8 @@ goda_himalaya#fulltext_index_message({account}, {mailbox})
 
 goda_himalaya#fulltext_status_message({account}, {mailbox})
 					*goda_himalaya#fulltext_status_message()*
-	|goda_himalaya#fulltext_status()|'s own {indexed, running, error},
-	worded as a ready-to-|:echomsg| message.
+	|goda_himalaya#fulltext_status()|'s own {indexed, total, unreadable,
+	running, error}, worded as a ready-to-|:echomsg| message.
 
 goda_himalaya#fulltext_search({account}, {query})	*goda_himalaya#fulltext_search()*
 	{account}'s indexed messages (across every mailbox

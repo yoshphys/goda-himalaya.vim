@@ -203,6 +203,10 @@ func TestIndexRetriesPastOpenFailureWindow(t *testing.T) {
 	now := time.Now()
 	s.now = func() time.Time { return now }
 	s.openFailed[account] = openFailure{err: errors.New("stale failure"), until: now.Add(-time.Second)}
+	// Reading never creates an index: there must be one to open.
+	if err := create(indexDir(s.baseDir, account)); err != nil {
+		t.Fatal(err)
+	}
 
 	if _, _, err := s.acquire(account, false); err != nil {
 		t.Errorf("past the window: want a real retry to succeed, got %v", err)
@@ -239,6 +243,9 @@ func TestIndexClearsFailureMemoryOnSuccess(t *testing.T) {
 	if err := os.Remove(blocker); err != nil {
 		t.Fatal(err)
 	}
+	if err := create(blocker); err != nil {
+		t.Fatal(err)
+	}
 	fail := s.openFailed[account]
 	fail.until = time.Now().Add(-time.Second)
 	s.openFailed[account] = fail
@@ -257,5 +264,27 @@ func TestSetBaseDirClearsAllFailureMemory(t *testing.T) {
 	s.SetBaseDir(t.TempDir())
 	if len(s.openFailed) != 0 {
 		t.Errorf("SetBaseDir: want openFailed cleared, got %v", s.openFailed)
+	}
+}
+
+// Reading an account nothing was indexed for neither fails nor creates
+// an index: a message read, or a finder opened, in such an account must
+// not make it one Accounts lists.
+func TestReadingNeverCreatesAnIndex(t *testing.T) {
+	s, account := newTestStore(t)
+	if _, ok, err := s.SyncState(account, "INBOX"); err != nil || ok {
+		t.Errorf("SyncState: ok %v, err %v", ok, err)
+	}
+	if res, err := s.MatchAccount(account, "x", 10); err != nil || len(res) != 0 {
+		t.Errorf("MatchAccount: %v, %v", res, err)
+	}
+	if got, err := s.Missing(account, "INBOX", []string{"1", "2"}); err != nil || len(got) != 2 {
+		t.Errorf("Missing: %v, %v", got, err)
+	}
+	if accounts, err := s.Accounts(); err != nil || len(accounts) != 0 {
+		t.Errorf("Accounts: %v, %v", accounts, err)
+	}
+	if _, err := os.Stat(indexDir(s.baseDir, account)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("an index was created: %v", err)
 	}
 }
