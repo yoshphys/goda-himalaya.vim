@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -56,6 +57,12 @@ type fakeMailbox struct {
 	Unlisted   []uint64 `json:"unlisted"`
 	// FailStatus makes `imap status` fail.
 	FailStatus bool `json:"failStatus"`
+	// BrokenRaw makes a raw FETCH of the message answer with a literal
+	// cut short, leaving the whole answer unreadable.
+	BrokenRaw []uint64 `json:"brokenRaw"`
+	// DieAfterFetches makes every command fail once that many structure
+	// fetches were made (0: never).
+	DieAfterFetches int `json:"dieAfterFetches"`
 }
 
 func fakeIMAP(dir string, args []string) int {
@@ -71,6 +78,17 @@ func fakeIMAP(dir string, args []string) int {
 		uids = append(uids, u)
 	}
 	slices.Sort(uids)
+	if mb.DieAfterFetches > 0 && len(args) >= 2 && args[0] == "imap" {
+		n, _ := os.ReadFile(filepath.Join(dir, "fetches"))
+		count, _ := strconv.Atoi(string(n))
+		if count >= mb.DieAfterFetches {
+			fmt.Println(`{"error":"connection reset"}`)
+			return 1
+		}
+		if args[1] == "fetch" {
+			os.WriteFile(filepath.Join(dir, "fetches"), []byte(strconv.Itoa(count+1)), 0o644)
+		}
+	}
 	out := json.NewEncoder(os.Stdout)
 	if len(args) >= 2 && args[0] == "account" && args[1] == "list" {
 		out.Encode(map[string]any{"accounts": []map[string]any{{"name": "acct", "backends": []string{"imap", "smtp"}}}})
@@ -142,6 +160,10 @@ func fakeIMAP(dir string, args []string) int {
 				fmt.Printf("%s NO failed\r\n", tag)
 				continue
 			}
+			if slices.Contains(mb.BrokenRaw, u) {
+				fmt.Printf("* 1 FETCH (UID %d BODY[HEADER] {99999}\r\ncut short", u)
+				return 0
+			}
 			fmt.Printf("* 1 FETCH (UID %d", u)
 			for _, it := range itemRe.FindAllStringSubmatch(mm[3], -1) {
 				sec := it[1]
@@ -205,6 +227,8 @@ type fakeIMAPServer struct {
 	dir    string
 	client himalayacli.Client
 	mb     fakeMailbox
+	// retry is runSync's retryGaveUp.
+	retry bool
 }
 
 func newFakeIMAPServer(t *testing.T) *fakeIMAPServer {
@@ -229,6 +253,7 @@ func (f *fakeIMAPServer) save() {
 		f.t.Fatal(err)
 	}
 	os.Remove(filepath.Join(f.dir, "raw.log"))
+	os.Remove(filepath.Join(f.dir, "fetches"))
 }
 
 func (f *fakeIMAPServer) rawLog() string {
@@ -299,7 +324,7 @@ func runSync(t *testing.T, f *fakeIMAPServer, s *fulltext.Store) fulltext.Status
 	if !s.TryStart("acct", "INBOX") {
 		t.Fatal("TryStart")
 	}
-	indexMailbox(context.Background(), f.client, s, "acct", "INBOX")
+	indexMailbox(context.Background(), f.client, s, "acct", "INBOX", f.retry)
 	return s.GetStatus("acct", "INBOX")
 }
 
@@ -510,28 +535,133 @@ func TestSyncMailboxSkipsWhatItCannotDescribe(t *testing.T) {
 	}
 }
 
-// A UID list shorter than the mailbox must not delete what it leaves
-// out; an empty one for a mailbox with messages stops the run.
+// A UID list shorter than the mailbox stops the run, changing nothing:
+// not the index, not the ids to try again, not how far it got.
 func TestSyncMailboxDistrustsAShortList(t *testing.T) {
 	f := newFakeIMAPServer(t)
-	f.mb.Messages[1] = singlePart("a", "kept text")
-	f.mb.Messages[2] = singlePart("b", "kept text")
+	for u := uint64(1); u <= 4; u++ {
+		f.mb.Messages[u] = singlePart(fmt.Sprint("m", u), "kept text")
+	}
+	f.mb.Messages[3] = fakeMessage{Header: header("m3"), FailRaw: true,
+		Parts: []fakePart{{Section: "1", Body: "kept text"}}, Structure: leaf("text/plain", 9)}
 	s := newSyncStore(t)
 	runSync(t, f, s)
+	before, _, _ := s.SyncState("acct", "INBOX")
+	if strings.Join(before.Failed, " ") != "3" {
+		t.Fatalf("setup: %+v", before)
+	}
 
-	f.mb.Unlisted = []uint64{1}
-	if st := runSync(t, f, s); st.Error != "" {
-		t.Fatalf("short list: %+v", st)
+	for _, unlisted := range [][]uint64{{1}, {3}, {1, 2, 3, 4}} {
+		f.mb.Unlisted = unlisted
+		if st := runSync(t, f, s); !strings.Contains(st.Error, "listed") {
+			t.Errorf("unlisted %v: want an error, got %+v", unlisted, st)
+		}
+		if got := strings.Join(hits(t, s, "kept"), " "); got != "1 2 4" {
+			t.Errorf("unlisted %v: hits %q", unlisted, got)
+		}
+		after, _, _ := s.SyncState("acct", "INBOX")
+		if !reflect.DeepEqual(after, before) {
+			t.Errorf("unlisted %v: state %+v, was %+v", unlisted, after, before)
+		}
 	}
-	if got := strings.Join(hits(t, s, "kept"), " "); got != "1 2" {
-		t.Errorf("after a short list: %q", got)
+}
+
+// A fresh mailbox listed short is not marked done with what it left out.
+func TestSyncMailboxDoesNotFinishOnAShortList(t *testing.T) {
+	f := newFakeIMAPServer(t)
+	for u := uint64(1); u <= 4; u++ {
+		f.mb.Messages[u] = singlePart(fmt.Sprint("m", u), "text")
 	}
-	f.mb.Unlisted = []uint64{1, 2}
-	if st := runSync(t, f, s); st.Error == "" {
-		t.Errorf("an empty list for a mailbox of 2: want an error, got %+v", st)
+	f.mb.Unlisted = []uint64{1, 3}
+	s := newSyncStore(t)
+	runSync(t, f, s)
+	f.mb.Unlisted = nil
+	if st := runSync(t, f, s); st.Indexed != 4 {
+		t.Errorf("status %+v", st)
 	}
-	if got := strings.Join(hits(t, s, "kept"), " "); got != "1 2" {
-		t.Errorf("after an empty list: %q", got)
+}
+
+// When every structure fetch fails while the server still answers, the
+// run stops with an error, counting no try against any message.
+func TestSyncMailboxStopsWhenEverythingFails(t *testing.T) {
+	f := newFakeIMAPServer(t)
+	for u := uint64(1); u <= 40; u++ {
+		f.mb.Messages[u] = singlePart(fmt.Sprint("m", u), "text")
+		f.mb.PoisonMeta = append(f.mb.PoisonMeta, u)
+	}
+	s := newSyncStore(t)
+	for run := 1; run <= maxTries+1; run++ {
+		if st := runSync(t, f, s); !strings.Contains(st.Error, "too many") {
+			t.Fatalf("run %d: %+v", run, st)
+		}
+	}
+	state, _, _ := s.SyncState("acct", "INBOX")
+	if len(state.Failed)+len(state.GaveUp) != 0 || state.Done {
+		t.Errorf("state %+v", state)
+	}
+	f.mb.PoisonMeta = nil
+	if st := runSync(t, f, s); st.Indexed != 40 {
+		t.Errorf("once the server is well: %+v", st)
+	}
+}
+
+// The server dying in the middle of finding a poison message stops the
+// run, counting no try.
+func TestSyncMailboxStopsWhenTheServerDiesMidSearch(t *testing.T) {
+	f := newFakeIMAPServer(t)
+	for u := uint64(1); u <= 64; u++ {
+		f.mb.Messages[u] = singlePart(fmt.Sprint("m", u), "text")
+	}
+	f.mb.PoisonMeta = []uint64{17}
+	f.mb.DieAfterFetches = 3
+	s := newSyncStore(t)
+	if st := runSync(t, f, s); st.Error == "" || st.Unreadable != 0 {
+		t.Errorf("status %+v", st)
+	}
+	state, _, _ := s.SyncState("acct", "INBOX")
+	if len(state.Failed)+len(state.GaveUp) != 0 {
+		t.Errorf("state %+v", state)
+	}
+}
+
+// An answer that cannot be read costs only the message it is about,
+// not the rest of its batch.
+func TestSyncMailboxIsolatesAnUnreadableAnswer(t *testing.T) {
+	f := newFakeIMAPServer(t)
+	for u := uint64(1); u <= 20; u++ {
+		f.mb.Messages[u] = singlePart(fmt.Sprint("m", u), "text")
+	}
+	f.mb.BrokenRaw = []uint64{7}
+	s := newSyncStore(t)
+	if st := runSync(t, f, s); st.Error != "" || st.Indexed != 19 || st.Unreadable != 1 {
+		t.Errorf("status %+v", st)
+	}
+	state, _, _ := s.SyncState("acct", "INBOX")
+	if strings.Join(state.Failed, " ") != "7" {
+		t.Errorf("state %+v", state)
+	}
+}
+
+// gI tries the messages given up on once more.
+func TestSyncMailboxRetriesGivenUpOnRequest(t *testing.T) {
+	f := newFakeIMAPServer(t)
+	f.mb.Messages[1] = singlePart("a", "text")
+	f.mb.Messages[2] = singlePart("b", "text")
+	f.mb.OmitMeta = []uint64{2}
+	s := newSyncStore(t)
+	for range maxTries {
+		runSync(t, f, s)
+	}
+	f.mb.OmitMeta = nil
+	if st := runSync(t, f, s); st.Total != 0 || st.Unreadable != 1 {
+		t.Fatalf("given up on, without retry: %+v", st)
+	}
+	f.retry = true
+	if st := runSync(t, f, s); st.Indexed != 1 || st.Unreadable != 0 {
+		t.Errorf("with retry: %+v", st)
+	}
+	if got := strings.Join(hits(t, s, "text"), " "); got != "1 2" {
+		t.Errorf("hits %q", got)
 	}
 }
 

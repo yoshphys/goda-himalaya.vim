@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -54,13 +56,16 @@ const (
 	// maxTries is how many runs a message may fail in before the sync
 	// gives up on it.
 	maxTries = 3
+	// maxBadPerChunk is how many messages of one chunk may fail before
+	// the run stops instead, none of them counted as tried.
+	maxBadPerChunk = 10
 )
 
 // indexMailbox indexes mailbox: by syncMailbox on an IMAP account, else
 // by reading each message whole (indexMailboxByRead). The caller must
 // already own the run (store.TryStart returned true); indexMailbox ends
 // it, with Running false, whatever happens.
-func indexMailbox(ctx context.Context, client himalayacli.Client, store *fulltext.Store, account, mailbox string) {
+func indexMailbox(ctx context.Context, client himalayacli.Client, store *fulltext.Store, account, mailbox string, retryGaveUp bool) {
 	stop := func(err error) {
 		st := fulltext.Status{}
 		if ctx.Err() == nil {
@@ -88,7 +93,7 @@ func indexMailbox(ctx context.Context, client himalayacli.Client, store *fulltex
 		stop(fmt.Errorf("the server reports no UIDVALIDITY for %s", mailbox))
 		return
 	}
-	syncMailbox(ctx, client, store, account, mailbox, status)
+	syncMailbox(ctx, client, store, account, mailbox, status, retryGaveUp)
 }
 
 // hasIMAP reports whether account's backends, as himalaya's config
@@ -108,7 +113,9 @@ func hasIMAP(ctx context.Context, client himalayacli.Client, account string) (bo
 
 // syncMailbox brings mailbox's index up to date with the server, as the
 // comment at the top of this file describes, given its {status}.
-func syncMailbox(ctx context.Context, client himalayacli.Client, store *fulltext.Store, account, mailbox string, status himalayacli.IMAPStatus) {
+//
+// With retryGaveUp, messages given up on are tried once more.
+func syncMailbox(ctx context.Context, client himalayacli.Client, store *fulltext.Store, account, mailbox string, status himalayacli.IMAPStatus, retryGaveUp bool) {
 	st := fulltext.Status{Running: true}
 	defer func() {
 		st.Running = false
@@ -147,32 +154,34 @@ func syncMailbox(ctx context.Context, client himalayacli.Client, store *fulltext
 		present[u] = true
 	}
 
-	// The list is what decides which indexed messages were expunged, so
-	// one shorter than the mailbox (a search the server cut short, an
-	// answer himalaya read wrong) must not delete them. A message
-	// expunged between the status and the search only waits a run.
-	if len(uids) == 0 && status.Messages > 0 {
-		fail(fmt.Errorf("the server listed no messages of %s, which holds %d", mailbox, status.Messages))
+	// The list decides what was expunged, what is left to index, and
+	// when the mailbox is done, so one shorter than the mailbox (a
+	// search the server cut short, an answer himalaya read wrong) stops
+	// the run. Messages expunged between the status and the search are
+	// told apart by asking the status again.
+	if uint64(len(uids)) < status.Messages {
+		again, err := client.IMAPStatus(ctx, account, mailbox)
+		if err != nil || again.UIDValidity != status.UIDValidity || uint64(len(uids)) < again.Messages {
+			fail(fmt.Errorf("the server listed %d messages of %s, which holds %d; index it again later", len(uids), mailbox, status.Messages))
+			return
+		}
+	}
+
+	// Messages expunged since (by another client, say): out of the index.
+	indexed, err := store.IDs(account, mailbox)
+	if err != nil {
+		fail(err)
 		return
 	}
-	if uint64(len(uids)) >= status.Messages {
-		// Messages expunged since (by another client, say): out of the
-		// index.
-		indexed, err := store.IDs(account, mailbox)
-		if err != nil {
-			fail(err)
-			return
+	var gone []string
+	for _, id := range indexed {
+		if u, err := strconv.ParseUint(id, 10, 64); err != nil || !present[u] {
+			gone = append(gone, id)
 		}
-		var gone []string
-		for _, id := range indexed {
-			if u, err := strconv.ParseUint(id, 10, 64); err != nil || !present[u] {
-				gone = append(gone, id)
-			}
-		}
-		if err := store.DeleteIDs(account, mailbox, gone); err != nil {
-			fail(err)
-			return
-		}
+	}
+	if err := store.DeleteIDs(account, mailbox, gone); err != nil {
+		fail(err)
+		return
 	}
 
 	var newer, retry, older []uint64
@@ -187,7 +196,13 @@ func syncMailbox(ctx context.Context, client himalayacli.Client, store *fulltext
 	}
 	gaveUp := map[uint64]bool{}
 	for _, id := range state.GaveUp {
-		if u, err := strconv.ParseUint(id, 10, 64); err == nil && present[u] {
+		u, err := strconv.ParseUint(id, 10, 64)
+		switch {
+		case err != nil || !present[u]:
+		case retryGaveUp:
+			// One more try: failing again gives up on it again.
+			failed[u] = maxTries - 1
+		default:
 			gaveUp[u] = true
 		}
 	}
@@ -212,19 +227,17 @@ func syncMailbox(ctx context.Context, client himalayacli.Client, store *fulltext
 	r := &syncRun{ctx: ctx, client: client, store: store, account: account, mailbox: mailbox, st: &st}
 	save := func() bool {
 		state.Failed, state.Tries, state.GaveUp = nil, nil, nil
-		for u, n := range failed {
+		for _, u := range slices.Sorted(maps.Keys(failed)) {
 			id := strconv.FormatUint(u, 10)
 			state.Failed = append(state.Failed, id)
 			if state.Tries == nil {
 				state.Tries = map[string]int{}
 			}
-			state.Tries[id] = n
+			state.Tries[id] = failed[u]
 		}
-		for u := range gaveUp {
+		for _, u := range slices.Sorted(maps.Keys(gaveUp)) {
 			state.GaveUp = append(state.GaveUp, strconv.FormatUint(u, 10))
 		}
-		slices.Sort(state.Failed)
-		slices.Sort(state.GaveUp)
 		if err := store.SetSyncState(account, mailbox, state); err != nil {
 			fail(err)
 			return false
@@ -319,17 +332,45 @@ type syncRun struct {
 	account, mailbox string
 	st               *fulltext.Status
 	fetched          int
+	// bad is how many messages of the chunk at hand have failed.
+	bad int
 }
 
 func (r *syncRun) canGoOn() bool {
 	return r.ctx.Err() == nil && r.fetched < runBytes
 }
 
+// errTooManyBad stops a run when more messages of one chunk fail than a
+// few odd ones would explain: the server, or himalaya's answers, are what
+// is wrong, and counting a try against each message would give up on
+// healthy ones.
+var errTooManyBad = errors.New("too many messages could not be read")
+
 // indexChunk indexes the messages of {uids}, returning those that could
-// not be: a message gone from the mailbox meanwhile is not among them.
-// An error is for what stops the run (the server or the index out of
-// reach), not one message.
+// not be (one expunged meanwhile among them, until the next run's list
+// drops it). An error is for what stops the run (the server or the index
+// out of reach, or too many failing at once: see maxBadPerChunk), not
+// one message.
 func (r *syncRun) indexChunk(uids []uint64) ([]uint64, error) {
+	r.bad = 0
+	bad, err := r.indexChunkBad(uids)
+	if errors.Is(err, errTooManyBad) {
+		err = fmt.Errorf("%w in %s (more than %d of %d at once); index it again later", errTooManyBad, r.mailbox, maxBadPerChunk, len(uids))
+	}
+	return bad, err
+}
+
+// failOne records one more message of the chunk as failed, erring once
+// there are more than maxBadPerChunk.
+func (r *syncRun) failOne() error {
+	r.bad++
+	if r.bad > maxBadPerChunk {
+		return errTooManyBad
+	}
+	return nil
+}
+
+func (r *syncRun) indexChunkBad(uids []uint64) ([]uint64, error) {
 	metas, bad, err := r.fetchMeta(uids)
 	if err != nil {
 		return nil, err
@@ -347,6 +388,9 @@ func (r *syncRun) indexChunk(uids []uint64) ([]uint64, error) {
 	}
 	for _, u := range uids {
 		if !listed[u] {
+			if err := r.failOne(); err != nil {
+				return nil, err
+			}
 			bad = append(bad, u)
 		}
 	}
@@ -358,6 +402,13 @@ func (r *syncRun) indexChunk(uids []uint64) ([]uint64, error) {
 		}
 		docs = append(docs, got...)
 		bad = append(bad, failed...)
+	}
+	if len(bad) > 0 {
+		// Whatever failed, the server must still be there for it to
+		// count against the messages.
+		if _, err := r.client.IMAPStatus(r.ctx, r.account, r.mailbox); err != nil {
+			return nil, err
+		}
 	}
 	if err := r.store.IndexBatch(r.account, docs); err != nil {
 		return nil, err
@@ -384,6 +435,9 @@ func (r *syncRun) fetchMeta(uids []uint64) ([]himalayacli.FetchedMessage, []uint
 
 func (r *syncRun) bisectMeta(uids []uint64) ([]himalayacli.FetchedMessage, []uint64, error) {
 	if len(uids) == 1 {
+		if err := r.failOne(); err != nil {
+			return nil, nil, err
+		}
 		return nil, uids, nil
 	}
 	var metas []himalayacli.FetchedMessage
@@ -406,8 +460,35 @@ func (r *syncRun) bisectMeta(uids []uint64) ([]himalayacli.FetchedMessage, []uin
 }
 
 // fetchBatch fetches one batch's header and text parts in one `imap raw`
-// session, and turns each message into its index document.
+// session, and turns each message into its index document. An answer it
+// cannot read as a whole is fetched again in halves, down to the one
+// message it is about.
 func (r *syncRun) fetchBatch(batch []messagePlan) ([]fulltext.Doc, []uint64, error) {
+	docs, bad, err := r.fetchBatchOnce(batch)
+	if !errors.Is(err, errUnreadableAnswer) {
+		return docs, bad, err
+	}
+	if len(batch) == 1 {
+		if err := r.failOne(); err != nil {
+			return nil, nil, err
+		}
+		return nil, []uint64{batch[0].uid}, nil
+	}
+	docs, bad = nil, nil
+	for _, half := range [][]messagePlan{batch[:len(batch)/2], batch[len(batch)/2:]} {
+		d, b, err := r.fetchBatch(half)
+		if err != nil {
+			return nil, nil, err
+		}
+		docs = append(docs, d...)
+		bad = append(bad, b...)
+	}
+	return docs, bad, nil
+}
+
+var errUnreadableAnswer = errors.New("unreadable answer")
+
+func (r *syncRun) fetchBatchOnce(batch []messagePlan) ([]fulltext.Doc, []uint64, error) {
 	var cmd strings.Builder
 	fmt.Fprintf(&cmd, "x0 EXAMINE %s\r\n", imapwire.QuoteMailbox(r.mailbox))
 	for i, pm := range batch {
@@ -420,12 +501,7 @@ func (r *syncRun) fetchBatch(batch []messagePlan) ([]fulltext.Doc, []uint64, err
 	r.fetched += len(out)
 	fetched, done, err := imapwire.Parse(out)
 	if err != nil {
-		// Unreadable as a whole: none of the batch is lost for good.
-		bad := make([]uint64, len(batch))
-		for i, pm := range batch {
-			bad[i] = pm.uid
-		}
-		return nil, bad, nil
+		return nil, nil, errUnreadableAnswer
 	}
 	if c := done["x0"]; c.Status != "OK" {
 		return nil, nil, fmt.Errorf("opening %s: %s %s", r.mailbox, c.Status, c.Text)
@@ -436,6 +512,9 @@ func (r *syncRun) fetchBatch(batch []messagePlan) ([]fulltext.Doc, []uint64, err
 		items, ok := fetched[pm.uid]
 		if !ok {
 			if done[fmt.Sprintf("x%d", i+1)].Status != "OK" {
+				if err := r.failOne(); err != nil {
+					return nil, nil, err
+				}
 				bad = append(bad, pm.uid)
 			}
 			// Answered OK with nothing: expunged meanwhile.
@@ -443,6 +522,9 @@ func (r *syncRun) fetchBatch(batch []messagePlan) ([]fulltext.Doc, []uint64, err
 		}
 		doc, ok := pm.doc(r.account, r.mailbox, items)
 		if !ok {
+			if err := r.failOne(); err != nil {
+				return nil, nil, err
+			}
 			bad = append(bad, pm.uid)
 			continue
 		}

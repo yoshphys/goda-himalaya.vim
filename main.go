@@ -150,7 +150,7 @@ func (p plugin) Handlers() map[string]sdk.Handler {
 		"move":                 sdk.Func4(p.move),
 		"copy":                 sdk.Func4(p.copy),
 		"delete":               sdk.Func3(p.delete),
-		"fulltextIndex":        sdk.Pure2(p.fulltextIndex),
+		"fulltextIndex":        sdk.Pure3(p.fulltextIndex),
 		"fulltextStatus":       sdk.Pure2(p.fulltextStatus),
 		"fulltextCoverage":     sdk.Pure0(p.fulltextCoverage),
 		"fulltextSearch":       sdk.Pure2(p.fulltextSearch),
@@ -715,15 +715,17 @@ const indexMailboxConcurrency = 2
 // immediately regardless: the handler itself must not block on the
 // pass (which may run for minutes, longer still queued behind other
 // mailboxes' own passes), since a notification's handler holds up
-// every notification sent after it until it returns.
-func (p plugin) fulltextIndex(account, mailbox string) (any, error) {
+// every notification sent after it until it returns. With retry, the
+// messages earlier passes gave up on are tried once more.
+func (p plugin) fulltextIndex(account, mailbox string, retryOpt sdk.Opt[bool]) (any, error) {
+	retry := retryOpt.Or(false)
 	if !p.fulltext.TryStart(account, mailbox) {
 		return false, nil
 	}
 	go func() {
 		p.indexMailboxSem <- struct{}{}
 		defer func() { <-p.indexMailboxSem }()
-		indexMailbox(p.bg, p.client, p.fulltext, account, mailbox)
+		indexMailbox(p.bg, p.client, p.fulltext, account, mailbox, retry)
 	}()
 	return true, nil
 }

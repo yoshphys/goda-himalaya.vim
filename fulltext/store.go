@@ -147,6 +147,11 @@ func (s *Store) IndexBatch(account string, docs []Doc) error {
 // message's old (mailbox, id) doc behind, pointing at wherever it used
 // to be rather than where it now is or that it is gone at all.
 func (s *Store) Delete(account, mailbox, id string) error {
+	// Nothing to delete from an account with no index, and no index to
+	// create for it.
+	if ok, err := s.Has(account, mailbox, id); err != nil || !ok {
+		return err
+	}
 	idx, release, err := s.acquire(account, true)
 	if err != nil {
 		return err

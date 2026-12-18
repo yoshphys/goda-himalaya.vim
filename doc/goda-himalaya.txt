@@ -605,7 +605,7 @@ Japanese one character at a time).  An index made by an earlier version is
 removed and started again from nothing the first time it is opened;
 index the mailboxes you want again (|goda_himalaya#fulltext_index()|).
 
-goda_himalaya#fulltext_index({account}, {mailbox})	*goda_himalaya#fulltext_index()*
+goda_himalaya#fulltext_index({account}, {mailbox} [, {retry}])	*goda_himalaya#fulltext_index()*
 	Starts a background full-text indexing run of {mailbox}
 	(|goda-himalaya-fulltext|).  Returns true if a run was started,
 	false if one was already running (not an error); the run keeps
@@ -619,12 +619,17 @@ goda_himalaya#fulltext_index({account}, {mailbox})	*goda_himalaya#fulltext_index
 	last one stopped: new mail first, then messages that failed to
 	fetch last time, then older mail, newest first, down to the oldest.
 	Messages expunged since the last run (by another client, say) leave
-	the index -- unless the server listed fewer messages than the
-	mailbox holds, when that waits for a run that lists them all -- and
-	a mailbox the server renumbered (a new UIDVALIDITY) is indexed
-	again from nothing.  A message that cannot be fetched or parsed is
-	skipped, tried again by the next runs, and given up on after
-	failing in 3 (see {unreadable} in |goda_himalaya#fulltext_status()|).  A run stops after fetching 1 GiB,
+	the index, and a mailbox the server renumbered (a new UIDVALIDITY)
+	is indexed again from nothing.  A run whose listing of the mailbox
+	comes back shorter than the mailbox stops, changing nothing.
+
+	A message that cannot be fetched or parsed is skipped, tried again
+	by the next runs, and given up on after failing in 3 (see
+	{unreadable} in |goda_himalaya#fulltext_status()|); starting a run
+	with {retry} (as gI does) tries those once more.  When more than 10
+	of one chunk of 200 fail at once, or the server stops answering
+	meanwhile, the run stops with an error instead, counting no failure
+	against them: the server, not the messages, is what is wrong.  A run stops after fetching 1 GiB,
 	so a provider's daily download limit (Gmail's is 2.5 GB) is not
 	spent at once; start it again to go on.  If the server cannot be
 	reached the run stops with that error.  On an account whose
@@ -940,9 +945,11 @@ goda_himalaya#set_flag_color({account}, {mailbox}, {ids}, {color})
 goda_himalaya#move({account}, {from}, {to}, {ids})	*goda_himalaya#move()*
 	Moves {ids} from {from} to {to}. Returns true on success. When
 	{account}'s auto_index is on (see |goda_himalaya#config()|), also
-	follows the move right into its full-text index -- see
-	auto_index_max_ids there for what happens past a certain number of
-	{ids}. |goda_himalaya#copy()| does not: a copy leaves {from}'s own
+	follows the move right into its full-text index: a message indexed
+	in {from} is indexed in {to} instead, and one that was not is
+	indexed in {to} if {to} is indexed (|goda_himalaya#fulltext_index()|)
+	-- see auto_index_max_ids there for what happens past a certain
+	number of {ids}. |goda_himalaya#copy()| does not: a copy leaves {from}'s own
 	index entry alone and does not add one for {to}.
 
 goda_himalaya#copy({account}, {from}, {to}, {ids})	*goda_himalaya#copy()*

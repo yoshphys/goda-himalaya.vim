@@ -115,3 +115,19 @@ func TestIndexQueueOnlyIntoSyncedMailboxes(t *testing.T) {
 		t.Error("a message read in a mailbox never indexed was indexed")
 	}
 }
+
+// Deleting or moving mail in an account nothing was indexed for leaves
+// it without an index.
+func TestDeleteAndMoveCreateNoIndex(t *testing.T) {
+	s := fulltext.NewStore()
+	s.SetBaseDir(t.TempDir())
+	t.Cleanup(func() { s.Close() })
+	if err := s.Delete("acct", "INBOX", "1"); err != nil {
+		t.Fatal(err)
+	}
+	client := himalayacli.Client{Bin: "/nonexistent/himalaya"}
+	reindexMoved(context.Background(), client, s, "acct", "INBOX", "Archive", []string{"1", "2"})
+	if accounts, err := s.Accounts(); err != nil || len(accounts) != 0 {
+		t.Errorf("accounts %v, %v", accounts, err)
+	}
+}

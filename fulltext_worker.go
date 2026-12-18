@@ -110,11 +110,24 @@ func indexMailboxByRead(ctx context.Context, client himalayacli.Client, store *f
 // time the index searches and sorts by is parsed from either form the
 // same way (see fulltext's parseDate), so only the display differs.
 func reindexMoved(ctx context.Context, client himalayacli.Client, store *fulltext.Store, account, from, to string, ids []string) {
+	// A message moved into a synced mailbox is indexed there, as is one
+	// that was indexed where it came from; any other is left alone, so
+	// an account nothing was indexed for stays without an index.
+	_, toSynced, _ := store.SyncState(account, to)
 	for _, id := range ids {
 		if ctx.Err() != nil {
 			return
 		}
-		store.Delete(account, from, id)
+		had, err := store.Has(account, from, id)
+		if err != nil {
+			continue
+		}
+		if had {
+			store.Delete(account, from, id)
+		}
+		if !had && !toSynced {
+			continue
+		}
 		raw, err := client.Read(ctx, account, to, id, false)
 		if err != nil {
 			continue

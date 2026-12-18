@@ -1584,9 +1584,11 @@ endfunction
 " Go side's own cache, persists across restarts, and only ever grows).
 " Returns true if a pass was started, false if one was already running
 " for {mailbox} (not an error). The pass itself keeps running after this
-" returns; poll goda_himalaya#fulltext_status() for its progress.
-function! goda_himalaya#fulltext_index(account, mailbox) abort
-  return s:request(v:false, 'fulltextIndex', a:account, a:mailbox)
+" returns; poll goda_himalaya#fulltext_status() for its progress. With
+" {retry}, messages earlier passes gave up on are tried once more.
+function! goda_himalaya#fulltext_index(account, mailbox, retry = v:false) abort
+  return s:request(v:false, 'fulltextIndex', a:account, a:mailbox,
+        \ a:retry ? v:true : v:false)
 endfunction
 
 " {mailbox}'s current indexing progress: a dict {indexed, running, error}.
@@ -1649,7 +1651,7 @@ endfunction
 " fulltext_index()/autoload/goda_himalaya/bundle.vim's own fulltext_index()
 " for the two buffer kinds that call this.
 function! goda_himalaya#fulltext_index_message(account, mailbox) abort
-  if goda_himalaya#fulltext_index(a:account, a:mailbox)
+  if goda_himalaya#fulltext_index(a:account, a:mailbox, v:true)
     return printf('himalaya: full-text indexing started for %s/%s', a:account, a:mailbox)
   endif
   return printf('himalaya: full-text indexing already running for %s/%s', a:account, a:mailbox)
