@@ -476,6 +476,7 @@ function! s:new_mail_page(st, rows, error) abort
     return
   endif
   call s:prepend_rows(bufnr, prepend)
+  call s:prefetch_arrivals(bufnr, prepend)
   call s:report(a:st, printf('himalaya: %d new', len(prepend)))
   call goda_himalaya#_fire_new_mail(bufnr, prepend, get(a:st, 'auto', v:false))
   call s:auto_settled(a:st, v:true)
@@ -757,6 +758,39 @@ function! goda_himalaya#envelope#maybe_prefetch_body() abort
     endif
     let b:himalaya_prefetched[key] = v:true
     call add(items, #{account: b:himalaya_account, mailbox: b:himalaya_mailbox, id: envelope.id})
+  endfor
+  if !empty(items)
+    call goda_himalaya#prefetch_read(items)
+  endif
+endfunction
+
+" Warms the message-body cache for mail that just arrived in {bufnr}
+" ({arrived}, newest first), which no CursorMoved would otherwise warm:
+" Vim fires none for a cursor that new rows above it moved, and the
+" arrivals are rarely within read_prefetch_radius of it anyway. First
+" around every window's cursor, as goda_himalaya#envelope#
+" maybe_prefetch_body() does on CursorMoved; then the newest
+" 2 * read_prefetch_radius + 1 arrivals themselves, the likeliest to be
+" read next. Nothing once read_prefetch_radius is 0 or below.
+function! s:prefetch_arrivals(bufnr, arrived) abort
+  let radius = goda_himalaya#option('read_prefetch_radius')
+  if radius <= 0
+    return
+  endif
+  for winid in win_findbuf(a:bufnr)
+    call win_execute(winid, 'call goda_himalaya#envelope#maybe_prefetch_body()')
+  endfor
+  let prefetched = getbufvar(a:bufnr, 'himalaya_prefetched', {})
+  call setbufvar(a:bufnr, 'himalaya_prefetched', prefetched)
+  let account = getbufvar(a:bufnr, 'himalaya_account')
+  let mailbox = getbufvar(a:bufnr, 'himalaya_mailbox')
+  let items = []
+  for envelope in a:arrived[: 2 * radius]
+    let key = s:staged_key(a:bufnr, envelope)
+    if !has_key(prefetched, key)
+      let prefetched[key] = v:true
+      call add(items, #{account: account, mailbox: mailbox, id: envelope.id})
+    endif
   endfor
   if !empty(items)
     call goda_himalaya#prefetch_read(items)

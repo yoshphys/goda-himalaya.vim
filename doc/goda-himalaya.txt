@@ -1019,7 +1019,11 @@ config: read_prefetch_radius
 	How many envelopes above/below the cursor
 	|goda_himalaya#envelope#maybe_prefetch_body()|/goda-himalaya-bundle's
 	own equivalent warm the message-body cache for in the background
-	(default 3; 0 or below disables this outright). Not to be confused
+	(default 3; 0 or below disables this outright).  When new mail
+	arrives (|goda_himalaya#envelope#fetch_new_mail()|, by hand or
+	automatically), the same is done around every window's cursor --
+	which no CursorMoved does for rows put in above it -- and for the
+	newest 2 * read_prefetch_radius + 1 arrivals themselves. Not to be confused
 	with |goda-himalaya-config-envelope_prefetch_margin| above, which is about
 	loading more ROWS, not message bodies.
 

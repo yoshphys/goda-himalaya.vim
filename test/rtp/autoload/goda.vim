@@ -7,7 +7,11 @@ endfunction
 function! goda#request_wait(...) abort
   return {}
 endfunction
-function! goda#notify(...) abort
+" A test that sets g:GodaFakeNotify(method, args) sees every notification.
+function! goda#notify(plugin, method, ...) abort
+  if exists('g:GodaFakeNotify')
+    call call(g:GodaFakeNotify, [a:method, a:000])
+  endif
 endfunction
 function! goda#is_running(...) abort
   return 1

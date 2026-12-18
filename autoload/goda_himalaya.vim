@@ -198,7 +198,8 @@ let s:config = #{
 "                     taken as 60.
 "   read_prefetch_radius (default 3) How many envelopes on each side of
 "                     the cursor have their message read ahead in the
-"                     background.
+"                     background; new mail's newest 2 * this + 1 are
+"                     read ahead as it arrives.
 " Unknown keys, and a header value that is none of the three, are warned
 " about and ignored.
 " s:config.index_dir, resolved to an absolute path (the Go side's own

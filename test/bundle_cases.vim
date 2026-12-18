@@ -553,19 +553,59 @@ function! s:case_put_off() abort
   set lines&
 endfunction
 
+" New mail has its body read ahead: around the cursor, which no
+" CursorMoved warms after rows go in above it, and the newest
+" 2 * read_prefetch_radius + 1 arrivals themselves.
+function! s:case_prefetch() abort
+  let s:notified = []
+  let g:GodaFakeNotify = {method, args -> method ==# 'prefetchRead'
+        \ ? extend(s:notified, map(copy(args[0]), 'v:val.id')) : 0}
+  call goda_himalaya#config(#{read_prefetch_radius: 1})
+  let arrived = map(range(5, 1, -1), {_, n -> s:envelope('n' . n, 'a', 'INBOX', '2026-01-03T00:00:00Z', 100 + n)})
+  try
+    " An envelope list.
+    let rows = map(range(30, 1, -1), {_, n -> s:envelope('o' . n, 'a', 'INBOX', '2026-01-02T00:00', n)})
+    let s:answer = #{list: rows}
+    silent call goda_himalaya#envelope#open('a', 'PREFETCH')
+    let bufnr = bufnr('%')
+    call cursor(goda_himalaya#header#lines() + 10, 1)
+    let s:notified = []
+    let s:answer = #{list: arrived + rows}
+    call goda_himalaya#envelope#fetch_new_mail_for(bufnr, #{auto: v:true})
+    if sort(copy(s:notified)) !=# sort(['o20', 'o21', 'o22', 'n5', 'n4', 'n3'])
+      call s:fail('prefetch', 'envelope list read ahead ' . string(s:notified))
+    endif
+    call s:cleanup(bufnr)
+    " A bundle.
+    let old = map(range(30, 1, -1), {_, n -> s:envelope('o' . n, 'a', 'INBOX', '2026-01-02T00:00:00Z', n)})
+    let bufnr = s:open_with(old, v:true)
+    call cursor(goda_himalaya#header#lines() + 10, 1)
+    let s:notified = []
+    let s:answer = #{bundleNew: #{envelopes: arrived, error: '', unbounded: [], failed: []}}
+    call goda_himalaya#bundle#fetch_new_mail_for(bufnr, #{auto: v:true})
+    if sort(copy(s:notified)) !=# sort(['o20', 'o21', 'o22', 'n5', 'n4', 'n3'])
+      call s:fail('prefetch', 'bundle read ahead ' . string(s:notified))
+    endif
+    call s:cleanup(bufnr)
+  finally
+    unlet! g:GodaFakeNotify
+    call goda_himalaya#config(#{read_prefetch_radius: 3})
+  endtry
+endfunction
+
 " --------------------------------------------------------------------------
 
 function! s:main() abort
   " Ex mode is never Normal mode: what the user is doing is not looked at.
   call goda_himalaya#auto#_set_check_user(v:false)
-  for name in ['order', 'cursor', 'failed', 'unbounded', 'hidden', 'gone', 'auto', 'heartbeat', 'watchdog', 'prepend', 'put_off']
+  for name in ['order', 'cursor', 'failed', 'unbounded', 'hidden', 'gone', 'auto', 'heartbeat', 'watchdog', 'prepend', 'put_off', 'prefetch']
     try
       call call('s:case_' . name, [])
     catch
       call s:fail(name, 'EXCEPTION ' . v:exception . ' at ' . v:throwpoint)
     endtry
   endfor
-  call add(s:out, printf('11 cases, %d failed', s:failed))
+  call add(s:out, printf('12 cases, %d failed', s:failed))
   call writefile(s:out, $GH_CASES_OUT ==# '' ? '/dev/stdout' : $GH_CASES_OUT)
   return s:failed
 endfunction

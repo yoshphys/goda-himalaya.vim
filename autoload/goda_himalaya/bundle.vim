@@ -591,6 +591,7 @@ function! goda_himalaya#bundle#_new_loaded(token, result) abort
     for winid in win_findbuf(bufnr)
       call win_execute(winid, 'call goda_himalaya#show_newest()')
     endfor
+    call s:prefetch_arrivals(bufnr, merged)
   endif
   call s:report(a:token, empty(merged) ? 'himalaya: no new mail'
         \ : printf('himalaya: %d new', len(merged)))
@@ -768,6 +769,32 @@ function! s:maybe_prefetch_body() abort
     endif
     let b:himalaya_prefetched[key] = v:true
     call add(items, #{account: envelope.account, mailbox: envelope.mailbox, id: envelope.id})
+  endfor
+  if !empty(items)
+    call goda_himalaya#prefetch_read(items)
+  endif
+endfunction
+
+" See autoload/goda_himalaya/envelope.vim's own s:prefetch_arrivals();
+" the same here. {arrived} is newest first already, as s:merge_by_date()
+" needs it to be.
+function! s:prefetch_arrivals(bufnr, arrived) abort
+  let radius = goda_himalaya#option('read_prefetch_radius')
+  if radius <= 0
+    return
+  endif
+  for winid in win_findbuf(a:bufnr)
+    call win_execute(winid, 'call s:maybe_prefetch_body()')
+  endfor
+  let prefetched = getbufvar(a:bufnr, 'himalaya_prefetched', {})
+  call setbufvar(a:bufnr, 'himalaya_prefetched', prefetched)
+  let items = []
+  for envelope in a:arrived[: 2 * radius]
+    let key = s:staged_key(envelope)
+    if !has_key(prefetched, key)
+      let prefetched[key] = v:true
+      call add(items, #{account: envelope.account, mailbox: envelope.mailbox, id: envelope.id})
+    endif
   endfor
   if !empty(items)
     call goda_himalaya#prefetch_read(items)
