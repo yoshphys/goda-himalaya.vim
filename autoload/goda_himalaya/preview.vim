@@ -198,8 +198,10 @@ function! s:render(list_winid, preview_winid) abort
   let list_bufnr = winbufnr(a:list_winid)
   let key = target.account . "\x01" . target.mailbox . "\x01" . target.envelope.id
   let cache = getbufvar(list_bufnr, 'himalaya_preview_cache', {})
+  " A real Boolean, not the Number && yields: the Go side's markSeen is a
+  " bool, and 0/1 arrive there as JSON numbers it refuses.
   let mark = goda_himalaya#option('preview_mark_seen')
-        \ && index(target.envelope.flags, 'seen') < 0
+        \ && index(target.envelope.flags, 'seen') < 0 ? v:true : v:false
   if has_key(cache, key)
     call s:show(a:preview_winid, tag, cache[key])
     if mark
@@ -231,6 +233,11 @@ function! s:loaded(preview_winid, preview_bufnr, request, list_bufnr, key, tag, 
   " list shows that too -- even when the cursor has moved on since.
   if !empty(a:marked) && empty(a:error) && a:msg isnot v:null
     call s:mirror_seen(a:list_bufnr, a:marked)
+  endif
+  " The preview itself only says "failed to load", so the reason goes to
+  " :messages -- even for an answer the cursor has since moved away from.
+  if !empty(a:error)
+    echomsg 'himalaya: preview failed to load: ' . a:error
   endif
   if !bufexists(a:preview_bufnr)
         \ || getbufvar(a:preview_bufnr, 'himalaya_preview_request', -1) !=# a:request
