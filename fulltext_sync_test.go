@@ -69,6 +69,9 @@ type fakeMailbox struct {
 	// NoIMAP declares the account's backend maildir, answering `message
 	// read` instead.
 	NoIMAP bool `json:"noIMAP"`
+	// Vanishing are expunged right after the first `imap search`: listed
+	// by it, then neither returned nor listed again.
+	Vanishing []uint64 `json:"vanishing"`
 }
 
 func fakeIMAP(dir string, args []string) int {
@@ -145,7 +148,13 @@ func fakeIMAP(dir string, args []string) int {
 		out.Encode(map[string]uint64{"messages": messages, "uid_next": next, "uid_validity": mb.UIDValidity})
 	case "search":
 		ids := []map[string]uint64{}
+		_, err := os.Stat(filepath.Join(dir, "searched"))
+		searchedBefore := err == nil
+		os.WriteFile(filepath.Join(dir, "searched"), nil, 0o644)
 		for _, u := range uids {
+			if searchedBefore && slices.Contains(mb.Vanishing, u) {
+				continue
+			}
 			if !slices.Contains(mb.Unlisted, u) {
 				ids = append(ids, map[string]uint64{"id": u})
 			}
@@ -161,7 +170,7 @@ func fakeIMAP(dir string, args []string) int {
 			}
 		}
 		for _, u := range uids {
-			if !want(u) || slices.Contains(mb.OmitMeta, u) {
+			if !want(u) || slices.Contains(mb.OmitMeta, u) || slices.Contains(mb.Vanishing, u) {
 				continue
 			}
 			m := mb.Messages[u]
@@ -289,6 +298,7 @@ func (f *fakeIMAPServer) save() {
 	os.Remove(filepath.Join(f.dir, "raw.log"))
 	os.Remove(filepath.Join(f.dir, "fetches"))
 	os.Remove(filepath.Join(f.dir, "statused"))
+	os.Remove(filepath.Join(f.dir, "searched"))
 }
 
 // fetches is how many structure fetches were tried since the last save,
@@ -720,9 +730,8 @@ func TestSyncMailboxCanaryGoneIsNotTheServer(t *testing.T) {
 	}
 	s := newSyncStore(t)
 	runSync(t, f, s)
-	// Still listed, but no longer returned: gone between the list and
-	// the check.
-	f.mb.OmitMeta = []uint64{3}
+	// Gone between the run's list and the check.
+	f.mb.Vanishing = []uint64{3}
 	// Failing before anything else of the run succeeds: checked
 	// against the canary from the last run.
 	m := singlePart("m4", "text")
@@ -751,7 +760,9 @@ func TestSyncMailboxChecksTheServerAtTheEndOfAChunk(t *testing.T) {
 		t.Errorf("status %+v", st)
 	}
 	state, _, _ := s.SyncState("acct", "INBOX")
-	if len(state.Failed) != 0 {
+	// Message 3 was fetched in the chunk that failed: the canary stays
+	// the one from before it.
+	if len(state.Failed) != 0 || state.Canary != 1 {
 		t.Errorf("state %+v", state)
 	}
 }
@@ -1009,5 +1020,94 @@ func TestSyncMailboxNoticesTheServerDyingMidSearch(t *testing.T) {
 	}
 	if n := f.fetches(); n > 40 {
 		t.Errorf("%d structure fetches", n)
+	}
+}
+
+// The canaries are the last two messages the sync fetched; a run picks
+// the spare when the canary is gone, and drops one that has failed
+// since; gI picks them anew.
+func TestSyncMailboxKeepsTwoCanaries(t *testing.T) {
+	f := newFakeIMAPServer(t)
+	for u := uint64(1); u <= 5; u++ {
+		f.mb.Messages[u] = singlePart(fmt.Sprint("m", u), "text")
+	}
+	s := newSyncStore(t)
+	runSync(t, f, s)
+	f.mb.Messages[6] = singlePart("m6", "text")
+	runSync(t, f, s)
+	state, _, _ := s.SyncState("acct", "INBOX")
+	if state.Canary != 6 || state.Spare != 5 {
+		t.Fatalf("state %+v", state)
+	}
+
+	// 6 archived during the run: the spare takes over, and the server
+	// failing on it as on everything is blamed, not the new messages.
+	f.mb.Vanishing = []uint64{6}
+	f.mb.PoisonMeta = []uint64{5}
+	for u := uint64(7); u <= 10; u++ {
+		f.mb.Messages[u] = singlePart(fmt.Sprint("m", u), "text")
+		f.mb.PoisonMeta = append(f.mb.PoisonMeta, u)
+	}
+	if st := runSync(t, f, s); !strings.Contains(st.Error, "stopped returning") || st.Unreadable != 0 {
+		t.Errorf("status %+v", st)
+	}
+	// The chunk erred: the canaries are left as they were, 6 to be
+	// dropped by the next run's list.
+	state, _, _ = s.SyncState("acct", "INBOX")
+	if state.Canary != 6 || state.Spare != 5 {
+		t.Errorf("state %+v", state)
+	}
+
+	// gI: picked anew -- none, until something is fetched.
+	delete(f.mb.Messages, 6)
+	f.mb.Vanishing = nil
+	f.mb.PoisonMeta = nil
+	f.retry = true
+	runSync(t, f, s)
+	state, _, _ = s.SyncState("acct", "INBOX")
+	if state.Canary != 10 || state.Spare != 0 {
+		t.Errorf("after gI: %+v", state)
+	}
+}
+
+// A canary the answer leaves out while the mailbox still lists it is the
+// server's (or himalaya's) failure, not a message gone.
+func TestSyncMailboxCanaryListedButNotReturned(t *testing.T) {
+	f := newFakeIMAPServer(t)
+	f.mb.Messages[1] = singlePart("a", "text")
+	s := newSyncStore(t)
+	runSync(t, f, s)
+	f.mb.OmitMeta = []uint64{1}
+	m := singlePart("b", "text")
+	m.FailRaw = true
+	f.mb.Messages[2] = m
+	if st := runSync(t, f, s); !strings.Contains(st.Error, "listed but not returned") || st.Unreadable != 0 {
+		t.Errorf("status %+v", st)
+	}
+	state, _, _ := s.SyncState("acct", "INBOX")
+	if state.Canary != 1 || len(state.Failed) != 0 {
+		t.Errorf("state %+v", state)
+	}
+}
+
+// With no canary and nothing of a chunk read, a run stops after a few
+// failures, counting them, instead of halving the whole mailbox.
+func TestSyncMailboxBoundsWhatItTriesWithNothingToCheckAgainst(t *testing.T) {
+	f := newFakeIMAPServer(t)
+	for u := uint64(1); u <= 450; u++ {
+		f.mb.Messages[u] = singlePart(fmt.Sprint("m", u), "text")
+		f.mb.PoisonMeta = append(f.mb.PoisonMeta, u)
+	}
+	s := newSyncStore(t)
+	st := runSync(t, f, s)
+	if !strings.Contains(st.Error, "could not read any") || st.Unreadable != maxUnproven {
+		t.Errorf("status %+v", st)
+	}
+	if n := f.fetches(); n > 3*maxUnproven {
+		t.Errorf("%d structure fetches", n)
+	}
+	state, _, _ := s.SyncState("acct", "INBOX")
+	if len(state.Failed) != maxUnproven || state.Done || state.Low != 0 {
+		t.Errorf("state %+v", state)
 	}
 }

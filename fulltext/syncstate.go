@@ -45,6 +45,8 @@ type SyncState struct {
 	// one the server is known able to return, to tell a server failing
 	// from a message failing.
 	Canary uint64 `json:"canary,omitempty"`
+	// Spare is the canary before Canary, for when Canary is gone.
+	Spare uint64 `json:"spare,omitempty"`
 }
 
 func syncStateKey(mailbox string) []byte {
