@@ -195,6 +195,7 @@ function! goda_himalaya#bundle#open(name, pages = 0) abort
     call s:draw(bufnr('%'))
   endif
   call goda_himalaya#bundle#refresh_all()
+  call goda_himalaya#auto#ensure()
   " The sender column shows recipients for rows of a sent or drafts
   " mailbox, which takes each source account's mailbox roles; redrawn as
   " each account's become known.
@@ -308,6 +309,7 @@ endfunction
 " cursor off whatever the user had scrolled to. {auto}: started by (or on
 " behalf of) an automatic fetch, see goda_himalaya#bundle#fetch_new_mail_for().
 function! s:refresh_all(bufnr, reset = v:true, auto = v:false) abort
+  call goda_himalaya#auto#stamp(a:bufnr)
   let loaded = getbufvar(a:bufnr, 'himalaya_bundle_loaded', v:false)
   let label = a:auto ? 'checking mail...' : loaded ? 'refreshing...' : 'loading...'
   let request_id = s:begin_list_request(a:bufnr, label)
@@ -487,6 +489,7 @@ function! goda_himalaya#bundle#fetch_new_mail_for(bufnr, opts = {}) abort
     endif
   endfor
   let held = s:held_ids(bufnr)
+  call goda_himalaya#auto#stamp(bufnr)
   " {complete}/{floorAt} travel so the callback can drop what the bound's own
   " slack let through (see goda_himalaya#bundle#_new_loaded()).
   let token = #{bufnr: bufnr, complete: complete, floorAt: floor_at, auto: auto,

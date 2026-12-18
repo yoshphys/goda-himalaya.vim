@@ -116,6 +116,7 @@ function! goda_himalaya#envelope#open(account, mailbox) abort
     call s:draw(bufnr('%'))
   endif
   call goda_himalaya#envelope#refresh_all()
+  call goda_himalaya#auto#ensure()
   " The sender column shows recipients in a sent or drafts mailbox, which
   " takes the mailbox's role; redrawn once it is known.
   let bufnr = bufnr('%')
@@ -360,6 +361,7 @@ function! goda_himalaya#envelope#fetch_new_mail_for(bufnr, opts = {}) abort
     call s:refresh_all(a:bufnr, v:true, auto)
     return
   endif
+  call goda_himalaya#auto#stamp(a:bufnr)
   let st = #{bufnr: a:bufnr, page: 1, arrived: [], auto: auto,
         \ cap: max([1, goda_himalaya#option('fetch_new_mail_max_pages')]),
         \ requestId: s:begin_list_request(a:bufnr,
@@ -506,6 +508,7 @@ function! s:refresh_all(bufnr, reset = v:true, auto = v:false) abort
     endif
     return
   endif
+  call goda_himalaya#auto#stamp(a:bufnr)
   let loaded = getbufvar(a:bufnr, 'himalaya_loaded', v:false)
   let depth = a:reset ? 1 : s:covered_pages(a:bufnr)
   let label = a:auto ? 'checking mail...' : loaded ? 'refreshing...' : 'loading...'

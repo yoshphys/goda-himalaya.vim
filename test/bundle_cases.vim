@@ -311,17 +311,82 @@ function! s:case_auto() abort
   call s:cleanup(bufnr)
 endfunction
 
+" The heartbeat (goda_himalaya#auto#_tick()): fetches for a shown list
+" once its interval has passed since its last fetch, one list at a time,
+" never for a hidden one, and nothing while one is still running.
+function! s:case_heartbeat() abort
+  let old = [s:envelope('o1', 'a', 'INBOX', '2026-01-02T00:00:00Z', 1767312000)]
+  call goda_himalaya#config(#{auto_fetch_interval: 60})
+  let first = s:open_with(old, v:true)
+  let now = localtime()
+  let s:answer = #{bundleNew: #{envelopes: [], error: '', unbounded: [], failed: []}}
+  let s:calls = []
+  if goda_himalaya#auto#_tick(now + 30, v:false) != -1 || index(s:calls, 'bundleNew') >= 0
+    call s:fail('heartbeat', 'fetched before the interval passed since opening')
+  endif
+  if goda_himalaya#auto#_tick(now + 61, v:false) != first || index(s:calls, 'bundleNew') < 0
+    call s:fail('heartbeat', 'did not fetch once the interval passed')
+  endif
+  " Two lists shown: the one fetched longest ago goes first, and only one
+  " starts while the other is still running.
+  let second = s:open_with(old, v:true)
+  execute 'sbuffer' first
+  call setbufvar(first, 'himalaya_fetched_at', now - 100)
+  call setbufvar(second, 'himalaya_fetched_at', now - 200)
+  let s:answer = #{bundleNew: #{envelopes: [], error: '', unbounded: [], failed: [], _hold: 1}}
+  let s:held = {}
+  if goda_himalaya#auto#_tick(now, v:false) != second
+    call s:fail('heartbeat', 'the list fetched longest ago did not go first')
+  endif
+  let s:calls = []
+  if goda_himalaya#auto#_tick(now, v:false) != -1 || index(s:calls, 'bundleNew') >= 0
+    call s:fail('heartbeat', 'started a second fetch while one was running')
+  endif
+  call call(s:held.cb, [s:held.token, s:held.reply])
+  let s:answer = #{bundleNew: #{envelopes: [], error: '', unbounded: [], failed: []}}
+  if goda_himalaya#auto#_tick(now, v:false) != first
+    call s:fail('heartbeat', 'the other list was not fetched once the first was done')
+  endif
+  " Hidden: not fetched for, however long ago.
+  only
+  execute 'buffer' first
+  call setbufvar(second, 'himalaya_fetched_at', 0)
+  call setbufvar(first, 'himalaya_fetched_at', now)
+  let s:calls = []
+  if goda_himalaya#auto#_tick(now, v:false) != -1 || index(s:calls, 'bundleNew') >= 0
+    call s:fail('heartbeat', 'fetched for a hidden list')
+  endif
+  " A value that is not a number of seconds is ignored; 0 turns it off.
+  silent! call goda_himalaya#config(#{auto_fetch_interval: '5m'})
+  if goda_himalaya#auto_fetch_interval() != 60
+    call s:fail('heartbeat', 'a string interval was not ignored')
+  endif
+  call goda_himalaya#config(#{auto_fetch_interval: 10})
+  if goda_himalaya#auto_fetch_interval() != 60
+    call s:fail('heartbeat', 'an interval under 60 was not raised to 60')
+  endif
+  if !goda_himalaya#auto#running()
+    call s:fail('heartbeat', 'the heartbeat is not running with an interval set')
+  endif
+  call goda_himalaya#config(#{auto_fetch_interval: 0})
+  if goda_himalaya#auto#running()
+    call s:fail('heartbeat', 'the heartbeat is still running with the interval at 0')
+  endif
+  call s:cleanup(second)
+  call s:cleanup(first)
+endfunction
+
 " --------------------------------------------------------------------------
 
 function! s:main() abort
-  for name in ['order', 'cursor', 'failed', 'unbounded', 'hidden', 'gone', 'auto']
+  for name in ['order', 'cursor', 'failed', 'unbounded', 'hidden', 'gone', 'auto', 'heartbeat']
     try
       call call('s:case_' . name, [])
     catch
       call s:fail(name, 'EXCEPTION ' . v:exception . ' at ' . v:throwpoint)
     endtry
   endfor
-  call add(s:out, printf('7 cases, %d failed', s:failed))
+  call add(s:out, printf('8 cases, %d failed', s:failed))
   call writefile(s:out, $GH_CASES_OUT ==# '' ? '/dev/stdout' : $GH_CASES_OUT)
   return s:failed
 endfunction

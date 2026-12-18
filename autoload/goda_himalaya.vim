@@ -39,6 +39,7 @@ let s:config = #{
       \ envelope_prefetch_margin: 5,
       \ bundle_load_more_lines: 5,
       \ fetch_new_mail_max_pages: 10,
+      \ auto_fetch_interval: 0,
       \ read_prefetch_radius: 3,
       \ }
 
@@ -190,6 +191,11 @@ let s:config = #{
 "   fetch_new_mail_max_pages (default 10) How many pages fetching new
 "                     mail looks through for the list's first row before
 "                     giving up and refreshing the whole list instead.
+"   auto_fetch_interval (default 0) Seconds between automatic fetches of
+"                     new mail for every envelope/bundle list shown in the
+"                     current tab page (see autoload/goda_himalaya/auto.vim);
+"                     0 turns them off, and anything else below 60 is
+"                     taken as 60.
 "   read_prefetch_radius (default 3) How many envelopes on each side of
 "                     the cursor have their message read ahead in the
 "                     background.
@@ -225,6 +231,12 @@ function! goda_himalaya#config(opts) abort
           \ . ' or #{bundle: ...}, not %s; ignored', string(opts.default_list)))
     call remove(opts, 'default_list')
   endif
+  if has_key(opts, 'auto_fetch_interval')
+        \ && (type(opts.auto_fetch_interval) != v:t_number || opts.auto_fetch_interval < 0)
+    call s:warn(printf('goda_himalaya#config(): auto_fetch_interval must be a number of seconds'
+          \ . ' (0 to turn it off), not %s; ignored', string(opts.auto_fetch_interval)))
+    call remove(opts, 'auto_fetch_interval')
+  endif
   if has_key(opts, 'header')
     if index(['winbar', 'buffer', 'none'], opts.header) < 0
       call s:warn(printf('goda_himalaya#config(): header must be "winbar", "buffer" or "none", not %s; ignored',
@@ -239,6 +251,7 @@ function! goda_himalaya#config(opts) abort
     call s:request_ok('fulltextIndexDir', s:fulltext_index_dir())
   endif
   call timer_start(0, {-> s:start_auto_index()})
+  call goda_himalaya#auto#ensure()
 endfunction
 
 " One goda_himalaya#fulltext_index() pass per real mailbox of every account
@@ -352,6 +365,14 @@ endfunction
 " work by this) would otherwise just hang.
 function! goda_himalaya#max_concurrent_requests() abort
   return max([1, s:config.max_concurrent_requests])
+endfunction
+
+" goda_himalaya#config()'s own auto_fetch_interval: 0 (off), or at least
+" 60 -- every automatic fetch logs into the server, and a bundle's query
+" source re-runs its search each time.
+function! goda_himalaya#auto_fetch_interval() abort
+  let n = s:config.auto_fetch_interval
+  return n <= 0 ? 0 : max([60, n])
 endfunction
 
 " goda_himalaya#config()'s own current sender_width, clamped to at least 1

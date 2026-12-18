@@ -278,11 +278,15 @@ goda_himalaya#config({opts})			*goda_himalaya#config()*
 		fetch_new_mail_max_pages
 				(default 10) See
 				|goda-himalaya-config-fetch_new_mail_max_pages|.
+		auto_fetch_interval
+				(default 0) See
+				|goda-himalaya-config-auto_fetch_interval|.
 		read_prefetch_radius
 				(default 3) See
 				|goda-himalaya-config-read_prefetch_radius|.
-	A key that is none of these, or a "header" that is none of
-	"winbar", "buffer" and "none", is warned about and ignored.
+	A key that is none of these, a "header" that is none of
+	"winbar", "buffer" and "none", or an "auto_fetch_interval" that
+	is not a number of 0 or more, is warned about and ignored.
 	NOTE: before v0.4.0 the last six were the global variables
 	g:goda_himalaya#header, g:goda_himalaya#preview_split, ...  Those are
 	no longer read: pass them here instead.  Global variables remain
@@ -1057,6 +1061,26 @@ config: fetch_new_mail_max_pages
 	the latter, looking for a boundary before giving up and refreshing
 	everything instead.  Default 10.  This is also what stops either of
 	them paging forever when that boundary is gone.
+
+config: auto_fetch_interval	*goda-himalaya-config-auto_fetch_interval*
+	Seconds between automatic fetches of new mail, the same fetch gR
+	runs (|goda_himalaya#envelope#fetch_new_mail()|,
+	|goda_himalaya#bundle#fetch_new_mail()|), for every envelope and
+	bundle list shown in the current tab page.  Default 0, which turns
+	them off; anything else below 60 is taken as 60.  >
+		call goda_himalaya#config(#{auto_fetch_interval: 5 * 60})
+<	A list is fetched for once its last fetch of new mail or refresh
+	(gR, <C-l>, opening it) is at least this long ago, one list at a
+	time, looked at every 10 seconds: a list that was hidden, or Vim
+	waking from sleep, catches up within that.  Nothing starts while
+	you are outside Normal mode or the list has something running, and
+	a |goda-himalaya-search| result is never fetched for.
+	An automatic fetch only adds what arrived: flags changed and
+	messages removed from another client show after a refresh
+	(|goda_himalaya#envelope#refresh_all()|,
+	|goda_himalaya#bundle#refresh_all()|).  It says nothing about what
+	it finds, and reports an error only when it differs from the last
+	one it reported for that list.
 
 goda_himalaya#envelope#maybe_load_more()
 					*goda_himalaya#envelope#maybe_load_more()*
