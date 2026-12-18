@@ -16,19 +16,38 @@ import (
 	"time"
 
 	"github.com/blevesearch/bleve/v2"
+	"github.com/blevesearch/bleve/v2/analysis"
+	"github.com/blevesearch/bleve/v2/mapping"
 	"github.com/blevesearch/bleve/v2/search/query"
 	"go.etcd.io/bbolt"
 )
 
-// Doc is one indexed message.
+// Doc is one indexed message. Account picks the index (one per account)
+// and is not itself indexed.
 type Doc struct {
 	Account string `json:"account"`
 	Mailbox string `json:"mailbox"`
 	ID      string `json:"id"`
-	Subject string `json:"subject"`
-	From    string `json:"from"`
-	Date    string `json:"date"`
-	Body    string `json:"body"`
+	// MessageID is the Message-ID header, angle brackets optional: the
+	// same message filed in several mailboxes (a Gmail label is one)
+	// shares it, which is how a caller can tell those hits apart from
+	// distinct messages.
+	MessageID string `json:"messageId"`
+	Subject   string `json:"subject"`
+	// From, To and Cc are the headers as decoded text, display names
+	// and addresses both, so either finds the message.
+	From string `json:"from"`
+	To   string `json:"to"`
+	Cc   string `json:"cc"`
+	// Date is RFC 3339 or an RFC 5322 Date: header; either is also
+	// indexed as a time (see parseDate).
+	Date string `json:"date"`
+	// Attachments are the attachments' file names.
+	Attachments []string `json:"attachments"`
+	Body        string   `json:"body"`
+	// BodySkipped marks a message indexed without its body (too large
+	// to fetch, say): only its headers and file names can find it.
+	BodySkipped bool `json:"bodySkipped"`
 }
 
 // Status is a mailbox's indexing progress, as last left by Store.SetStatus.
@@ -171,13 +190,7 @@ func (s *Store) index(account string) (bleve.Index, error) {
 		return nil, fail.err
 	}
 	path := indexDir(s.baseDir, account)
-	idx, err := bleve.OpenUsing(path, map[string]any{"bolt_timeout": openTimeout})
-	if errors.Is(err, bleve.ErrorIndexPathDoesNotExist) {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			return nil, fmt.Errorf("creating %s: %w", filepath.Dir(path), err)
-		}
-		idx, err = bleve.New(path, bleve.NewIndexMapping())
-	}
+	idx, err := openOrCreate(path)
 	if err != nil {
 		if errors.Is(err, bbolt.ErrTimeout) {
 			err = fmt.Errorf("another process (another Vim's copy of this plugin?) is holding the full-text index for %q open", account)
@@ -189,6 +202,46 @@ func (s *Store) index(account string) (bleve.Index, error) {
 	}
 	delete(s.openFailed, account)
 	s.indexes[account] = idx
+	return idx, nil
+}
+
+// openOrCreate opens the index at path, creating it with indexMapping if
+// there is none, and building it again from nothing if it was made with
+// another schemaVersion (see there): a stale index cannot answer this
+// version's queries, and everything in it can be fetched again.
+func openOrCreate(path string) (bleve.Index, error) {
+	idx, err := bleve.OpenUsing(path, map[string]any{"bolt_timeout": openTimeout})
+	if err == nil {
+		v, verr := idx.GetInternal(schemaKey)
+		if verr == nil && string(v) == schemaVersion {
+			return idx, nil
+		}
+		idx.Close()
+		if verr != nil {
+			return nil, fmt.Errorf("reading the full-text index's schema version: %w", verr)
+		}
+		if err := os.RemoveAll(path); err != nil {
+			return nil, fmt.Errorf("removing an outdated full-text index: %w", err)
+		}
+	} else if !errors.Is(err, bleve.ErrorIndexPathDoesNotExist) {
+		return nil, err
+	}
+	// 0700: the index holds message bodies.
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, fmt.Errorf("creating %s: %w", filepath.Dir(path), err)
+	}
+	m, err := indexMapping()
+	if err != nil {
+		return nil, err
+	}
+	idx, err = bleve.New(path, m)
+	if err != nil {
+		return nil, err
+	}
+	if err := idx.SetInternal(schemaKey, []byte(schemaVersion)); err != nil {
+		idx.Close()
+		return nil, err
+	}
 	return idx, nil
 }
 
@@ -215,7 +268,7 @@ func (s *Store) Index(d Doc) error {
 	if err != nil {
 		return err
 	}
-	return idx.Index(docID(d.Mailbox, d.ID), d)
+	return idx.Index(docID(d.Mailbox, d.ID), toIndexDoc(d))
 }
 
 // Delete removes message id, in mailbox, from account's index -- a no-op,
@@ -340,7 +393,7 @@ func (s *Store) MatchDocs(account string, ids []string, query string) ([]SearchR
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	combined := bleve.NewConjunctionQuery(liveQuery(query), bleve.NewDocIDQuery(ids))
+	combined := bleve.NewConjunctionQuery(liveQuery(idx, query), bleve.NewDocIDQuery(ids))
 	req := bleve.NewSearchRequestOptions(combined, len(ids), 0, false)
 	req.Fields = []string{"mailbox", "id"}
 	res, err := idx.Search(req)
@@ -357,95 +410,135 @@ func (s *Store) MatchDocs(account string, ids []string, query string) ([]SearchR
 	return out, nil
 }
 
-// matchBodyInMailboxMaxScanned bounds how many of an account's own
-// bleve hits MatchBodyInMailbox will page through looking for mailbox's
-// own share of them, so a query that happens to match overwhelmingly in
-// other mailboxes of the same account (another mailbox's own archive,
-// say) cannot make this scan the account's entire index.
-const matchBodyInMailboxMaxScanned = 5000
-
 // MatchBodyInMailbox runs liveQuery(query) against account's index,
-// restricted to mailbox: used for a finder's "search this whole
-// mailbox's indexed history" mode, where the hit set is not already
-// known up front the way MatchDocs's is. The mailbox restriction is
-// applied here, in Go, by exact string match on the result rather than
-// as part of the bleve query itself: the default index mapping analyzes
-// the "mailbox" field as text the same as every other field, so a
-// phrase/term query against it can be imprecise (e.g. matching
-// "INBOX/Archive" when asked for "INBOX"). Since that restriction only
-// happens after bleve's own top-N cutoff, a single unpaged search for
-// {limit} hits can come back with none at all for {mailbox} if another
-// mailbox of the same account dominates the account-wide ranking (a
-// live, prefix-matched one- or two-letter query is especially prone to
-// this); paging through bleve's own ranking in {limit}-sized batches
-// (rather than asking for a single huge one upfront, wasteful for the
-// overwhelmingly common case where {mailbox} already has {limit} worth
-// within the first batch) until either {limit} of {mailbox}'s own hits
-// are found or matchBodyInMailboxMaxScanned is reached fixes that.
+// restricted to mailbox, best first: used for a finder's "search this
+// whole mailbox's indexed history" mode, where the hit set is not
+// already known up front the way MatchDocs's is. The mailbox is a
+// keyword field, matched exactly ("INBOX" never matches
+// "INBOX/Archive") inside the query itself, so the top {limit} are all
+// mailbox's own.
 func (s *Store) MatchBodyInMailbox(account, mailbox, query string, limit int) ([]SearchResult, error) {
 	idx, err := s.index(account)
 	if err != nil {
 		return nil, err
 	}
-	q := liveQuery(query)
-	out := make([]SearchResult, 0, limit)
-	from := 0
-	for len(out) < limit && from < matchBodyInMailboxMaxScanned {
-		req := bleve.NewSearchRequestOptions(q, limit, from, false)
-		req.Fields = []string{"mailbox", "id", "subject", "from", "date"}
-		res, err := idx.Search(req)
-		if err != nil {
-			return nil, err
-		}
-		if len(res.Hits) == 0 {
-			break
-		}
-		for _, hit := range res.Hits {
-			m := fieldString(hit.Fields["mailbox"])
-			if m != mailbox {
-				continue
-			}
-			out = append(out, SearchResult{
-				Mailbox: m,
-				ID:      fieldString(hit.Fields["id"]),
-				Subject: fieldString(hit.Fields["subject"]),
-				From:    fieldString(hit.Fields["from"]),
-				Date:    fieldString(hit.Fields["date"]),
-			})
-			if len(out) >= limit {
-				break
-			}
-		}
-		from += len(res.Hits)
-		if uint64(from) >= res.Total {
-			break
-		}
+	in := bleve.NewTermQuery(mailbox)
+	in.SetField(fieldMailbox)
+	req := bleve.NewSearchRequestOptions(bleve.NewConjunctionQuery(liveQuery(idx, query), in), limit, 0, false)
+	req.Fields = []string{fieldMailbox, fieldID, fieldSubject, fieldFrom, fieldDate}
+	res, err := idx.Search(req)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]SearchResult, 0, len(res.Hits))
+	for _, hit := range res.Hits {
+		out = append(out, SearchResult{
+			Mailbox: fieldString(hit.Fields[fieldMailbox]),
+			ID:      fieldString(hit.Fields[fieldID]),
+			Subject: fieldString(hit.Fields[fieldSubject]),
+			From:    fieldString(hit.Fields[fieldFrom]),
+			Date:    fieldString(hit.Fields[fieldDate]),
+		})
 	}
 	return out, nil
 }
 
-// liveQuery builds a query for free-typed, not-yet-finished text: every
-// word but the last must match (bleve's own analyzer-tokenized match,
-// not a literal substring), and the last word is a prefix match, so a
-// result appears while it is still being typed rather than only once
-// the word is complete. A bare bleve.NewMatchQuery(text) will not do for
-// this: it ORs its words together, so typing more narrows nothing, the
-// opposite of what a live, narrows-as-you-type search needs.
+// liveQuery builds a query for free-typed, not-yet-finished text, as a
+// finder sends one per keystroke. Every whitespace-separated word must
+// match, in any of textFields (so typing more narrows the hits, unlike a
+// bare bleve.NewMatchQuery, which ORs its words), and each word goes
+// through the same analyzer as the field it is looked for in, so a query
+// is folded and split exactly as the text was:
 //
-// CJK text (no spaces to split words on) still only ever matches
-// whatever the default analyzer tokenized it as when indexed (one
-// character at a time): a known, accepted limitation, not something
-// this function tries to work around.
-func liveQuery(text string) query.Query {
+//   - Several terms from one word (a Japanese word's two-character terms,
+//     or "Zoom会議"'s "zoom" and "会議") must appear in that order, as a
+//     phrase.
+//   - The last word's last term, if Latin-script, is a prefix, so a hit
+//     shows while the word is still being typed.
+//   - A lone CJK character matches nothing on its own: the index holds
+//     none (see textAnalyzer), and a prefix over every two-character term
+//     it starts would be slow and match too much to be useful. It is
+//     dropped from its word; a word that was only that adds no condition,
+//     and a query of nothing else matches nothing (the subject and sender
+//     matching a finder does on its own still answers then).
+func liveQuery(idx bleve.Index, text string) query.Query {
 	words := strings.Fields(text)
 	if len(words) == 0 {
 		return bleve.NewMatchAllQuery()
 	}
-	qs := make([]query.Query, 0, len(words))
-	for _, w := range words[:len(words)-1] {
-		qs = append(qs, bleve.NewMatchQuery(w))
+	m := idx.Mapping()
+	var all []query.Query
+	for i, w := range words {
+		last := i == len(words)-1
+		var anyField []query.Query
+		for _, f := range textFields {
+			if q := wordQuery(m, f.name, f.analyzer, w, last); q != nil {
+				anyField = append(anyField, q)
+			}
+		}
+		if len(anyField) > 0 {
+			all = append(all, bleve.NewDisjunctionQuery(anyField...))
+		}
 	}
-	qs = append(qs, bleve.NewPrefixQuery(strings.ToLower(words[len(words)-1])))
+	if len(all) == 0 {
+		return bleve.NewMatchNoneQuery()
+	}
+	return bleve.NewConjunctionQuery(all...)
+}
+
+// wordQuery is liveQuery's query for one word in one field, or nil when
+// nothing of the word is left to look for there.
+func wordQuery(m mapping.IndexMapping, field, analyzerName, word string, last bool) query.Query {
+	a := m.AnalyzerNamed(analyzerName)
+	if a == nil {
+		return nil
+	}
+	var terms []string
+	var types []analysis.TokenType
+	gap := false
+	for _, t := range a.Analyze([]byte(word)) {
+		if t.Type == analysis.Single {
+			gap = true
+			continue
+		}
+		terms = append(terms, string(t.Term))
+		types = append(types, t.Type)
+	}
+	if len(terms) == 0 {
+		return nil
+	}
+	var prefix string
+	if last {
+		if k := len(types) - 1; types[k] == analysis.AlphaNumeric || types[k] == analysis.Numeric {
+			prefix = terms[k]
+			terms = terms[:k]
+		}
+	}
+	var qs []query.Query
+	switch {
+	case len(terms) == 1:
+		tq := bleve.NewTermQuery(terms[0])
+		tq.SetField(field)
+		qs = append(qs, tq)
+	case len(terms) > 1 && !gap:
+		qs = append(qs, bleve.NewPhraseQuery(terms, field))
+	case len(terms) > 1:
+		// A dropped lone character left a hole the phrase's positions
+		// would not account for: every term, in any order, instead.
+		for _, t := range terms {
+			tq := bleve.NewTermQuery(t)
+			tq.SetField(field)
+			qs = append(qs, tq)
+		}
+	}
+	if prefix != "" {
+		pq := bleve.NewPrefixQuery(prefix)
+		pq.SetField(field)
+		qs = append(qs, pq)
+	}
+	if len(qs) == 1 {
+		return qs[0]
+	}
 	return bleve.NewConjunctionQuery(qs...)
 }
 

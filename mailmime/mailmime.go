@@ -31,9 +31,11 @@ import (
 // filenames (not their content).
 type Message struct {
 	From, To, Cc, Subject, Date string
-	Body                        string
-	HTML                        string
-	Attachments                 []string
+	// MessageID is the Message-ID header, angle brackets and all.
+	MessageID   string
+	Body        string
+	HTML        string
+	Attachments []string
 }
 
 // Parse parses raw. The body is the first text/plain part found walking
@@ -66,11 +68,12 @@ func Parse(raw string) (Message, error) {
 		return v
 	}
 	m := Message{
-		From:    header("From"),
-		To:      header("To"),
-		Cc:      header("Cc"),
-		Subject: header("Subject"),
-		Date:    msg.Header.Get("Date"),
+		From:      header("From"),
+		To:        header("To"),
+		Cc:        header("Cc"),
+		Subject:   header("Subject"),
+		Date:      msg.Header.Get("Date"),
+		MessageID: strings.TrimSpace(msg.Header.Get("Message-ID")),
 	}
 	if m.Date == "" {
 		m.Date = fallbackDateFromReceived(msg.Header.Get("Received"))
@@ -110,6 +113,30 @@ func Parse(raw string) (Message, error) {
 		m.Body = stripHTML(html)
 	}
 	return m, nil
+}
+
+// shortPlainBody is how short (in characters, spaces aside) a text/plain
+// body may be before SearchText adds the HTML part's text to it.
+const shortPlainBody = 200
+
+// SearchText is the text a full-text index should hold for m: its Body,
+// plus its HTML part's text when Body is so short that it is likely only
+// a stub ("view this message in your browser") for an HTML-first message
+// whose real content is the HTML.
+func (m Message) SearchText() string {
+	if m.HTML == "" || m.Body == "" {
+		return m.Body
+	}
+	n := 0
+	for _, r := range m.Body {
+		if r != ' ' && r != '\n' && r != '\r' && r != '\t' {
+			n++
+		}
+	}
+	if n >= shortPlainBody {
+		return m.Body
+	}
+	return m.Body + "\n" + stripHTML(m.HTML)
 }
 
 // FallbackDate recovers a rough received-at time, in the same RFC 3339

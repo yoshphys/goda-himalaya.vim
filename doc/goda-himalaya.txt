@@ -568,6 +568,36 @@ goda_himalaya#match_envelopes_index_error()
 	subject/sender alone). Read right after calling it; a later,
 	unrelated call overwrites this.
 
+							*goda-himalaya-fulltext*
+The full-text index holds, per message: the subject, the From, To and Cc
+headers (display names and addresses both), the attachments' file names,
+the body (its text/plain part, plus the text/html part's text when the
+plain one is only a short stub; the first 256 KiB), the Message-ID and the
+date.  One index per account, in a directory only you can read (mode 700),
+under |goda_himalaya#config()| "index_dir".
+
+A query typed into the finder (|goda-himalaya-finder|) matches a message
+when every whitespace-separated word of it is found in any of those text
+fields:
+	- Japanese (and other CJK) text is indexed as overlapping pairs of
+	  characters, so any two or more consecutive characters of a word
+	  find it -- "会議", "議室" and "会議室" all find "会議室" -- names,
+	  jargon and katakana words included.  The characters of one typed
+	  word must appear in that order.
+	- Full-width and half-width forms match each other ("ＡＢＣ", "ABC";
+	  "ﾗﾝﾁ", "ランチ"), and case does not matter.
+	- The last word, when it ends in Latin letters or digits, matches as
+	  a prefix, so hits show while it is still being typed.
+	- A single CJK character on its own matches nothing in the body;
+	  the subject/sender matching the finder does itself still answers.
+	- In attachment names, ".", "_" and "-" separate words: "slides"
+	  finds "slides_v2.pdf".
+
+NOTE: Since v0.4.0 the index is laid out differently (it used to index
+Japanese one character at a time).  An index made by an earlier version is
+removed and started again from nothing the first time it is opened;
+index the mailboxes you want again (|goda_himalaya#fulltext_index()|).
+
 goda_himalaya#fulltext_index({account}, {mailbox})	*goda_himalaya#fulltext_index()*
 	Starts a background full-text indexing pass of {mailbox}'s message
 	bodies (blevesearch/bleve, persistent, built incrementally since

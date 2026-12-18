@@ -59,16 +59,7 @@ func indexMailbox(ctx context.Context, client himalayacli.Client, store *fulltex
 			if err != nil {
 				continue
 			}
-			body := parsed.Body
-			if err := store.Index(fulltext.Doc{
-				Account: account,
-				Mailbox: mailbox,
-				ID:      e.ID,
-				Subject: e.Subject,
-				From:    e.Sender,
-				Date:    e.Date,
-				Body:    body,
-			}); err != nil {
+			if err := store.Index(indexDoc(account, mailbox, e.ID, e.Subject, e.Date, parsed)); err != nil {
 				st.Error = err.Error()
 				return
 			}
@@ -92,12 +83,12 @@ func indexMailbox(ctx context.Context, client himalayacli.Client, store *fulltex
 // style: one id failing to fetch or parse is skipped, not fatal to the
 // rest.
 //
-// The reindexed doc's Date ends up as whatever raw Date header
+// The reindexed doc's displayed Date is whatever raw Date header
 // mailmime.Parse found, not himalaya's own RFC 3339 (indexMailbox's
 // source for it, via the envelope listing) -- refetching the envelope
-// itself just for that would cost another himalaya call per batch for a
-// field only ever displayed, not parsed back out of this index. A
-// known, display-only inconsistency for a message indexed this way.
+// itself just for that would cost another himalaya call per batch. The
+// time the index searches and sorts by is parsed from either form the
+// same way (see fulltext's parseDate), so only the display differs.
 func reindexMoved(ctx context.Context, client himalayacli.Client, store *fulltext.Store, account, from, to string, ids []string) {
 	for _, id := range ids {
 		if ctx.Err() != nil {
@@ -112,14 +103,32 @@ func reindexMoved(ctx context.Context, client himalayacli.Client, store *fulltex
 		if err != nil {
 			continue
 		}
-		store.Index(fulltext.Doc{
-			Account: account,
-			Mailbox: to,
-			ID:      id,
-			Subject: parsed.Subject,
-			From:    parsed.From,
-			Date:    parsed.Date,
-			Body:    parsed.Body,
-		})
+		store.Index(indexDoc(account, to, id, parsed.Subject, parsed.Date, parsed))
+	}
+}
+
+// indexDoc is the full-text index's document for message id of
+// account/mailbox, parsed from its raw bytes. {subject} and {date} are
+// passed apart from {parsed} so a caller holding the envelope can give
+// its own: himalaya's decoded subject and RFC 3339 date.
+func indexDoc(account, mailbox, id, subject, date string, parsed mailmime.Message) fulltext.Doc {
+	if subject == "" {
+		subject = parsed.Subject
+	}
+	if date == "" {
+		date = parsed.Date
+	}
+	return fulltext.Doc{
+		Account:     account,
+		Mailbox:     mailbox,
+		ID:          id,
+		MessageID:   parsed.MessageID,
+		Subject:     subject,
+		From:        parsed.From,
+		To:          parsed.To,
+		Cc:          parsed.Cc,
+		Date:        date,
+		Attachments: parsed.Attachments,
+		Body:        parsed.SearchText(),
 	}
 }

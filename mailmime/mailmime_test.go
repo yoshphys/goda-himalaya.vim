@@ -152,3 +152,28 @@ func TestFallbackDateNoReceivedHeader(t *testing.T) {
 		t.Errorf("got %q, want \"\"", got)
 	}
 }
+
+func TestParseMessageID(t *testing.T) {
+	m, err := Parse("Message-ID: <abc@example.com>\r\nSubject: x\r\n\r\nbody\r\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.MessageID != "<abc@example.com>" {
+		t.Errorf("got %q", m.MessageID)
+	}
+}
+
+func TestSearchTextAddsHTMLToAStubPlainBody(t *testing.T) {
+	stub := Message{Body: "View this email in your browser", HTML: "<p>Seminar on <b>lattice QCD</b></p>"}
+	if got := stub.SearchText(); !strings.Contains(got, "lattice QCD") || !strings.Contains(got, "View this email") {
+		t.Errorf("stub: got %q", got)
+	}
+	long := Message{Body: strings.Repeat("plain text ", 40), HTML: "<p>only in html</p>"}
+	if got := long.SearchText(); strings.Contains(got, "only in html") {
+		t.Errorf("a real plain body should be enough on its own: got %q", got)
+	}
+	plainOnly := Message{Body: "short"}
+	if got := plainOnly.SearchText(); got != "short" {
+		t.Errorf("got %q", got)
+	}
+}
