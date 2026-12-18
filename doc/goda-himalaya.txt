@@ -266,6 +266,9 @@ goda_himalaya#config({opts})			*goda_himalaya#config()*
 				|goda-himalaya-config-header|.
 		preview_split	(default "below") See
 				|goda-himalaya-config-preview_split|.
+		preview_mark_seen
+				(default false) See
+				|goda-himalaya-config-preview_mark_seen|.
 		envelope_prefetch_margin
 				(default 5) See
 				|goda-himalaya-config-envelope_prefetch_margin|.
@@ -1749,8 +1752,9 @@ List-view preview pane				*goda-himalaya-preview*
 A toggleable split (filetype |goda-himalaya-preview|) attached to a
 goda-himalaya-envelope/goda-himalaya-bundle list window: shows the readable
 body of whatever envelope is under the cursor, updating live as the cursor
-moves (debounced), WITHOUT marking it seen. A passive "just looking" view,
-unlike |goda-himalaya-read| (an explicit "I am reading this" action); closer
+moves (debounced), without marking it seen unless
+|goda-himalaya-config-preview_mark_seen| asks for it. Otherwise a passive
+"just looking" view, unlike |goda-himalaya-read| (an explicit "I am reading this" action); closer
 in spirit to |goda-himalaya-finder|'s own preview pane, whose
 debounce/cache/scroll mechanics this mirrors, just scoped to an ordinary list
 window instead of a dedicated tab. Defines no keymaps; bind
@@ -1789,6 +1793,14 @@ e.g. switching to a different list view) leaves it alone.
 config: preview_split
 	Which side of the list window a fresh preview opens on --
 	"below" (default), "above", "left", or "right".
+
+				*goda-himalaya-config-preview_mark_seen*
+config: preview_mark_seen
+	Whether previewing an unseen message marks it seen, the way opening
+	it in a read buffer does: true or false (default).  The list shows
+	it seen once the server has made the change.  Only the row the
+	cursor settles on is marked: the preview waits for the cursor to
+	stop moving before fetching, so passing over rows marks nothing.
 
 goda_himalaya#preview#toggle()			*goda_himalaya#preview#toggle()*
 	Opens a fresh preview split (|goda-himalaya-config-preview_split|) for this

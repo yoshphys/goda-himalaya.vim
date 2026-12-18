@@ -35,6 +35,7 @@ let s:config = #{
       \ account_width: 12,
       \ header: exists('+winbar') ? 'winbar' : 'buffer',
       \ preview_split: 'below',
+      \ preview_mark_seen: v:false,
       \ envelope_prefetch_margin: 5,
       \ bundle_load_more_lines: 5,
       \ fetch_new_mail_max_pages: 10,
@@ -176,6 +177,11 @@ let s:config = #{
 "   preview_split     (default "below") Which side of a list window a
 "                     fresh preview opens on: "below", "above", "left"
 "                     or "right" (see autoload/goda_himalaya/preview.vim).
+"   preview_mark_seen (default false) Whether previewing an unseen
+"                     message marks it seen, the way opening it in a
+"                     read buffer does. Only the row the cursor settles
+"                     on is marked: the preview waits for the cursor to
+"                     stop before fetching.
 "   envelope_prefetch_margin (default 5) How close (in lines) to the end
 "                     of an envelope list the cursor gets before its next
 "                     page is fetched.

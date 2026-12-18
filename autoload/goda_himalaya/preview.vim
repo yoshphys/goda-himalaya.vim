@@ -1,7 +1,8 @@
 " A toggleable preview split for a goda-himalaya-envelope/goda-himalaya-bundle
 " list buffer: shows the readable body of whatever envelope is under
-" the cursor, updating live as the cursor moves (debounced), WITHOUT
-" marking it seen. This is a passive "just looking" view, unlike
+" the cursor, updating live as the cursor moves (debounced), without
+" marking it seen unless goda_himalaya#config()'s preview_mark_seen asks
+" for it. Otherwise a passive "just looking" view, unlike
 " goda-himalaya-read (an explicit "I am reading this" action: marks seen,
 " supports the raw/detail toggle, next()/prev()) -- closer in spirit to
 " goda-himalaya-finder's own preview pane, whose debounce/cache/scroll
@@ -197,16 +198,22 @@ function! s:render(list_winid, preview_winid) abort
   let list_bufnr = winbufnr(a:list_winid)
   let key = target.account . "\x01" . target.mailbox . "\x01" . target.envelope.id
   let cache = getbufvar(list_bufnr, 'himalaya_preview_cache', {})
+  let mark = goda_himalaya#option('preview_mark_seen')
+        \ && index(target.envelope.flags, 'seen') < 0
   if has_key(cache, key)
     call s:show(a:preview_winid, tag, cache[key])
+    if mark
+      call s:mark_seen(list_bufnr, target)
+    endif
     return
   endif
   call s:set_preview_lines(preview_bufnr, tag, [])
   call setbufvar(preview_bufnr, 'himalaya_preview_job',
         \ goda_himalaya#header#begin(preview_bufnr, 'loading...'))
   let preview_winid = a:preview_winid
-  if !goda_himalaya#async('readable', [target.account, target.mailbox, target.envelope.id, v:false],
-        \ {msg, error -> s:loaded(preview_winid, preview_bufnr, request, list_bufnr, key, tag, msg, error)})
+  if !goda_himalaya#async('readable', [target.account, target.mailbox, target.envelope.id, mark],
+        \ {msg, error -> s:loaded(preview_winid, preview_bufnr, request, list_bufnr, key, tag, msg, error,
+        \   mark ? target : {})})
     call s:end_job(preview_bufnr)
   endif
 endfunction
@@ -219,7 +226,12 @@ function! s:end_job(bufnr) abort
   endif
 endfunction
 
-function! s:loaded(preview_winid, preview_bufnr, request, list_bufnr, key, tag, msg, error) abort
+function! s:loaded(preview_winid, preview_bufnr, request, list_bufnr, key, tag, msg, error, marked) abort
+  " Fetched with preview_mark_seen: the server has marked it seen, so the
+  " list shows that too -- even when the cursor has moved on since.
+  if !empty(a:marked) && empty(a:error) && a:msg isnot v:null
+    call s:mirror_seen(a:list_bufnr, a:marked)
+  endif
   if !bufexists(a:preview_bufnr)
         \ || getbufvar(a:preview_bufnr, 'himalaya_preview_request', -1) !=# a:request
     return
@@ -237,6 +249,47 @@ function! s:loaded(preview_winid, preview_bufnr, request, list_bufnr, key, tag, 
   if win_id2win(a:preview_winid) !=# 0 && winbufnr(a:preview_winid) ==# a:preview_bufnr
     call s:show(a:preview_winid, a:tag, msg)
   endif
+endfunction
+
+" Marks {target} (from s:target_at()) seen on the server in the
+" background, for a message whose body the preview already had cached,
+" then shows it seen in {list_bufnr}.
+function! s:mark_seen(list_bufnr, target) abort
+  let list_bufnr = a:list_bufnr
+  let target = a:target
+  call goda_himalaya#async('flag',
+        \ [target.account, target.mailbox, v:true, ['seen'], [target.envelope.id]],
+        \ {_, error -> s:marked_seen(list_bufnr, target, error)})
+endfunction
+
+function! s:marked_seen(list_bufnr, target, error) abort
+  if !empty(a:error)
+    echomsg 'himalaya: marking seen failed: ' . a:error
+    return
+  endif
+  call s:mirror_seen(a:list_bufnr, a:target)
+endfunction
+
+" Shows {target}'s message seen in {list_bufnr}, wherever its row is now
+" (rows may have moved since the preview asked).
+function! s:mirror_seen(list_bufnr, target) abort
+  if !bufexists(a:list_bufnr)
+    return
+  endif
+  let bundle = getbufvar(a:list_bufnr, '&filetype') ==# 'goda-himalaya-bundle'
+  let envelopes = getbufvar(a:list_bufnr, 'himalaya_envelopes', [])
+  for idx in range(len(envelopes))
+    let e = envelopes[idx]
+    if e.id !=# a:target.envelope.id
+          \ || (bundle && (e.account !=# a:target.account || e.mailbox !=# a:target.mailbox))
+      continue
+    endif
+    if bundle
+      call goda_himalaya#bundle#mark_seen_locally(a:list_bufnr, idx)
+    else
+      call goda_himalaya#envelope#mark_seen_locally(a:list_bufnr, idx)
+    endif
+  endfor
 endfunction
 
 " Draws {msg} (see autoload/goda_himalaya/message.vim; {} becomes a "failed
