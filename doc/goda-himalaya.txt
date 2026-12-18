@@ -626,10 +626,10 @@ goda_himalaya#fulltext_index({account}, {mailbox} [, {retry}])	*goda_himalaya#fu
 	A message that cannot be fetched or parsed is skipped, tried again
 	by the next runs, and given up on after failing in 3 (see
 	{unreadable} in |goda_himalaya#fulltext_status()|); starting a run
-	with {retry} (as gI does) tries those once more.  When more than 10
-	of one chunk of 200 fail at once, or the server stops answering
-	meanwhile, the run stops with an error instead, counting no failure
-	against them: the server, not the messages, is what is wrong.  A run stops after fetching 1 GiB,
+	with {retry} (as gI does) tries those once more.  Before counting a
+	failure the run fetches again a message the server returned before:
+	if that fails too, the server, not the messages, is what is wrong,
+	and the run stops with an error instead, counting no failure.  A run stops after fetching 1 GiB,
 	so a provider's daily download limit (Gmail's is 2.5 GB) is not
 	spent at once; start it again to go on.  If the server cannot be
 	reached the run stops with that error.  On an account whose
@@ -945,11 +945,13 @@ goda_himalaya#set_flag_color({account}, {mailbox}, {ids}, {color})
 goda_himalaya#move({account}, {from}, {to}, {ids})	*goda_himalaya#move()*
 	Moves {ids} from {from} to {to}. Returns true on success. When
 	{account}'s auto_index is on (see |goda_himalaya#config()|), also
-	follows the move right into its full-text index: a message indexed
-	in {from} is indexed in {to} instead, and one that was not is
-	indexed in {to} if {to} is indexed (|goda_himalaya#fulltext_index()|)
-	-- see auto_index_max_ids there for what happens past a certain
-	number of {ids}. |goda_himalaya#copy()| does not: a copy leaves {from}'s own
+	follows the move right into its full-text index: {ids} leave
+	{from}'s entries.  On an IMAP account the move gives each message
+	a new UID in {to}, indexed by {to}'s next indexing run if {to} is
+	indexed (|goda_himalaya#fulltext_index()|); on any other, each is
+	read again and indexed in {to} right away.  An account nothing was
+	indexed for is left alone -- see auto_index_max_ids there for what
+	happens past a certain number of {ids}. |goda_himalaya#copy()| does not: a copy leaves {from}'s own
 	index entry alone and does not add one for {to}.
 
 goda_himalaya#copy({account}, {from}, {to}, {ids})	*goda_himalaya#copy()*

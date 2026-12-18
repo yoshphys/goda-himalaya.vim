@@ -149,8 +149,8 @@ func (s *Store) IndexBatch(account string, docs []Doc) error {
 func (s *Store) Delete(account, mailbox, id string) error {
 	// Nothing to delete from an account with no index, and no index to
 	// create for it.
-	if ok, err := s.Has(account, mailbox, id); err != nil || !ok {
-		return err
+	if !s.HasIndex(account) {
+		return nil
 	}
 	idx, release, err := s.acquire(account, true)
 	if err != nil {

@@ -94,39 +94,31 @@ func indexMailboxByRead(ctx context.Context, client himalayacli.Client, store *f
 
 // reindexMoved updates account's full-text index after ids moved from
 // {from} to {to} (see fulltextReindexMoved in main.go, and auto_index in
-// goda_himalaya#config()): removes each one's stale (from, id) doc and
-// re-adds it at (to, id), since a move changes no message content but
-// does change where this index would otherwise still think it lives.
-// Needs each message's body again (move() itself is never given it) --
-// one himalaya read per id, the same cost indexMailbox already pays for
-// a never-before-seen message. Best effort, in indexMailbox's own
-// style: one id failing to fetch or parse is skipped, not fatal to the
-// rest.
+// goda_himalaya#config()). Each one's (from, id) doc goes. On an IMAP
+// account that is all: the move gave the message a new UID in {to}, one
+// {to}'s next sync indexes if {to} is synced. On any other, ids name the
+// same message in {to}, read again and indexed there -- if the account
+// has an index at all, so that one nothing was indexed for stays
+// without. Best effort: one id failing to fetch or parse is skipped.
 //
 // The reindexed doc's displayed Date is whatever raw Date header
-// mailmime.Parse found, not himalaya's own RFC 3339 (indexMailbox's
-// source for it, via the envelope listing) -- refetching the envelope
-// itself just for that would cost another himalaya call per batch. The
+// mailmime.Parse found, not himalaya's own RFC 3339 -- refetching the
+// envelope itself just for that would cost another himalaya call. The
 // time the index searches and sorts by is parsed from either form the
 // same way (see fulltext's parseDate), so only the display differs.
 func reindexMoved(ctx context.Context, client himalayacli.Client, store *fulltext.Store, account, from, to string, ids []string) {
-	// A message moved into a synced mailbox is indexed there, as is one
-	// that was indexed where it came from; any other is left alone, so
-	// an account nothing was indexed for stays without an index.
-	_, toSynced, _ := store.SyncState(account, to)
+	if !store.HasIndex(account) {
+		return
+	}
+	for _, id := range ids {
+		store.Delete(account, from, id)
+	}
+	if imap, err := hasIMAP(ctx, client, account); err != nil || imap {
+		return
+	}
 	for _, id := range ids {
 		if ctx.Err() != nil {
 			return
-		}
-		had, err := store.Has(account, from, id)
-		if err != nil {
-			continue
-		}
-		if had {
-			store.Delete(account, from, id)
-		}
-		if !had && !toSynced {
-			continue
 		}
 		raw, err := client.Read(ctx, account, to, id, false)
 		if err != nil {

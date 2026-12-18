@@ -159,6 +159,19 @@ func validAccountDirName(account string) bool {
 	return !strings.ContainsAny(account, "/\\\x00")
 }
 
+// HasIndex reports whether account has an index: whether anything was
+// ever indexed for it.
+func (s *Store) HasIndex(account string) bool {
+	s.mu.Lock()
+	base := s.baseDir
+	s.mu.Unlock()
+	if base == "" || !filepath.IsAbs(base) || !validAccountDirName(account) {
+		return false
+	}
+	_, err := os.Stat(indexDir(base, account))
+	return err == nil
+}
+
 // errNoIndex is acquire's answer, for reading, about an account with no
 // index yet: every reader takes it as an empty index.
 var errNoIndex = errors.New("no full-text index yet")
