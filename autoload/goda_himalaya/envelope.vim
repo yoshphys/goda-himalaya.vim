@@ -475,7 +475,7 @@ function! s:new_mail_page(st, rows, error) abort
     call s:auto_settled(a:st, v:true)
     return
   endif
-  call s:replace_rows(bufnr, prepend + getbufvar(bufnr, 'himalaya_envelopes'))
+  call s:prepend_rows(bufnr, prepend)
   call s:report(a:st, printf('himalaya: %d new', len(prepend)))
   call s:auto_settled(a:st, v:true)
 endfunction
@@ -546,6 +546,10 @@ function! s:refresh_page(st, rows, error) abort
     endif
   endif
   call s:end_list_request(bufnr)
+  if get(a:st, 'auto', v:false) && goda_himalaya#auto#user_busy(bufnr)
+    call goda_himalaya#auto#put_off(bufnr)
+    return
+  endif
   call setbufvar(bufnr, 'himalaya_fetched_pages', a:st.depth)
   call setbufvar(bufnr, 'himalaya_load_shift', 0)
   " A page that came back empty is the end of the mailbox; otherwise there
@@ -886,17 +890,52 @@ function! s:render_all() abort
 endfunction
 
 " Replaces {bufnr}'s rows with {envelopes} and redraws it, every window
-" showing it keeping its cursor on the envelope it was on -- read from
-" each window before the swap, since the rows the cursors' line numbers
-" index change with it.
+" showing it keeping its cursor on the envelope it was on, at the same
+" place on screen (goda_himalaya#keep_screen_row()) -- read from each
+" window before the swap, since the rows the cursors' line numbers index
+" change with it.
 function! s:replace_rows(bufnr, envelopes) abort
   let wins = win_findbuf(a:bufnr)
   let ids = map(copy(wins), {_, w -> s:id_at(a:bufnr, getcurpos(w)[1])})
+  let rows = map(copy(wins), {_, w -> getcurpos(w)[1] - getwininfo(w)[0].topline})
   call setbufvar(a:bufnr, 'himalaya_envelopes', a:envelopes)
   call s:draw(a:bufnr)
   for i in range(len(wins))
     call win_execute(wins[i], 'call s:restore_cursor(' . string(ids[i]) . ')')
+    call win_execute(wins[i], 'call goda_himalaya#keep_screen_row(' . rows[i] . ')')
   endfor
+endfunction
+
+" Puts {rows} above {bufnr}'s own rows, inserting their lines rather than
+" redrawing the buffer: Vim then moves every window's cursor, marks and
+" Visual selection down with the lines they were on, and its top line too
+" -- unless the lines go in right above it, i.e. the window was showing
+" the top of the list, which then shows what arrived. So nothing the user
+" was looking at or had selected shifts under them, which matters most
+" when this runs on its own (goda_himalaya#auto).
+"
+" Vim does that to the top line of every window but the current one,
+" whose top line stays put while its cursor moves down (so the rows on
+" screen would jump down under it): that one is done here, the same way.
+function! s:prepend_rows(bufnr, rows) abort
+  let at = goda_himalaya#header#lines()
+  let top = winbufnr(0) == a:bufnr ? line('w0') : -1
+  call setbufvar(a:bufnr, 'himalaya_envelopes',
+        \ a:rows + getbufvar(a:bufnr, 'himalaya_envelopes', []))
+  let modifiable = getbufvar(a:bufnr, '&modifiable')
+  call setbufvar(a:bufnr, '&modifiable', 1)
+  call appendbufline(a:bufnr, at, map(copy(a:rows), {_, e -> s:render_line(a:bufnr, e)}))
+  call setbufvar(a:bufnr, '&modifiable', modifiable)
+  call setbufvar(a:bufnr, '&modified', 0)
+  if top > at + 1
+    let view = winsaveview()
+    let view.topline = top + len(a:rows)
+    call winrestview(view)
+  endif
+  for winid in win_findbuf(a:bufnr)
+    call win_execute(winid, 'call s:highlight_flags()')
+  endfor
+  call s:fire_envelopes_listed(a:bufnr)
 endfunction
 
 " Redraws {bufnr}'s rows as they are, every window's cursor staying on its

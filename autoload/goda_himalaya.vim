@@ -367,6 +367,16 @@ function! goda_himalaya#max_concurrent_requests() abort
   return max([1, s:config.max_concurrent_requests])
 endfunction
 
+" Scrolls the current window so that its cursor is {row} lines below the
+" window's top line, as it was before a list redrew its rows from scratch
+" (which leaves the top line wherever the cursor drags it): the rows
+" around the cursor stay where they were on screen instead of jumping.
+function! goda_himalaya#keep_screen_row(row) abort
+  let view = winsaveview()
+  let view.topline = max([1, line('.') - max([0, a:row])])
+  call winrestview(view)
+endfunction
+
 " goda_himalaya#config()'s own auto_fetch_interval: 0 (off), or at least
 " 60 -- every automatic fetch logs into the server, and a bundle's query
 " source re-runs its search each time.

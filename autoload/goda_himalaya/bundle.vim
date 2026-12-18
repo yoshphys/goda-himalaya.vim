@@ -551,6 +551,10 @@ function! goda_himalaya#bundle#_new_loaded(token, result) abort
     call s:refresh_all(bufnr, v:false, get(a:token, 'auto', v:false))
     return
   endif
+  if get(a:token, 'auto', v:false) && goda_himalaya#auto#user_busy(bufnr)
+    call goda_himalaya#auto#put_off(bufnr)
+    return
+  endif
   let envelopes = getbufvar(bufnr, 'himalaya_envelopes')
   let arrived = s:without_gone(bufnr, get(a:result, 'envelopes', []))
   " Deduplicated against what is held, for the same reason the envelope
@@ -603,6 +607,10 @@ function! goda_himalaya#bundle#_reload_loaded(token, result) abort
     call s:auto_settled(a:token, v:false)
     return
   endif
+  if get(a:token, 'auto', v:false) && goda_himalaya#auto#user_busy(bufnr)
+    call goda_himalaya#auto#put_off(bufnr)
+    return
+  endif
   " See goda_himalaya#bundle_more()'s own doc comment for
   " {exhausted}: skips s:maybe_load_more() ever starting one for a merged
   " view already known to have nothing more -- the common case for a small
@@ -653,10 +661,12 @@ endfunction
 function! s:replace_rows(bufnr, envelopes) abort
   let wins = win_findbuf(a:bufnr)
   let keys = map(copy(wins), {_, w -> s:key_at(a:bufnr, getcurpos(w)[1])})
+  let rows = map(copy(wins), {_, w -> getcurpos(w)[1] - getwininfo(w)[0].topline})
   call setbufvar(a:bufnr, 'himalaya_envelopes', a:envelopes)
   call s:draw(a:bufnr)
   for i in range(len(wins))
     call win_execute(wins[i], 'call s:restore_cursor(' . string(keys[i]) . ')')
+    call win_execute(wins[i], 'call goda_himalaya#keep_screen_row(' . rows[i] . ')')
   endfor
 endfunction
 

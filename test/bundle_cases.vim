@@ -59,7 +59,9 @@ function! s:serve(method, args) abort
     " goda_himalaya#async(): {callback, token, method, args}. Every action
     " succeeds at once; what it did is recorded like any other call.
     call add(s:calls, a:args[2])
-    call call(a:args[0], [a:args[1], #{result: v:true, error: ''}])
+    " An envelope list's own page: s:answer.list, whatever page is asked.
+    let result = a:args[2] ==# 'list' ? get(s:answer, 'list', []) : v:true
+    call call(a:args[0], [a:args[1], #{result: result, error: ''}])
     return v:true
   endif
   return {}
@@ -321,10 +323,10 @@ function! s:case_heartbeat() abort
   let now = localtime()
   let s:answer = #{bundleNew: #{envelopes: [], error: '', unbounded: [], failed: []}}
   let s:calls = []
-  if goda_himalaya#auto#_tick(now + 30, v:false) != -1 || index(s:calls, 'bundleNew') >= 0
+  if goda_himalaya#auto#_tick(now + 30) != -1 || index(s:calls, 'bundleNew') >= 0
     call s:fail('heartbeat', 'fetched before the interval passed since opening')
   endif
-  if goda_himalaya#auto#_tick(now + 61, v:false) != first || index(s:calls, 'bundleNew') < 0
+  if goda_himalaya#auto#_tick(now + 61) != first || index(s:calls, 'bundleNew') < 0
     call s:fail('heartbeat', 'did not fetch once the interval passed')
   endif
   " Two lists shown: the one fetched longest ago goes first, and only one
@@ -335,16 +337,16 @@ function! s:case_heartbeat() abort
   call setbufvar(second, 'himalaya_fetched_at', now - 200)
   let s:answer = #{bundleNew: #{envelopes: [], error: '', unbounded: [], failed: [], _hold: 1}}
   let s:held = {}
-  if goda_himalaya#auto#_tick(now, v:false) != second
+  if goda_himalaya#auto#_tick(now) != second
     call s:fail('heartbeat', 'the list fetched longest ago did not go first')
   endif
   let s:calls = []
-  if goda_himalaya#auto#_tick(now, v:false) != -1 || index(s:calls, 'bundleNew') >= 0
+  if goda_himalaya#auto#_tick(now) != -1 || index(s:calls, 'bundleNew') >= 0
     call s:fail('heartbeat', 'started a second fetch while one was running')
   endif
   call call(s:held.cb, [s:held.token, s:held.reply])
   let s:answer = #{bundleNew: #{envelopes: [], error: '', unbounded: [], failed: []}}
-  if goda_himalaya#auto#_tick(now, v:false) != first
+  if goda_himalaya#auto#_tick(now) != first
     call s:fail('heartbeat', 'the other list was not fetched once the first was done')
   endif
   " Hidden: not fetched for, however long ago.
@@ -353,7 +355,7 @@ function! s:case_heartbeat() abort
   call setbufvar(second, 'himalaya_fetched_at', 0)
   call setbufvar(first, 'himalaya_fetched_at', now)
   let s:calls = []
-  if goda_himalaya#auto#_tick(now, v:false) != -1 || index(s:calls, 'bundleNew') >= 0
+  if goda_himalaya#auto#_tick(now) != -1 || index(s:calls, 'bundleNew') >= 0
     call s:fail('heartbeat', 'fetched for a hidden list')
   endif
   " A value that is not a number of seconds is ignored; 0 turns it off.
@@ -390,15 +392,15 @@ function! s:case_watchdog() abort
         \ s:envelope('n1', 'a', 'INBOX', '2026-01-03T00:00:00Z', 1767398400)],
         \ error: '', unbounded: [], failed: [], _hold: 1}}
   messages clear
-  if goda_himalaya#auto#_tick(now, v:false) != bufnr
+  if goda_himalaya#auto#_tick(now) != bufnr
     call s:fail('watchdog', 'the fetch did not start')
   endif
   let late = s:held
-  call goda_himalaya#auto#_tick(now + 100, v:false)
+  call goda_himalaya#auto#_tick(now + 100)
   if !goda_himalaya#header#busy(bufnr)
     call s:fail('watchdog', 'gave up before the deadline')
   endif
-  call goda_himalaya#auto#_tick(now + 200, v:false)
+  call goda_himalaya#auto#_tick(now + 200)
   if goda_himalaya#header#busy(bufnr)
     call s:fail('watchdog', 'did not give up past the deadline')
   endif
@@ -412,9 +414,9 @@ function! s:case_watchdog() abort
   endif
   " Superseded by gR: the watchdog leaves gR's own fetch running.
   call setbufvar(bufnr, 'himalaya_fetched_at', 0)
-  call goda_himalaya#auto#_tick(now + 300, v:false)
+  call goda_himalaya#auto#_tick(now + 300)
   silent call goda_himalaya#bundle#fetch_new_mail()
-  call goda_himalaya#auto#_tick(now + 500, v:false)
+  call goda_himalaya#auto#_tick(now + 500)
   if !goda_himalaya#header#busy(bufnr)
     call s:fail('watchdog', "gave up on gR's own fetch")
   endif
@@ -423,17 +425,117 @@ function! s:case_watchdog() abort
   call s:cleanup(bufnr)
 endfunction
 
+" An envelope list puts what arrived above its rows without redrawing
+" them: the cursor stays on its envelope at the same place on screen, a
+" Visual selection's marks move with their rows, and a window that was
+" showing the top of the list still does, with the arrivals in view.
+function! s:case_prepend() abort
+  set lines=24
+  let rows = map(range(30, 1, -1), {_, n -> s:envelope('o' . n, 'a', 'INBOX', '2026-01-02T00:00', n)})
+  let s:answer = #{list: rows}
+  silent call goda_himalaya#envelope#open('a', 'PREPEND')
+  let bufnr = bufnr('%')
+  let h = goda_himalaya#header#lines()
+  call cursor(h + 20, 1)
+  normal! zt
+  execute "normal! Vj\<Esc>"
+  let view = winsaveview()
+  let marks = [line("'<"), line("'>")]
+  let arrived = [s:envelope('n2', 'a', 'INBOX', '2026-01-03T00:00', 32),
+        \ s:envelope('n1', 'a', 'INBOX', '2026-01-03T00:00', 31)]
+  let s:answer = #{list: arrived + rows}
+  call goda_himalaya#envelope#fetch_new_mail_for(bufnr, #{auto: v:true})
+  let ids = map(copy(b:himalaya_envelopes), 'v:val.id')
+  if ids[: 2] !=# ['n2', 'n1', 'o30'] || len(ids) != 32
+    call s:fail('prepend', 'rows became ' . string(ids[: 4]))
+  elseif getline(h + 1) !~# 'Sn2E' || getline(h + 3) !~# 'So30E'
+    call s:fail('prepend', 'lines not drawn: ' . string(getline(1, h + 3)))
+  endif
+  " The top line only where there is a screen: under -es (as go test runs
+  " this) Vim keeps none, and its top line just follows the cursor.
+  let screen = mode(1) !~# '^c'
+  let now = winsaveview()
+  if now.lnum != view.lnum + 2 || (screen && now.topline != view.topline + 2)
+    call s:fail('prepend', printf('view went from %s to %s, want both moved by 2',
+          \ string([view.lnum, view.topline]), string([now.lnum, now.topline])))
+  endif
+  if [line("'<"), line("'>")] != [marks[0] + 2, marks[1] + 2]
+    call s:fail('prepend', printf('the selection went from %s to %s', string(marks),
+          \ string([line("'<"), line("'>")])))
+  endif
+  " At the top: stays there, the arrival in view, the cursor on its row.
+  call cursor(h + 1, 1)
+  normal! zt
+  let top = line('w0')
+  let s:answer = #{list: [s:envelope('n3', 'a', 'INBOX', '2026-01-04T00:00', 33)] + arrived + rows}
+  call goda_himalaya#envelope#fetch_new_mail_for(bufnr, #{auto: v:true})
+  if (screen && line('w0') != top) || line('.') != h + 2 || getline('.') !~# 'Sn2E'
+    call s:fail('prepend', printf('at the top: w0 %d (want %d), cursor on %s',
+          \ line('w0'), top, string(getline('.'))))
+  endif
+  call s:cleanup(bufnr)
+  set lines&
+endfunction
+
+" A bundle redraws every row, so an automatic answer that lands while the
+" user is busy in the list (Ex mode never being Normal mode stands in for
+" a Visual selection here) is put off to the next heartbeat. Applied, it
+" keeps the cursor's envelope on the same screen row.
+function! s:case_put_off() abort
+  set lines=24
+  let old = map(range(30, 1, -1), {_, n -> s:envelope('o' . n, 'a', 'INBOX', '2026-01-02T00:00:00Z', n)})
+  let bufnr = s:open_with(old, v:true)
+  let arrived = #{bundleNew: #{envelopes: [
+        \ s:envelope('n1', 'a', 'INBOX', '2026-01-03T00:00:00Z', 100)],
+        \ error: '', unbounded: [], failed: []}}
+  let s:answer = arrived
+  if mode(1) =~# '^c'
+    " Only under Ex mode, which is what stands in for a busy user.
+    call setbufvar(bufnr, 'himalaya_fetched_at', localtime())
+    call goda_himalaya#auto#_set_check_user(v:true)
+    try
+      call goda_himalaya#bundle#fetch_new_mail_for(bufnr, #{auto: v:true})
+    finally
+      call goda_himalaya#auto#_set_check_user(v:false)
+    endtry
+    if s:ids() !=# map(copy(old), 'v:val.id')
+      call s:fail('put_off', 'applied under a busy user: ' . string(s:ids()[: 2]))
+    elseif getbufvar(bufnr, 'himalaya_fetched_at') != 0
+      call s:fail('put_off', 'not left due for the next heartbeat')
+    elseif goda_himalaya#header#busy(bufnr)
+      call s:fail('put_off', 'the header still says something is running')
+    endif
+  endif
+  let h = goda_himalaya#header#lines()
+  call cursor(h + 20, 1)
+  normal! zt
+  call cursor(h + 25, 1)
+  let row = line('.') - line('w0')
+  call goda_himalaya#bundle#fetch_new_mail_for(bufnr, #{auto: v:true})
+  if s:ids()[: 1] !=# ['n1', 'o30']
+    call s:fail('put_off', 'not applied once the user was free: ' . string(s:ids()[: 2]))
+  elseif getline('.') !~# 'So6E'
+    call s:fail('put_off', 'the cursor left its envelope: ' . string(getline('.')))
+  elseif mode(1) !~# '^c' && line('.') - line('w0') != row
+    call s:fail('put_off', printf('the cursor moved from screen row %d to %d', row, line('.') - line('w0')))
+  endif
+  call s:cleanup(bufnr)
+  set lines&
+endfunction
+
 " --------------------------------------------------------------------------
 
 function! s:main() abort
-  for name in ['order', 'cursor', 'failed', 'unbounded', 'hidden', 'gone', 'auto', 'heartbeat', 'watchdog']
+  " Ex mode is never Normal mode: what the user is doing is not looked at.
+  call goda_himalaya#auto#_set_check_user(v:false)
+  for name in ['order', 'cursor', 'failed', 'unbounded', 'hidden', 'gone', 'auto', 'heartbeat', 'watchdog', 'prepend', 'put_off']
     try
       call call('s:case_' . name, [])
     catch
       call s:fail(name, 'EXCEPTION ' . v:exception . ' at ' . v:throwpoint)
     endtry
   endfor
-  call add(s:out, printf('9 cases, %d failed', s:failed))
+  call add(s:out, printf('11 cases, %d failed', s:failed))
   call writefile(s:out, $GH_CASES_OUT ==# '' ? '/dev/stdout' : $GH_CASES_OUT)
   return s:failed
 endfunction

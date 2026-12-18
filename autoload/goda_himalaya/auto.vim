@@ -24,7 +24,10 @@
 "   - Nothing is started while the user is busy: outside Normal mode, in
 "     the command-line window, or while the list itself has anything
 "     running (goda_himalaya#header#busy(): a fetch, a load-more, a move).
-"     A search-results view is never fetched for.
+"     A search-results view is never fetched for. An answer that would
+"     redraw the whole list (a bundle's, or a fallback to refreshing)
+"     and lands while the user is busy in that list is put off to the
+"     next heartbeat rather than applied under them.
 "   - A fetch that never answers does not stop the automatic fetch for
 "     good. The Go side kills its himalaya process after
 "     s:timeout_s and answers with an error; should even that answer
@@ -105,16 +108,45 @@ endfunction
 " escapes: it is reported once and the heartbeat goes on.
 function! s:tick() abort
   try
-    call goda_himalaya#auto#_tick(localtime(), v:true)
+    call goda_himalaya#auto#_tick(localtime())
   catch
     call goda_himalaya#auto#report_error(bufnr('%'), 'himalaya: automatic fetch: ' . v:exception)
   endtry
 endfunction
 
-" One heartbeat at time {now} (seconds, as localtime()). {check_user}
-" false skips the checks on what the user is doing (for tests, which run
-" in Ex mode). Returns the buffer a fetch was started for, or -1.
-function! goda_himalaya#auto#_tick(now, check_user = v:true) abort
+" Whether to look at what the user is doing (see
+" goda_himalaya#auto#user_busy()); off only for tests, which run in Ex
+" mode.
+let s:check_user = v:true
+
+function! goda_himalaya#auto#_set_check_user(on) abort
+  let s:check_user = a:on
+endfunction
+
+" Whether the user is in the middle of something an automatic fetch must
+" not start under, or (with {bufnr}) must not redraw {bufnr} under: outside
+" Normal mode -- a Visual selection, above all, which a redraw would lose
+" -- or in the command-line window. With {bufnr}, only when the current
+" window shows it.
+function! goda_himalaya#auto#user_busy(bufnr = -1) abort
+  if !s:check_user || (a:bufnr >= 0 && winbufnr(0) != a:bufnr)
+    return v:false
+  endif
+  return mode() !=# 'n' || getcmdwintype() !=# ''
+endfunction
+
+" Puts off an automatic fetch's answer for {bufnr} the user was busy
+" under (goda_himalaya#auto#user_busy()): nothing is applied, and the
+" next heartbeat fetches again.
+function! goda_himalaya#auto#put_off(bufnr) abort
+  if bufexists(a:bufnr)
+    call setbufvar(a:bufnr, 'himalaya_fetched_at', 0)
+  endif
+endfunction
+
+" One heartbeat at time {now} (seconds, as localtime()). Returns the buffer
+" a fetch was started for, or -1.
+function! goda_himalaya#auto#_tick(now) abort
   let interval = goda_himalaya#auto_fetch_interval()
   if interval <= 0 || !s:any_list_buffer()
     call s:stop()
@@ -134,7 +166,7 @@ function! goda_himalaya#auto#_tick(now, check_user = v:true) abort
     endif
     let s:running = {}
   endif
-  if a:check_user && (mode() !=# 'n' || getcmdwintype() !=# '')
+  if goda_himalaya#auto#user_busy()
     return -1
   endif
   let bufnr = s:due(a:now, interval)

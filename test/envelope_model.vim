@@ -255,6 +255,12 @@ endfunction
 " Operations. Each is a plain List so that a failing run prints as data
 " and replays exactly, independent of the random generator.
 
+" The id of the envelope under the cursor, or ''.
+function! s:cursor_id() abort
+  let idx = line('.') - goda_himalaya#header#lines() - 1
+  return idx < 0 ? '' : get(get(b:himalaya_envelopes, idx, {}), 'id', '')
+endfunction
+
 function! s:more() abort
   call cursor(line('$'), 1)
   call goda_himalaya#envelope#maybe_load_more()
@@ -314,8 +320,25 @@ function! s:apply(op) abort
     call s:drain()
     execute 'buffer' list
     execute 'bwipeout!' scratch
-  elseif kind ==# 'new'
-    call goda_himalaya#envelope#fetch_new_mail()
+  elseif kind ==# 'new' || kind ==# 'auto'
+    " gR, or the automatic fetch ({op[1]} placing the cursor first). I7:
+    " the cursor stays on the envelope it was on, if that is still held.
+    if len(a:op) > 1 && !empty(b:himalaya_envelopes)
+      let h = goda_himalaya#header#lines()
+      call cursor(h + 1 + a:op[1] % (line('$') - h), 1)
+    endif
+    let before = s:cursor_id()
+    if kind ==# 'new'
+      call goda_himalaya#envelope#fetch_new_mail()
+    else
+      call goda_himalaya#envelope#fetch_new_mail_for(bufnr('%'), #{auto: v:true})
+    endif
+    call s:drain()
+    let after = s:cursor_id()
+    if before !=# '' && after !=# before
+          \ && index(map(copy(b:himalaya_envelopes), 'v:val.id'), before) >= 0
+      throw printf('model: I7 fetching new mail moved the cursor from %s to %s', before, after)
+    endif
   elseif kind ==# 'refresh'
     call goda_himalaya#envelope#refresh_all()
   elseif kind ==# 'new-fail' || kind ==# 'refresh-fail'
@@ -356,8 +379,10 @@ function! s:gen(cfg, nested) abort
     return ['ldel', s:rnd(1000)]
   elseif r < 64
     return ['lseen', s:rnd(1000)]
-  elseif r < 73
+  elseif r < 69
     return ['new']
+  elseif r < 73
+    return ['auto', s:rnd(1000)]
   elseif r < 77
     return ['refresh']
   elseif r < 80
