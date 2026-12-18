@@ -77,7 +77,7 @@ func TestIndexMailboxBatchesAndSkipsIndexed(t *testing.T) {
 	if !store.TryStart("acct", "INBOX") {
 		t.Fatal("TryStart")
 	}
-	indexMailbox(context.Background(), client, store, "acct", "INBOX")
+	indexMailboxByRead(context.Background(), client, store, "acct", "INBOX")
 
 	if got := reads(); strings.Join(got, ",") != "3,2" {
 		t.Errorf("read %v, want 3 and 2 (1 is indexed already)", got)
@@ -93,5 +93,25 @@ func TestIndexMailboxBatchesAndSkipsIndexed(t *testing.T) {
 	hits, err = store.MatchBodyInMailbox("acct", "INBOX", "yamada", 10)
 	if err != nil || len(hits) != 1 {
 		t.Errorf("searching the From header: %+v (err %v)", hits, err)
+	}
+}
+
+func TestIndexQueueOnlyIntoSyncedMailboxes(t *testing.T) {
+	store := fulltext.NewStore()
+	store.SetBaseDir(t.TempDir())
+	t.Cleanup(func() { store.Close() })
+	if err := store.SetSyncState("acct", "INBOX", fulltext.SyncState{UIDValidity: 1}); err != nil {
+		t.Fatal(err)
+	}
+	q := newIndexQueue(store)
+	raw := "Subject: x\r\nMessage-ID: <x@y>\r\n\r\nquantum chromodynamics\r\n"
+	q.add("acct", "INBOX", "7", raw)
+	q.add("acct", "Archive", "8", raw)
+	q.flush()
+	if has, _ := store.Has("acct", "INBOX", "7"); !has {
+		t.Error("a message read in a synced mailbox was not indexed")
+	}
+	if has, _ := store.Has("acct", "Archive", "8"); has {
+		t.Error("a message read in a mailbox never indexed was indexed")
 	}
 }

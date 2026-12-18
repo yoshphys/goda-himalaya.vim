@@ -47,9 +47,11 @@ type Doc struct {
 // Status is a mailbox's indexing progress, as last left by Store.SetStatus.
 type Status struct {
 	// Indexed is how many messages have been indexed so far in the run
-	// this status describes. himalaya has no cheap way to report a
-	// mailbox's total message count upfront, so there is no "out of N".
-	Indexed int  `json:"indexed"`
+	// this status describes.
+	Indexed int `json:"indexed"`
+	// Total is how many the run set out to index, 0 when it cannot tell
+	// (an account with no IMAP backend, read message by message).
+	Total   int  `json:"total"`
 	Running bool `json:"running"`
 	// Error is why the run stopped early ("" if it did not, or is still
 	// running). Messages that merely failed to fetch or parse one by one

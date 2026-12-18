@@ -1624,8 +1624,11 @@ endfunction
 " this lives here rather than in each caller.
 function! goda_himalaya#fulltext_status_message(account, mailbox) abort
   let st = goda_himalaya#fulltext_status(a:account, a:mailbox)
-  return printf('himalaya: %s/%s: indexed %d message(s) so far (%s)', a:account, a:mailbox,
-        \ st.indexed, st.running ? 'still running'
+  let total = get(st, 'total', 0)
+  let count = total > 0 ? printf('%d of %d message(s)', st.indexed, total)
+        \ : printf('%d message(s)', st.indexed)
+  return printf('himalaya: %s/%s: indexed %s in this run (%s)', a:account, a:mailbox,
+        \ count, st.running ? 'still running'
         \ : empty(st.error) ? 'idle' : 'stopped: ' . st.error)
 endfunction
 

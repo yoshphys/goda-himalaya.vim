@@ -177,3 +177,27 @@ func TestSearchTextAddsHTMLToAStubPlainBody(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+func TestParseHeaderAndDecodePart(t *testing.T) {
+	h, err := ParseHeader("From: =?ISO-2022-JP?B?GyRCOzNFRBsoQg==?= <y@example.com>\r\nSubject: hi\r\nMessage-ID: <m@x>\r\n\r\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.From != "山田 <y@example.com>" || h.Subject != "hi" || h.MessageID != "<m@x>" {
+		t.Errorf("header %+v", h)
+	}
+	text, isHTML := DecodePart("Content-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n",
+		[]byte("PHA+5Lya6K2wPC9wPg=="))
+	if text != "<p>会議</p>" || !isHTML {
+		t.Errorf("decoded %q html %v", text, isHTML)
+	}
+	// Cut short mid-base64, as a partial fetch leaves it: what decodes,
+	// decodes.
+	text, _ = DecodePart("Content-Transfer-Encoding: base64\r\n\r\n", []byte("5Lya6K2w5Lya"))
+	if !strings.HasPrefix(text, "会議") {
+		t.Errorf("partial %q", text)
+	}
+	if got := TextFromParts("", "<p>only <b>html</b></p>"); got != "only html" {
+		t.Errorf("TextFromParts html-only %q", got)
+	}
+}

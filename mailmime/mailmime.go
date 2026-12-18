@@ -48,36 +48,7 @@ func Parse(raw string) (Message, error) {
 	if err != nil {
 		return Message{}, err
 	}
-	// mime.WordDecoder only understands us-ascii/iso-8859-1/utf-8 out of
-	// the box; CharsetReader lets it decode any encoded-word charset (e.g.
-	// ISO-2022-JP, common in Japanese mail) the same way decodeBody does.
-	dec := &mime.WordDecoder{
-		CharsetReader: func(charset string, input io.Reader) (io.Reader, error) {
-			enc, err := htmlindex.Get(charset)
-			if err != nil {
-				return input, nil
-			}
-			return enc.NewDecoder().Reader(input), nil
-		},
-	}
-	header := func(key string) string {
-		v := msg.Header.Get(key)
-		if d, err := dec.DecodeHeader(v); err == nil {
-			return d
-		}
-		return v
-	}
-	m := Message{
-		From:      header("From"),
-		To:        header("To"),
-		Cc:        header("Cc"),
-		Subject:   header("Subject"),
-		Date:      msg.Header.Get("Date"),
-		MessageID: strings.TrimSpace(msg.Header.Get("Message-ID")),
-	}
-	if m.Date == "" {
-		m.Date = fallbackDateFromReceived(msg.Header.Get("Received"))
-	}
+	m := headerFields(msg.Header)
 
 	mediaType, params, err := mime.ParseMediaType(msg.Header.Get("Content-Type"))
 	if err != nil {
@@ -113,6 +84,90 @@ func Parse(raw string) (Message, error) {
 		m.Body = stripHTML(html)
 	}
 	return m, nil
+}
+
+// headerDecoder decodes RFC 2047 encoded-words. mime.WordDecoder only
+// understands us-ascii/iso-8859-1/utf-8 out of the box; CharsetReader
+// lets it decode any encoded-word charset (e.g. ISO-2022-JP, common in
+// Japanese mail) the same way decodeBody does.
+var headerDecoder = &mime.WordDecoder{
+	CharsetReader: func(charset string, input io.Reader) (io.Reader, error) {
+		enc, err := htmlindex.Get(charset)
+		if err != nil {
+			return input, nil
+		}
+		return enc.NewDecoder().Reader(input), nil
+	},
+}
+
+// headerFields is a Message with only the fields read from h.
+func headerFields(h mail.Header) Message {
+	header := func(key string) string {
+		v := h.Get(key)
+		if d, err := headerDecoder.DecodeHeader(v); err == nil {
+			return d
+		}
+		return v
+	}
+	m := Message{
+		From:      header("From"),
+		To:        header("To"),
+		Cc:        header("Cc"),
+		Subject:   header("Subject"),
+		Date:      h.Get("Date"),
+		MessageID: strings.TrimSpace(h.Get("Message-ID")),
+	}
+	if m.Date == "" {
+		m.Date = fallbackDateFromReceived(h.Get("Received"))
+	}
+	return m
+}
+
+// ParseHeader parses a message's header block alone (as IMAP's
+// BODY[HEADER] gives it): a Message with every field but the body ones.
+func ParseHeader(raw string) (Message, error) {
+	if !strings.HasSuffix(raw, "\n\n") && !strings.HasSuffix(raw, "\r\n\r\n") {
+		raw += "\r\n"
+	}
+	msg, err := mail.ReadMessage(strings.NewReader(raw))
+	if err != nil {
+		return Message{}, err
+	}
+	return headerFields(msg.Header), nil
+}
+
+// DecodePart decodes one text part of a message, fetched on its own
+// (as IMAP's BODY[n] gives it), using {mimeHeader}: the part's own MIME
+// header (BODY[n.MIME]), or the message's header for a message that is
+// a single part. Returns its text, and whether it is HTML (as is, not
+// stripped). A body cut short (a partial fetch) decodes as far as it
+// goes rather than failing.
+func DecodePart(mimeHeader string, body []byte) (string, bool) {
+	var contentType, encoding string
+	if !strings.HasSuffix(mimeHeader, "\n\n") && !strings.HasSuffix(mimeHeader, "\r\n\r\n") {
+		mimeHeader += "\r\n"
+	}
+	if msg, err := mail.ReadMessage(strings.NewReader(mimeHeader)); err == nil {
+		contentType = msg.Header.Get("Content-Type")
+		encoding = msg.Header.Get("Content-Transfer-Encoding")
+	}
+	mediaType, params, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		mediaType, params = "text/plain", nil
+	}
+	text, _ := decodeBody(strings.NewReader(string(body)), encoding, params["charset"])
+	return text, mediaType == "text/html"
+}
+
+// TextFromParts is the text a full-text index should hold for a message
+// whose text/plain parts' text is {plain} and text/html parts' is
+// {html} (as is): Message.SearchText, for parts fetched one by one
+// rather than parsed out of the whole message.
+func TextFromParts(plain, html string) string {
+	if plain == "" {
+		return stripHTML(html)
+	}
+	return Message{Body: plain, HTML: html}.SearchText()
 }
 
 // shortPlainBody is how short (in characters, spaces aside) a text/plain
@@ -242,11 +297,10 @@ func decodeBody(r io.Reader, encoding, charset string) (string, error) {
 			r = enc.NewDecoder().Reader(r)
 		}
 	}
+	// What was decoded before an error is returned with it: a caller
+	// with a body cut short on purpose (DecodePart) keeps it.
 	b, err := io.ReadAll(r)
-	if err != nil {
-		return "", err
-	}
-	return string(b), nil
+	return string(b), err
 }
 
 var (

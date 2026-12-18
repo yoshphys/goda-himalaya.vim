@@ -2,25 +2,31 @@ package main
 
 import (
 	"context"
+	"sync"
+	"time"
 
 	"github.com/yoshphys/goda-himalaya.vim/fulltext"
 	"github.com/yoshphys/goda-himalaya.vim/himalayacli"
 	"github.com/yoshphys/goda-himalaya.vim/mailmime"
 )
 
-// indexMailbox walks mailbox's envelopes page by page, fetching and
+// indexMailboxByRead walks mailbox's envelopes page by page, fetching and
 // indexing the body of any message not already in store (himalaya's own
 // envelope list carries headers only, never the body). It keeps
 // store's Status up to date for fulltextStatus to report, and runs until
 // it reaches the end of the mailbox or ctx is cancelled.
 //
+// One himalaya process, so one login, per message read, and each read
+// whole, attachments included: what indexMailbox falls back to for an
+// account with no IMAP backend (see syncMailbox for the IMAP way).
+//
 // The caller must already own the run (store.TryStart returned true);
-// indexMailbox ends it, with Running false, whatever happens.
+// indexMailboxByRead ends it, with Running false, whatever happens.
 //
 // Deliberately not himalayacli.Client's or fulltext.Store's concern: this
 // is the one place that knows both, so the two packages stay independent
 // of each other.
-func indexMailbox(ctx context.Context, client himalayacli.Client, store *fulltext.Store, account, mailbox string) {
+func indexMailboxByRead(ctx context.Context, client himalayacli.Client, store *fulltext.Store, account, mailbox string) {
 	const pageSize = 50
 	st := fulltext.Status{Running: true}
 	defer func() {
@@ -144,5 +150,63 @@ func indexDoc(account, mailbox, id, subject, date string, parsed mailmime.Messag
 		Date:        date,
 		Attachments: parsed.Attachments,
 		Body:        parsed.SearchText(),
+	}
+}
+
+// indexQueue indexes, a few seconds later and in one batch, messages the
+// plugin fetched anyway (to read or preview them, or ahead of that), into
+// the mailboxes being kept indexed: those an indexing run has synced
+// before (fulltext.Store.SyncState). Mail read between two runs is then
+// searchable at once, at no extra fetch.
+type indexQueue struct {
+	store *fulltext.Store
+	mu    sync.Mutex
+	docs  map[string][]fulltext.Doc // by account
+	timer *time.Timer
+}
+
+// indexQueueDelay is how long indexQueue gathers messages before writing
+// them, so a burst of reads (holding j over a list) is one write.
+const indexQueueDelay = 3 * time.Second
+
+func newIndexQueue(store *fulltext.Store) *indexQueue {
+	return &indexQueue{store: store, docs: map[string][]fulltext.Doc{}}
+}
+
+// add queues message id of account/mailbox, {raw} its bytes. Cheap: the
+// parse and the index are left to the flush.
+func (q *indexQueue) add(account, mailbox, id, raw string) {
+	parsed, err := mailmime.Parse(raw)
+	if err != nil {
+		return
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.docs[account] = append(q.docs[account], indexDoc(account, mailbox, id, "", "", parsed))
+	if q.timer == nil {
+		q.timer = time.AfterFunc(indexQueueDelay, q.flush)
+	}
+}
+
+func (q *indexQueue) flush() {
+	q.mu.Lock()
+	docs := q.docs
+	q.docs = map[string][]fulltext.Doc{}
+	q.timer = nil
+	q.mu.Unlock()
+	for account, ds := range docs {
+		synced := map[string]bool{}
+		var keep []fulltext.Doc
+		for _, d := range ds {
+			ok, seen := synced[d.Mailbox]
+			if !seen {
+				_, ok, _ = q.store.SyncState(account, d.Mailbox)
+				synced[d.Mailbox] = ok
+			}
+			if ok {
+				keep = append(keep, d)
+			}
+		}
+		q.store.IndexBatch(account, keep)
 	}
 }

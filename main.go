@@ -27,6 +27,9 @@ type plugin struct {
 	cache    *cache
 	bodies   *bodyCache
 	fulltext *fulltext.Store
+	// indexed queues every message body fetched (readRaw) for the
+	// mailboxes being kept indexed (see indexQueue).
+	indexed *indexQueue
 	// cancels tracks searchAsync/listMore/bundleMore's own
 	// in-flight background fetch per key, so a later call for the same
 	// key (see each handler's own doc comment) cancels the earlier
@@ -64,7 +67,8 @@ type plugin struct {
 
 func newPlugin() plugin {
 	bg, stop := context.WithCancel(context.Background())
-	p := plugin{cache: newCache(), bodies: newBodyCache(), fulltext: fulltext.NewStore(), cancels: newCancelGroup(),
+	store := fulltext.NewStore()
+	p := plugin{cache: newCache(), bodies: newBodyCache(), fulltext: store, indexed: newIndexQueue(store), cancels: newCancelGroup(),
 		prefetchSem:     make(chan struct{}, prefetchReadConcurrency),
 		prefetchBacklog: make(chan struct{}, prefetchBacklogLimit),
 		indexMailboxSem: make(chan struct{}, indexMailboxConcurrency), bg: bg, stopBg: stop}
@@ -435,6 +439,9 @@ func (p plugin) readRaw(ctx context.Context, account, mailbox, id string, markSe
 		p.cache.invalidate(account, mailbox)
 	}
 	p.bodies.set(account, mailbox, id, raw)
+	if p.indexed != nil {
+		p.indexed.add(account, mailbox, id, raw)
+	}
 	return raw, nil
 }
 

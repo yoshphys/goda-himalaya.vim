@@ -606,20 +606,41 @@ removed and started again from nothing the first time it is opened;
 index the mailboxes you want again (|goda_himalaya#fulltext_index()|).
 
 goda_himalaya#fulltext_index({account}, {mailbox})	*goda_himalaya#fulltext_index()*
-	Starts a background full-text indexing pass of {mailbox}'s message
-	bodies (blevesearch/bleve, persistent, built incrementally since
-	himalaya keeps no local index of its own). Returns true if a pass was
-	started, false if one was already running (not an error); the pass
-	keeps running after this returns. {account}'s own accounts registry
-	entry setting auto_index (see |goda_himalaya#config()|) runs this for
-	every one of its real mailboxes on its own, once configured.
+	Starts a background full-text indexing run of {mailbox}
+	(|goda-himalaya-fulltext|).  Returns true if a run was started,
+	false if one was already running (not an error); the run keeps
+	going after this returns.
+
+	On an account with an IMAP backend, a run fetches only what the
+	index needs: each message's header and text parts, never its
+	attachments (their file names come from the message's MIME
+	structure, which is fetched on its own).  Nothing is marked seen.
+	The mailbox is listed by UID once, and a run goes on from where the
+	last one stopped: new mail first, then messages that failed to
+	fetch last time, then older mail, newest first, down to the oldest.
+	Messages expunged since the last run (by another client, say) leave
+	the index, and a mailbox the server renumbered (a new UIDVALIDITY)
+	is indexed again from nothing.  A run stops after fetching 1 GiB,
+	so a provider's daily download limit (Gmail's is 2.5 GB) is not
+	spent at once; start it again to go on.  On an account with no
+	IMAP backend, every message not indexed yet is read whole, one by
+	one.
+
+	Once a mailbox has been indexed, a message of it the plugin fetches
+	anyway -- to read or preview it, or reading ahead
+	(|goda-himalaya-config-read_prefetch_radius|) -- is indexed a few
+	seconds later as well.
+
+	{account}'s own accounts registry entry setting auto_index (see
+	|goda_himalaya#config()|) runs this for every one of its real
+	mailboxes on its own, once configured.
 
 goda_himalaya#fulltext_status({account}, {mailbox})	*goda_himalaya#fulltext_status()*
-	{mailbox}'s current indexing progress: a dict {indexed, running,
-	error}. {indexed} is how many messages the current (or last) pass has
-	indexed so far; there is no "out of N" (himalaya has no cheap way to
-	report a mailbox's total message count upfront). {error} is why the
-	last pass stopped early, '' if it did not.
+	{mailbox}'s current indexing progress: a dict {indexed, total,
+	running, error}.  {indexed} is how many messages the current (or
+	last) run has indexed so far, out of the {total} it set out to
+	index (0 when it cannot tell: an account with no IMAP backend).
+	{error} is why the last run stopped early, '' if it did not.
 
 goda_himalaya#fulltext_index_message({account}, {mailbox})
 					*goda_himalaya#fulltext_index_message()*

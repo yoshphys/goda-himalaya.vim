@@ -1,0 +1,423 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/yoshphys/goda-himalaya.vim/fulltext"
+	"github.com/yoshphys/goda-himalaya.vim/himalayacli"
+)
+
+// The test binary doubles as a fake himalaya for syncMailbox: run with
+// fakeIMAPEnv set to a directory, it answers `imap status/search/fetch/
+// raw` from that directory's fakeMailbox (state.json) and logs every raw
+// command it is sent (raw.log).
+const fakeIMAPEnv = "GODA_HIMALAYA_FAKE_IMAP"
+
+func TestMain(m *testing.M) {
+	if dir := os.Getenv(fakeIMAPEnv); dir != "" {
+		os.Exit(fakeIMAP(dir, os.Args[1:]))
+	}
+	os.Exit(m.Run())
+}
+
+type fakePart struct {
+	Section    string `json:"section"`
+	MIMEHeader string `json:"mimeHeader"`
+	Body       string `json:"body"`
+}
+
+type fakeMessage struct {
+	Header    string               `json:"header"`
+	Parts     []fakePart           `json:"parts"`
+	Structure himalayacli.BodyPart `json:"structure"`
+	// FailRaw makes a raw FETCH of the message answer NO.
+	FailRaw bool `json:"failRaw"`
+}
+
+type fakeMailbox struct {
+	UIDValidity uint64                 `json:"uidValidity"`
+	Messages    map[uint64]fakeMessage `json:"messages"`
+}
+
+func fakeIMAP(dir string, args []string) int {
+	var mb fakeMailbox
+	b, err := os.ReadFile(filepath.Join(dir, "state.json"))
+	if err != nil {
+		fmt.Println(`{"error":"no state"}`)
+		return 1
+	}
+	json.Unmarshal(b, &mb)
+	uids := make([]uint64, 0, len(mb.Messages))
+	for u := range mb.Messages {
+		uids = append(uids, u)
+	}
+	slices.Sort(uids)
+	if len(args) < 2 || args[0] != "imap" {
+		fmt.Println(`{"error":"not imap"}`)
+		return 1
+	}
+	out := json.NewEncoder(os.Stdout)
+	switch args[1] {
+	case "status":
+		next := uint64(1)
+		if len(uids) > 0 {
+			next = uids[len(uids)-1] + 1
+		}
+		out.Encode(map[string]uint64{"messages": uint64(len(uids)), "uid_next": next, "uid_validity": mb.UIDValidity})
+	case "search":
+		ids := []map[string]uint64{}
+		for _, u := range uids {
+			ids = append(ids, map[string]uint64{"id": u})
+		}
+		out.Encode(map[string]any{"uid_mode": true, "ids": ids})
+	case "fetch":
+		want := parseSet(args[len(args)-1])
+		var msgs []himalayacli.FetchedMessage
+		for _, u := range uids {
+			if !want(u) {
+				continue
+			}
+			m := mb.Messages[u]
+			st := m.Structure
+			msgs = append(msgs, himalayacli.FetchedMessage{UID: u, Structure: &st, Envelope: &himalayacli.FetchedEnvelope{}})
+		}
+		out.Encode(map[string]any{"messages": msgs})
+	case "raw":
+		log, _ := os.OpenFile(filepath.Join(dir, "raw.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		defer log.Close()
+		fetchRe := regexp.MustCompile(`^(\S+) UID FETCH (\d+) \((.*)\)$`)
+		itemRe := regexp.MustCompile(`BODY\.PEEK\[([^\]]*)\](<[^>]*>)?`)
+		sc := bufio.NewScanner(os.Stdin)
+		for sc.Scan() {
+			line := strings.TrimRight(sc.Text(), "\r")
+			fmt.Fprintln(log, line)
+			tag, _, _ := strings.Cut(line, " ")
+			mm := fetchRe.FindStringSubmatch(line)
+			if mm == nil {
+				fmt.Printf("%s OK done\r\n", tag)
+				continue
+			}
+			u, _ := strconv.ParseUint(mm[2], 10, 64)
+			m, ok := mb.Messages[u]
+			if !ok {
+				fmt.Printf("%s OK nothing\r\n", tag)
+				continue
+			}
+			if m.FailRaw {
+				fmt.Printf("%s NO failed\r\n", tag)
+				continue
+			}
+			fmt.Printf("* 1 FETCH (UID %d", u)
+			for _, it := range itemRe.FindAllStringSubmatch(mm[3], -1) {
+				sec := it[1]
+				var v string
+				switch {
+				case sec == "HEADER":
+					v = m.Header
+				case strings.HasSuffix(sec, ".MIME"):
+					for _, p := range m.Parts {
+						if p.Section+".MIME" == sec {
+							v = p.MIMEHeader
+						}
+					}
+				default:
+					for _, p := range m.Parts {
+						if p.Section == sec {
+							v = p.Body
+						}
+					}
+				}
+				origin := ""
+				if it[2] != "" {
+					origin = "<0>"
+				}
+				fmt.Printf(" BODY[%s]%s {%d}\r\n%s", sec, origin, len(v), v)
+			}
+			fmt.Printf(")\r\n%s OK done\r\n", tag)
+		}
+	default:
+		fmt.Println(`{"error":"unknown"}`)
+		return 1
+	}
+	return 0
+}
+
+// parseSet reads an IMAP sequence set into a membership test.
+func parseSet(set string) func(uint64) bool {
+	type span struct{ lo, hi uint64 }
+	var spans []span
+	for _, part := range strings.Split(set, ",") {
+		lo, hi, isRange := strings.Cut(part, ":")
+		a, _ := strconv.ParseUint(lo, 10, 64)
+		b := a
+		if isRange {
+			b, _ = strconv.ParseUint(hi, 10, 64)
+		}
+		spans = append(spans, span{a, b})
+	}
+	return func(u uint64) bool {
+		for _, s := range spans {
+			if u >= s.lo && u <= s.hi {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+type fakeIMAPServer struct {
+	t      *testing.T
+	dir    string
+	client himalayacli.Client
+	mb     fakeMailbox
+}
+
+func newFakeIMAPServer(t *testing.T) *fakeIMAPServer {
+	t.Helper()
+	dir := t.TempDir()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(dir, "himalaya")
+	body := "#!/bin/sh\n" + fakeIMAPEnv + "='" + dir + "' exec '" + exe + "' \"$@\"\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return &fakeIMAPServer{t: t, dir: dir, client: himalayacli.Client{Bin: script},
+		mb: fakeMailbox{UIDValidity: 1, Messages: map[uint64]fakeMessage{}}}
+}
+
+func (f *fakeIMAPServer) save() {
+	b, _ := json.Marshal(f.mb)
+	if err := os.WriteFile(filepath.Join(f.dir, "state.json"), b, 0o644); err != nil {
+		f.t.Fatal(err)
+	}
+	os.Remove(filepath.Join(f.dir, "raw.log"))
+}
+
+func (f *fakeIMAPServer) rawLog() string {
+	b, _ := os.ReadFile(filepath.Join(f.dir, "raw.log"))
+	return string(b)
+}
+
+func strp(s string) *string { return &s }
+func u64p(n uint64) *uint64 { return &n }
+func b64(s string) string   { return base64.StdEncoding.EncodeToString([]byte(s)) }
+func leaf(ct string, size int) himalayacli.BodyPart {
+	return himalayacli.BodyPart{ContentType: ct, Size: u64p(uint64(size))}
+}
+
+func header(subject string) string {
+	return "From: =?UTF-8?B?" + b64("山田 太郎") + "?= <yamada@example.com>\r\nTo: me@example.com\r\nSubject: " +
+		subject + "\r\nMessage-ID: <" + subject + "@x>\r\nDate: Fri, 18 Dec 2026 12:00:00 +0900\r\n" +
+		"MIME-Version: 1.0\r\n\r\n"
+}
+
+// withAttachment is multipart/mixed: a base64 Japanese text/plain part,
+// and a PDF the sync must never fetch.
+func withAttachment(subject, text string) fakeMessage {
+	pdf := himalayacli.BodyPart{ContentType: "application/pdf", Name: strp("slides_v2.pdf"), Size: u64p(5 << 20)}
+	return fakeMessage{
+		Header: header(subject),
+		Parts: []fakePart{{Section: "1",
+			MIMEHeader: "Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n",
+			Body:       b64(text)}},
+		Structure: himalayacli.BodyPart{ContentType: "multipart/mixed",
+			Parts: []himalayacli.BodyPart{leaf("text/plain", len(b64(text))), pdf}},
+	}
+}
+
+func singlePart(subject, text string) fakeMessage {
+	m := fakeMessage{Header: header(subject)}
+	m.Header = strings.TrimSuffix(m.Header, "\r\n") + "Content-Type: text/plain; charset=UTF-8\r\n\r\n"
+	m.Parts = []fakePart{{Section: "1", Body: text}}
+	m.Structure = leaf("text/plain", len(text))
+	return m
+}
+
+// htmlStub is multipart/alternative with a stub text/plain part and the
+// real content in text/html.
+func htmlStub(subject string) fakeMessage {
+	return fakeMessage{
+		Header: header(subject),
+		Parts: []fakePart{
+			{Section: "1", MIMEHeader: "Content-Type: text/plain; charset=UTF-8\r\n\r\n", Body: "View in browser"},
+			{Section: "2", MIMEHeader: "Content-Type: text/html; charset=UTF-8\r\n\r\n", Body: "<p>格子QCDセミナー</p>"},
+		},
+		Structure: himalayacli.BodyPart{ContentType: "multipart/alternative",
+			Parts: []himalayacli.BodyPart{leaf("text/plain", 15), leaf("text/html", 40)}},
+	}
+}
+
+func newSyncStore(t *testing.T) *fulltext.Store {
+	t.Helper()
+	s := fulltext.NewStore()
+	s.SetBaseDir(t.TempDir())
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func runSync(t *testing.T, f *fakeIMAPServer, s *fulltext.Store) fulltext.Status {
+	t.Helper()
+	f.save()
+	if !s.TryStart("acct", "INBOX") {
+		t.Fatal("TryStart")
+	}
+	indexMailbox(context.Background(), f.client, s, "acct", "INBOX")
+	return s.GetStatus("acct", "INBOX")
+}
+
+func hits(t *testing.T, s *fulltext.Store, query string) []string {
+	t.Helper()
+	res, err := s.MatchBodyInMailbox("acct", "INBOX", query, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, r := range res {
+		ids = append(ids, r.ID)
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+func TestSyncMailboxFetchesTextOnly(t *testing.T) {
+	f := newFakeIMAPServer(t)
+	f.mb.Messages[10] = withAttachment("a", "研究会の資料を添付します")
+	f.mb.Messages[20] = singlePart("b", "plain single part")
+	f.mb.Messages[30] = htmlStub("c")
+	s := newSyncStore(t)
+
+	st := runSync(t, f, s)
+	if st.Error != "" || st.Indexed != 3 || st.Total != 3 || st.Running {
+		t.Fatalf("status %+v", st)
+	}
+	log := f.rawLog()
+	if !strings.Contains(log, `x0 EXAMINE "INBOX"`) {
+		t.Errorf("the mailbox was not opened read-only:\n%s", log)
+	}
+	if strings.Contains(log, "BODY[") {
+		t.Errorf("a fetch that would mark a message seen:\n%s", log)
+	}
+	for _, line := range strings.Split(log, "\n") {
+		if strings.Contains(line, "UID FETCH 10 ") && strings.Contains(line, "[2") {
+			t.Errorf("the attachment was fetched: %s", line)
+		}
+	}
+	for q, want := range map[string]string{"資料": "10", "slides": "10", "single": "20", "格子QCD": "30", "yamada": "10 20 30", "太郎": "10 20 30"} {
+		if got := strings.Join(hits(t, s, q), " "); got != want {
+			t.Errorf("query %q: got %q, want %q", q, got, want)
+		}
+	}
+	state, ok, err := s.SyncState("acct", "INBOX")
+	if err != nil || !ok || !state.Done || state.High != 30 || state.Low != 10 || state.UIDValidity != 1 {
+		t.Errorf("state %+v (ok %v, err %v)", state, ok, err)
+	}
+
+	// Again, with new mail and one message expunged: only the new one is
+	// fetched, and the expunged one leaves the index.
+	f.mb.Messages[40] = singlePart("d", "brand new")
+	delete(f.mb.Messages, 20)
+	st = runSync(t, f, s)
+	if st.Error != "" || st.Indexed != 1 || st.Total != 1 {
+		t.Errorf("second run status %+v", st)
+	}
+	if log := f.rawLog(); strings.Count(log, "UID FETCH") != 1 || !strings.Contains(log, "UID FETCH 40 ") {
+		t.Errorf("second run fetched:\n%s", log)
+	}
+	if got := hits(t, s, "single"); len(got) != 0 {
+		t.Errorf("the expunged message is still found: %v", got)
+	}
+	if got := hits(t, s, "brand"); strings.Join(got, " ") != "40" {
+		t.Errorf("the new message: %v", got)
+	}
+
+	// Nothing new: no fetch at all.
+	st = runSync(t, f, s)
+	if st.Error != "" || st.Total != 0 || f.rawLog() != "" {
+		t.Errorf("an up-to-date run: status %+v, raw log %q", st, f.rawLog())
+	}
+}
+
+func TestSyncMailboxRetriesFailures(t *testing.T) {
+	f := newFakeIMAPServer(t)
+	f.mb.Messages[1] = singlePart("a", "first")
+	bad := singlePart("b", "second")
+	bad.FailRaw = true
+	f.mb.Messages[2] = bad
+	s := newSyncStore(t)
+
+	st := runSync(t, f, s)
+	if st.Error != "" || st.Indexed != 1 {
+		t.Fatalf("status %+v", st)
+	}
+	state, _, _ := s.SyncState("acct", "INBOX")
+	if !state.Done || strings.Join(state.Failed, ",") != "2" {
+		t.Fatalf("state %+v, want done with 2 failed", state)
+	}
+
+	bad.FailRaw = false
+	f.mb.Messages[2] = bad
+	st = runSync(t, f, s)
+	if st.Error != "" || st.Indexed != 1 {
+		t.Errorf("retry status %+v", st)
+	}
+	state, _, _ = s.SyncState("acct", "INBOX")
+	if len(state.Failed) != 0 {
+		t.Errorf("still failed: %v", state.Failed)
+	}
+	if got := hits(t, s, "second"); strings.Join(got, " ") != "2" {
+		t.Errorf("the retried message: %v", got)
+	}
+}
+
+func TestSyncMailboxRebuildsOnUIDValidityChange(t *testing.T) {
+	f := newFakeIMAPServer(t)
+	f.mb.Messages[1] = singlePart("a", "apple")
+	s := newSyncStore(t)
+	runSync(t, f, s)
+
+	f.mb.UIDValidity = 2
+	f.mb.Messages = map[uint64]fakeMessage{1: singlePart("b", "banana")}
+	st := runSync(t, f, s)
+	if st.Error != "" || st.Indexed != 1 {
+		t.Fatalf("status %+v", st)
+	}
+	if got := hits(t, s, "apple"); len(got) != 0 {
+		t.Errorf("a message from before the renumbering survived: %v", got)
+	}
+	if got := hits(t, s, "banana"); strings.Join(got, " ") != "1" {
+		t.Errorf("the renumbered message: %v", got)
+	}
+}
+
+func TestPlanMessage(t *testing.T) {
+	m := himalayacli.FetchedMessage{UID: 5, Structure: &himalayacli.BodyPart{ContentType: "multipart/mixed",
+		Parts: []himalayacli.BodyPart{
+			{ContentType: "multipart/alternative", Parts: []himalayacli.BodyPart{leaf("text/plain", 5000), leaf("text/html", 9000)}},
+			{ContentType: "image/png", Name: strp("figure.png"), Size: u64p(100)},
+			{ContentType: "message/rfc822", Size: u64p(100)},
+		}}}
+	pm := planMessage(m)
+	if len(pm.parts) != 1 || pm.parts[0].section != "1.1" || pm.parts[0].html || pm.single {
+		t.Errorf("parts %+v single %v", pm.parts, pm.single)
+	}
+	if strings.Join(pm.attachments, ",") != "figure.png" {
+		t.Errorf("attachments %v", pm.attachments)
+	}
+	if got := pm.fetchItems(); got != "BODY.PEEK[HEADER] BODY.PEEK[1.1.MIME] BODY.PEEK[1.1]<0.262144>" {
+		t.Errorf("items %q", got)
+	}
+}
