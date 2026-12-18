@@ -588,6 +588,9 @@ function! goda_himalaya#bundle#_new_loaded(token, result) abort
   call s:replace_rows(bufnr, s:merge_by_date(merged, envelopes))
   call s:report(a:token, empty(merged) ? 'himalaya: no new mail'
         \ : printf('himalaya: %d new', len(merged)))
+  if !empty(merged)
+    call goda_himalaya#_fire_new_mail(bufnr, merged, get(a:token, 'auto', v:false))
+  endif
   call s:auto_settled(a:token, empty(failed))
 endfunction
 

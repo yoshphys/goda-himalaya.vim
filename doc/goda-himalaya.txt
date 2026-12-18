@@ -931,7 +931,24 @@ the case.
 				rows were just (re)drawn into it (reload,
 				refresh, a landed search or load-more, ...).
 				Fired once per window showing that buffer.
-	GodaHimalaya:EmailRead	A goda-himalaya-read buffer's own background
+	GodaHimalaya:NewMail	Fetching new mail (gR, or
+				|goda-himalaya-config-auto_fetch_interval|)
+				just put messages into a goda-himalaya-envelope
+				or goda-himalaya-bundle buffer: they are
+				b:himalaya_new_mail (envelopes as the list
+				holds them, newest first), and
+				b:himalaya_new_mail_auto says whether the
+				automatic fetch found them.  Fired once, not
+				per window.  Not fired when the fetch fell
+				back to refreshing the whole list, which cannot
+				tell what is new.  For example, to be told of
+				new mail the automatic fetch finds: >
+		autocmd User GodaHimalaya:NewMail
+		      \ if b:himalaya_new_mail_auto
+		      \ | echomsg len(b:himalaya_new_mail) . ' new: '
+		      \ .. b:himalaya_new_mail[0].subject
+		      \ | endif
+<	GodaHimalaya:EmailRead	A goda-himalaya-read buffer's own background
 				fetch just succeeded (never on failure -- see
 				|goda_himalaya#read#reload()|).
 	GodaHimalaya:ComposeOpened

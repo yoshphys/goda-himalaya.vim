@@ -477,6 +477,7 @@ function! s:new_mail_page(st, rows, error) abort
   endif
   call s:prepend_rows(bufnr, prepend)
   call s:report(a:st, printf('himalaya: %d new', len(prepend)))
+  call goda_himalaya#_fire_new_mail(bufnr, prepend, get(a:st, 'auto', v:false))
   call s:auto_settled(a:st, v:true)
 endfunction
 

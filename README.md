@@ -18,6 +18,10 @@ between the Vim and Go sides may still change between releases.
   action on messages (flag, move, delete, send, ...) run in the
   background instead of blocking Vim; the rows already shown stay usable
   until the answer lands.
+- Optional automatic fetching of new mail for the lists on screen
+  (`auto_fetch_interval`, see `:help goda-himalaya-config-auto_fetch_interval`),
+  quiet unless it fails, with a `User GodaHimalaya:NewMail` event to hook
+  a notification onto.
 - A query builder for himalaya's own envelope search (`:help
   goda-himalaya-search`, a form instead of typing the raw query
   language by hand) pushing results into that same list view.

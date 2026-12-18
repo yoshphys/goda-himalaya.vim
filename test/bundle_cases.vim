@@ -68,6 +68,14 @@ function! s:serve(method, args) abort
 endfunction
 let g:GodaFakeRequest = function('s:serve')
 
+" Every GodaHimalaya:NewMail, as [bufnr, ids, auto].
+let s:new_mail = []
+augroup cases_new_mail
+  autocmd!
+  autocmd User GodaHimalaya:NewMail call add(s:new_mail,
+        \ [bufnr('%'), map(copy(b:himalaya_new_mail), 'v:val.id'), b:himalaya_new_mail_auto])
+augroup END
+
 function! s:envelope(id, account, mailbox, date, at) abort
   return #{id: a:id, account: a:account, mailbox: a:mailbox, date: a:date,
         \ at: a:at, subject: 'S' . a:id . 'E', from: [], to: [],
@@ -283,10 +291,14 @@ function! s:case_auto() abort
   let unreachable = #{bundleNew: #{envelopes: [], error: '',
         \ unbounded: [], failed: ['a/INBOX']}}
   messages clear
+  let s:new_mail = []
   let s:answer = arrived
   call goda_himalaya#bundle#fetch_new_mail_for(bufnr, #{auto: v:true})
   if s:ids() !=# ['n1', 'o1']
     call s:fail('auto', printf('rows became %s, want [n1, o1]', string(s:ids())))
+  endif
+  if s:new_mail !=# [[bufnr, ['n1'], v:true]]
+    call s:fail('auto', 'NewMail fired as ' . string(s:new_mail))
   endif
   let said = filter(split(execute('messages'), "\n"), 'v:val =~# "^himalaya:"')
   if !empty(said)
@@ -301,6 +313,9 @@ function! s:case_auto() abort
   let said = filter(split(execute('messages'), "\n"), 'v:val =~# "could not reach"')
   if len(said) != 1
     call s:fail('auto', printf('the same error was reported %d times, want once', len(said)))
+  endif
+  if len(s:new_mail) != 1
+    call s:fail('auto', 'NewMail fired with nothing new: ' . string(s:new_mail))
   endif
   let s:answer = arrived
   call goda_himalaya#bundle#fetch_new_mail_for(bufnr, #{auto: v:true})
@@ -444,7 +459,11 @@ function! s:case_prepend() abort
   let arrived = [s:envelope('n2', 'a', 'INBOX', '2026-01-03T00:00', 32),
         \ s:envelope('n1', 'a', 'INBOX', '2026-01-03T00:00', 31)]
   let s:answer = #{list: arrived + rows}
+  let s:new_mail = []
   call goda_himalaya#envelope#fetch_new_mail_for(bufnr, #{auto: v:true})
+  if s:new_mail !=# [[bufnr, ['n2', 'n1'], v:true]]
+    call s:fail('prepend', 'NewMail fired as ' . string(s:new_mail))
+  endif
   let ids = map(copy(b:himalaya_envelopes), 'v:val.id')
   if ids[: 2] !=# ['n2', 'n1', 'o30'] || len(ids) != 32
     call s:fail('prepend', 'rows became ' . string(ids[: 4]))

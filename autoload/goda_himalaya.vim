@@ -367,6 +367,28 @@ function! goda_himalaya#max_concurrent_requests() abort
   return max([1, s:config.max_concurrent_requests])
 endfunction
 
+" Fires `User GodaHimalaya:NewMail` for list {bufnr}, into which fetching
+" new mail ({auto}: the automatic fetch, see autoload/goda_himalaya/auto.vim)
+" just put {envelopes}, after setting b:himalaya_new_mail and
+" b:himalaya_new_mail_auto there for listeners to read (see
+" goda-himalaya-events). Fired once, in the current window if it shows
+" {bufnr}, else in the first window that does; not at all while none does.
+function! goda_himalaya#_fire_new_mail(bufnr, envelopes, auto) abort
+  call setbufvar(a:bufnr, 'himalaya_new_mail', a:envelopes)
+  call setbufvar(a:bufnr, 'himalaya_new_mail_auto', a:auto ? v:true : v:false)
+  " Vim (unlike Neovim) puts "No matching autocommands" in the message
+  " history for an event nobody listens to.
+  if !exists('#User#GodaHimalaya:NewMail')
+    return
+  endif
+  let wins = win_findbuf(a:bufnr)
+  if index(wins, win_getid()) >= 0
+    doautocmd <nomodeline> User GodaHimalaya:NewMail
+  elseif !empty(wins)
+    call win_execute(wins[0], 'doautocmd <nomodeline> User GodaHimalaya:NewMail')
+  endif
+endfunction
+
 " Scrolls the current window so that its cursor is {row} lines below the
 " window's top line, as it was before a list redrew its rows from scratch
 " (which leaves the top line wherever the cursor drags it): the rows
