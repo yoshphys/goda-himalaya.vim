@@ -440,12 +440,22 @@ function! s:case_watchdog() abort
   call s:cleanup(bufnr)
 endfunction
 
+" The top line goda_himalaya#show_newest() gives the current window.
+function! s:newest_top() abort
+  let height = winheight(0)
+  let so = min([&scrolloff, (height - 1) / 2])
+  return max([1, line('.') - max([0, height - 1 - so])])
+endfunction
+
 " An envelope list puts what arrived above its rows without redrawing
-" them: the cursor stays on its envelope at the same place on screen, a
-" Visual selection's marks move with their rows, and a window that was
-" showing the top of the list still does, with the arrivals in view.
+" them: the cursor stays on its envelope, a Visual selection's marks move
+" with their rows, and the window scrolls up as far as the cursor allows:
+" to the top of the list when the cursor's row fits in the first
+" screenful, otherwise with the cursor on its last line.
 function! s:case_prepend() abort
-  set lines=24
+  " Short enough that the cursor's row is past the first screenful in
+  " either header mode.
+  set lines=12
   let rows = map(range(30, 1, -1), {_, n -> s:envelope('o' . n, 'a', 'INBOX', '2026-01-02T00:00', n)})
   let s:answer = #{list: rows}
   silent call goda_himalaya#envelope#open('a', 'PREPEND')
@@ -474,9 +484,11 @@ function! s:case_prepend() abort
   " this) Vim keeps none, and its top line just follows the cursor.
   let screen = mode(1) !~# '^c'
   let now = winsaveview()
-  if now.lnum != view.lnum + 2 || (screen && now.topline != view.topline + 2)
-    call s:fail('prepend', printf('view went from %s to %s, want both moved by 2',
-          \ string([view.lnum, view.topline]), string([now.lnum, now.topline])))
+  if now.lnum != view.lnum + 2 || (screen && now.topline != s:newest_top())
+    call s:fail('prepend', printf('view went from %s to %s, want the cursor moved by 2, top %d',
+          \ string([view.lnum, view.topline]), string([now.lnum, now.topline]), s:newest_top()))
+  elseif screen && now.topline <= 1
+    call s:fail('prepend', 'the deep cursor should have ended at the bottom, not the top')
   endif
   if [line("'<"), line("'>")] != [marks[0] + 2, marks[1] + 2]
     call s:fail('prepend', printf('the selection went from %s to %s', string(marks),
@@ -485,12 +497,11 @@ function! s:case_prepend() abort
   " At the top: stays there, the arrival in view, the cursor on its row.
   call cursor(h + 1, 1)
   normal! zt
-  let top = line('w0')
   let s:answer = #{list: [s:envelope('n3', 'a', 'INBOX', '2026-01-04T00:00', 33)] + arrived + rows}
   call goda_himalaya#envelope#fetch_new_mail_for(bufnr, #{auto: v:true})
-  if (screen && line('w0') != top) || line('.') != h + 2 || getline('.') !~# 'Sn2E'
-    call s:fail('prepend', printf('at the top: w0 %d (want %d), cursor on %s',
-          \ line('w0'), top, string(getline('.'))))
+  if (screen && line('w0') != 1) || line('.') != h + 2 || getline('.') !~# 'Sn2E'
+    call s:fail('prepend', printf('at the top: w0 %d (want 1), cursor on %s',
+          \ line('w0'), string(getline('.'))))
   endif
   call s:cleanup(bufnr)
   set lines&
@@ -499,7 +510,7 @@ endfunction
 " A bundle redraws every row, so an automatic answer that lands while the
 " user is busy in the list (Ex mode never being Normal mode stands in for
 " a Visual selection here) is put off to the next heartbeat. Applied, it
-" keeps the cursor's envelope on the same screen row.
+" keeps the cursor on its envelope and scrolls up as far as that allows.
 function! s:case_put_off() abort
   set lines=24
   let old = map(range(30, 1, -1), {_, n -> s:envelope('o' . n, 'a', 'INBOX', '2026-01-02T00:00:00Z', n)})
@@ -535,8 +546,8 @@ function! s:case_put_off() abort
     call s:fail('put_off', 'not applied once the user was free: ' . string(s:ids()[: 2]))
   elseif getline('.') !~# 'So6E'
     call s:fail('put_off', 'the cursor left its envelope: ' . string(getline('.')))
-  elseif mode(1) !~# '^c' && line('.') - line('w0') != row
-    call s:fail('put_off', printf('the cursor moved from screen row %d to %d', row, line('.') - line('w0')))
+  elseif mode(1) !~# '^c' && line('w0') != s:newest_top()
+    call s:fail('put_off', printf('w0 %d, want %d (scrolled up to the arrivals)', line('w0'), s:newest_top()))
   endif
   call s:cleanup(bufnr)
   set lines&

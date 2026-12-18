@@ -586,6 +586,12 @@ function! goda_himalaya#bundle#_new_loaded(token, result) abort
     call add(merged, envelope)
   endfor
   call s:replace_rows(bufnr, s:merge_by_date(merged, envelopes))
+  if !empty(merged)
+    " What arrived is in view, the cursor on the envelope it was on.
+    for winid in win_findbuf(bufnr)
+      call win_execute(winid, 'call goda_himalaya#show_newest()')
+    endfor
+  endif
   call s:report(a:token, empty(merged) ? 'himalaya: no new mail'
         \ : printf('himalaya: %d new', len(merged)))
   if !empty(merged)

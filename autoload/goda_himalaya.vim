@@ -399,6 +399,24 @@ function! goda_himalaya#keep_screen_row(row) abort
   call winrestview(view)
 endfunction
 
+" Scrolls the current window as far up as it goes with its cursor still
+" in view, the cursor staying on its line: the list's top, new mail
+" included, when the cursor's row is within the first screenful, and
+" otherwise the cursor's row on the last screen line 'scrolloff' allows.
+" For a list new mail has just landed in, so the arrivals are in view
+" without the cursor leaving the envelope it was on.
+function! goda_himalaya#show_newest() abort
+  let so = &l:scrolloff
+  if so < 0
+    let so = &g:scrolloff
+  endif
+  let height = winheight(0)
+  let so = min([so, (height - 1) / 2])
+  let view = winsaveview()
+  let view.topline = max([1, line('.') - max([0, height - 1 - so])])
+  call winrestview(view)
+endfunction
+
 " goda_himalaya#config()'s own auto_fetch_interval: 0 (off), or at least
 " 60 -- every automatic fetch logs into the server, and a bundle's query
 " source re-runs its search each time.

@@ -1033,7 +1033,12 @@ goda_himalaya#envelope#fetch_new_mail()
 					*goda_himalaya#envelope#fetch_new_mail()*
 	Fetches whatever arrived above this list's own first row, in the
 	background, and prepends it, leaving every row already loaded where it
-	is and every window's cursor on the envelope it was on.  Pages forward
+	is and every window's cursor on the envelope it was on.  When anything
+	arrived, every window showing the list scrolls up as far as it can
+	with its cursor still in view: to the top of the list when the
+	cursor's row fits in the first screenful, otherwise until the cursor
+	sits on the last screen line 'scrolloff' allows.  The same goes for an
+	automatic fetch (|goda-himalaya-config-auto_fetch_interval|).  Pages forward
 	from page 1 until the first row it finds that this buffer already
 	holds, and keeps only what sat above that, so the cost follows how
 	much new mail there is rather than how far down the list the cursor
@@ -2411,7 +2416,9 @@ goda_himalaya#bundle#fetch_new_mail()
 					*goda_himalaya#bundle#fetch_new_mail()*
 	Starts fetching whatever arrived above what this view already holds,
 	per source, and merges it in by date -- leaving every row already
-	merged where it is, and every window's cursor on its envelope. Returns
+	merged where it is, and every window's cursor on its envelope; when
+	anything arrived, every window scrolls up as far as its cursor allows,
+	as |goda_himalaya#envelope#fetch_new_mail()| describes. Returns
 	immediately (see above), "fetching new mail..." in the header
 	meanwhile. The cheap half: it reads only as far down each source as
 	that source's own boundary, where
