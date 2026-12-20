@@ -226,7 +226,8 @@ by ordinary text is never ambiguous.
 
 ### One shared popup window
 
-The account picker, the move-target picker, and the action menu all render
+The account picker, the move-target picker, the sending-account picker, and
+the action menu all render
 into a buffer (`:help goda-himalaya-popup`) without ever opening a window
 of their own -- `goda_himalaya#popup#open()` provides the policy (at
 most one of them open at a time; opening a second kind replaces the
@@ -296,6 +297,16 @@ function! s:open_compose_action_menu() abort
         \ {anchor -> goda_himalaya#action#render(goda_himalaya#draft#actions(), anchor)})
 endfunction
 
+" A bundle spans several accounts, so gc there asks which one to send
+" from (`:help goda-himalaya-sender`), starting on the account of the
+" message under the cursor -- read here, before the picker's window takes
+" the cursor away.
+function! s:compose_from_bundle() abort
+  let account = get(goda_himalaya#bundle#current(), 'account', '')
+  call s:open_himalaya_popup('sender', {anchor -> goda_himalaya#sender#render(account,
+        \ {name -> goda_himalaya#draft#compose(name)}, anchor)})
+endfunction
+
 " Scrolls the preview pane if one is open for this list, else falls
 " back to a plain page down/up.
 function! s:scroll_or_preview(dir) abort
@@ -349,10 +360,10 @@ endfunction
 
 " Same keys as s:init_envelope() above; a bundle's own functions just
 " live under goda_himalaya#bundle# instead (no g/, goda-himalaya-search
-" being envelope-only).
+" being envelope-only), and gc picks the account to send from first.
 function! s:init_bundle() abort
   nnoremap <buffer> <CR> <Cmd>call goda_himalaya#bundle#open_current()<CR>
-  nnoremap <buffer> gc   <Cmd>call goda_himalaya#draft#compose(get(goda_himalaya#bundle#current(), 'account', ''))<CR>
+  nnoremap <buffer> gc   <Cmd>call <SID>compose_from_bundle()<CR>
   nnoremap <buffer> gr   <Cmd>call goda_himalaya#bundle#reply_current()<CR>
   nnoremap <buffer> gf   <Cmd>call goda_himalaya#bundle#forward_current()<CR>
   nnoremap <buffer> >>   <Cmd>call goda_himalaya#bundle#stage_current()<CR>

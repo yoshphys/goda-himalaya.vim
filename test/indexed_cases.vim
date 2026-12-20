@@ -1,7 +1,9 @@
 " Example tests for what the Vim side does with the full-text index's
 " answers: the preview showing the index's copy of a message while it is
 " fetched (autoload/goda_himalaya/preview.vim), and a compose buffer
-" completing recipients (autoload/goda_himalaya/draft.vim).
+" completing recipients (autoload/goda_himalaya/draft.vim) -- and, with
+" the compose buffer, the account picker it is opened from
+" (autoload/goda_himalaya/sender.vim).
 "
 "   vim -u NONE -i NONE -N -es -S test/indexed_cases.vim
 "
@@ -320,12 +322,113 @@ function! s:case_compose_omnifunc_at_column_one() abort
 endfunction
 
 " --------------------------------------------------------------------------
+" Choosing the account to send from.
+
+" Opens the picker for {account} in a new window, the way a popup would,
+" its callback recording [the chosen name, the window it ran in] in
+" {chosen}; returns the lines below the header.
+function! s:open_sender_picker(account, anchor, chosen) abort
+  new
+  call goda_himalaya#sender#render(a:account, {a -> add(a:chosen, [a, win_getid()])}, a:anchor)
+  return getline(goda_himalaya#header#lines() + 1, '$')
+endfunction
+
+" Runs {Body} with {accounts} as the accounts registry, which is emptied
+" again afterwards even if {Body} throws, so that no later case sees it.
+function! s:with_accounts(accounts, Body) abort
+  call goda_himalaya#config(#{accounts: a:accounts})
+  try
+    call a:Body()
+  finally
+    call goda_himalaya#config(#{accounts: []})
+    call s:close_all()
+  endtry
+endfunction
+
+" The picker starts on the given account, lists the registry's accounts by
+" their labels, and hands the chosen name back in the window it came from.
+function! s:case_sender_picker() abort
+  call s:with_accounts([#{name: 'work', display_name: 'Work'}, #{name: 'home'}, #{name: 'club'}],
+        \ function('s:sender_picker'))
+endfunction
+
+function! s:sender_picker() abort
+  let anchor = win_getid()
+  let chosen = []
+  let lines = s:open_sender_picker('home', anchor, chosen)
+  if lines !=# ['Work', 'home', 'club']
+    call s:fail('sender_picker', 'lines ' . string(lines))
+  endif
+  if &filetype !=# 'goda-himalaya-sender-picker' || goda_himalaya#sender#current() !=# 'home'
+    call s:fail('sender_picker', 'starts on ' . string(goda_himalaya#sender#current()))
+  endif
+  normal! j
+  call goda_himalaya#sender#select()
+  if chosen !=# [['club', anchor]] || win_getid() != anchor || winnr('$') != 1
+    call s:fail('sender_picker', printf('chose %s, %d windows', string(chosen), winnr('$')))
+  endif
+  " No account to start on (the bundle's cursor was on no message): the
+  " first one, and nothing is added to the list.
+  let lines = s:open_sender_picker('', anchor, chosen)
+  if lines !=# ['Work', 'home', 'club'] || goda_himalaya#sender#current() !=# 'work'
+    call s:fail('sender_picker', printf('no account: %s, starts on %s', string(lines),
+          \ string(goda_himalaya#sender#current())))
+  endif
+endfunction
+
+" An account the registry leaves out, as a bundle's source may be, is
+" still offered, the cursor on it: <CR> alone composes from the account of
+" the message, as it did before there was a picker.
+function! s:case_sender_picker_unregistered() abort
+  call s:with_accounts([#{name: 'work', display_name: 'Work'}, #{name: 'home'}],
+        \ function('s:sender_picker_unregistered'))
+endfunction
+
+function! s:sender_picker_unregistered() abort
+  let anchor = win_getid()
+  let chosen = []
+  let lines = s:open_sender_picker('other', anchor, chosen)
+  if lines !=# ['Work', 'home', 'other']
+    call s:fail('sender_picker_unregistered', 'lines ' . string(lines))
+  endif
+  call goda_himalaya#sender#select()
+  if chosen !=# [['other', anchor]]
+    call s:fail('sender_picker_unregistered', 'chose ' . string(chosen))
+  endif
+endfunction
+
+" With no registry the accounts are himalaya's own; with none there
+" either, the list is a placeholder that <CR> does nothing on.
+function! s:case_sender_picker_no_registry() abort
+  let s:answer = #{accounts: [#{name: 'a', default: v:true, backends: []},
+        \ #{name: 'b', default: v:false, backends: []}]}
+  let anchor = win_getid()
+  let chosen = []
+  let lines = s:open_sender_picker('b', anchor, chosen)
+  if lines !=# ['a', 'b'] || goda_himalaya#sender#current() !=# 'b'
+    call s:fail('sender_picker_no_registry', printf('%s, starts on %s', string(lines),
+          \ string(goda_himalaya#sender#current())))
+  endif
+  call s:close_all()
+  let s:answer = #{accounts: []}
+  let anchor = win_getid()
+  let lines = s:open_sender_picker('', anchor, chosen)
+  let picker = win_getid()
+  call goda_himalaya#sender#select()
+  if lines !=# ['(no accounts)'] || !empty(chosen) || win_getid() != picker
+    call s:fail('sender_picker_no_registry', printf('empty: %s, chose %s', string(lines), string(chosen)))
+  endif
+  call s:close_all()
+endfunction
+
+" --------------------------------------------------------------------------
 
 function! s:main() abort
   let cases = ['preview_index_first', 'preview_index_late', 'preview_index_fetch_failed',
         \ 'preview_index_after_failed_fetch', 'preview_index_keeps_view',
         \ 'preview_index_none', 'compose_complete', 'compose_present',
-        \ 'compose_omnifunc_at_column_one']
+        \ 'compose_omnifunc_at_column_one', 'sender_picker',
+        \ 'sender_picker_unregistered', 'sender_picker_no_registry']
   for name in cases
     try
       call call('s:case_' . name, [])

@@ -1634,7 +1634,8 @@ meanwhile is lost with it.
 
 goda_himalaya#draft#compose({account})		*goda_himalaya#draft#compose()*
 	Opens a fresh compose buffer prefilled from
-	|goda_himalaya#compose_draft()|.
+	|goda_himalaya#compose_draft()|.  To choose {account} from a list
+	first, see |goda-himalaya-sender|.
 
 goda_himalaya#draft#reply({account}, {mailbox}, {id})
 						*goda_himalaya#draft#reply()*
@@ -2140,8 +2141,9 @@ included, and the two then overwrite each other.  Either:
    goda-himalaya-bundle, goda-himalaya-read, goda-himalaya-preview,
    goda-himalaya-compose, goda-himalaya-search, goda-himalaya-finder-list,
    goda-himalaya-finder-preview, goda-himalaya-account-picker,
-   goda-himalaya-destination-picker, goda-himalaya-flag-picker and
-   goda-himalaya-action-picker.  For lualine.nvim: >lua
+   goda-himalaya-destination-picker, goda-himalaya-flag-picker,
+   goda-himalaya-sender-picker and goda-himalaya-action-picker.  For
+   lualine.nvim: >lua
 	require('lualine').setup({ options = { disabled_filetypes = {
 	  winbar = { 'goda-himalaya-envelope', 'goda-himalaya-bundle',
 	    'goda-himalaya-read', --[[ and the rest of the list above ]] },
@@ -2904,6 +2906,8 @@ bind the whole family at once:
 		|goda_himalaya#move#select()|
 	goda-himalaya-flag-picker	 (|goda-himalaya-flagcolor|)
 		|goda_himalaya#flagcolor#select()|
+	goda-himalaya-sender-picker	 (|goda-himalaya-sender|)
+		|goda_himalaya#sender#select()|
 	goda-himalaya-action-picker	 (|goda-himalaya-action|)
 		|goda_himalaya#action#select()|
 
@@ -3051,6 +3055,53 @@ goda_himalaya#flagcolor#current()		*goda_himalaya#flagcolor#current()*
 goda_himalaya#flagcolor#select()		*goda_himalaya#flagcolor#select()*
 	Closes this window, returns to its own anchor window, and calls its
 	own callback there with the color name under the cursor. No-op if
+	there is none under the cursor.
+
+------------------------------------------------------------------------------
+Sending-account picker				*goda-himalaya-sender*
+
+A buffer, filetype goda-himalaya-sender-picker, for picking the account a
+new message is sent from, before |goda_himalaya#draft#compose()|.  Built
+on |goda-himalaya-picker|, same as |goda-himalaya-move| (see there for a
+worked example): it manages no window of its own, and only picks a name;
+opening the compose buffer is the callback's job.  Meant for a
+|goda-himalaya-bundle| buffer, whose messages come from several accounts:
+the cursor starts on the account of the message under the list's cursor,
+so <CR> alone writes from that one.  Read that account in the bundle's
+own window, before the picker's window is opened and takes the cursor
+(|goda_himalaya#bundle#current()| answers {} anywhere else).  For example,
+with {OpenWindow} as |goda_himalaya#popup#open()| takes it: >
+	function! s:compose_from_bundle() abort
+	  let account = get(goda_himalaya#bundle#current(), 'account', '')
+	  call goda_himalaya#popup#open('sender', OpenWindow,
+	        \ {anchor -> goda_himalaya#sender#render(account,
+	        \   {name -> goda_himalaya#draft#compose(name)}, anchor)})
+	endfunction
+<
+goda_himalaya#sender#render({account}, {callback} [, {anchor}])
+						*goda_himalaya#sender#render()*
+	Renders the accounts below a fixed title line (see
+	|goda-himalaya-popup|), each by its label
+	(|goda_himalaya#account_label()|): those of the accounts registry
+	(|goda_himalaya#accounts_registry()|) in its order, or, when none
+	is registered, every account |goda_himalaya#accounts()| lists (asked
+	of himalaya there and then, so this waits for it).  The cursor
+	starts on {account}, which is listed after the others if it is not
+	among them (a bundle's source may name an account the registry
+	leaves out), or on the first account if {account} is ''.  With no
+	account at all the list is a placeholder line, on which
+	|goda_himalaya#sender#select()| does nothing.
+	|goda_himalaya#sender#select()| calls {callback} (a func(account))
+	with the chosen one's name, back in {anchor} (default the previous
+	window), then closes this one.
+
+goda_himalaya#sender#current()			*goda_himalaya#sender#current()*
+	The account name under the cursor, or '' if none (e.g. the cursor
+	is on the title line).
+
+goda_himalaya#sender#select()			*goda_himalaya#sender#select()*
+	Closes this window, returns to its own anchor window, and calls its
+	own callback there with the account name under the cursor. No-op if
 	there is none under the cursor.
 
 ------------------------------------------------------------------------------

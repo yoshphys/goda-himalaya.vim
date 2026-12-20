@@ -1,7 +1,7 @@
 " Shared framework for this plugin's "open a window, pick one line,
 " see it close" family of buffers: goda-himalaya-destination-picker,
-" goda-himalaya-flag-picker, goda-himalaya-action-picker, and anything else
-" built the same way later. Builds on top of
+" goda-himalaya-flag-picker, goda-himalaya-sender-picker,
+" goda-himalaya-action-picker, and anything else built the same way later. Builds on top of
 " autoload/goda_himalaya/popup.vim's own title+items rendering; adds the
 " window/anchor/callback bookkeeping every one of them shares.
 "
@@ -39,7 +39,7 @@ endfunction
 
 " The buffer options every goda-himalaya-*-picker filetype shares, and the
 " b:undo_ftplugin to match. Called from each ftplugin/goda-himalaya-*-picker.vim:
-" the four were byte-identical apart from their header comments, so they
+" they were byte-identical apart from their header comments, so they
 " delegate here rather than drift apart. Keymaps are NOT set here: they are
 " bound from render()/open() instead, before 'filetype' is set, so that a
 " FileType autocmd can override them (see the file header).
@@ -58,8 +58,8 @@ endfunction
 
 " Shared mechanics for this plugin's "pick one line from a flat list,
 " see it close" pickers (goda-himalaya-destination-picker,
-" goda-himalaya-flag-picker, goda-himalaya-action-picker, and anything else
-" built the same way) -- NOT goda-himalaya-account-picker, see the file
+" goda-himalaya-flag-picker, goda-himalaya-sender-picker,
+" goda-himalaya-action-picker, and anything else built the same way) -- NOT goda-himalaya-account-picker, see the file
 " header.
 "
 " Buffer-local: b:himalaya_picker_items (0-indexed, see
