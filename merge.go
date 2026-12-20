@@ -187,12 +187,19 @@ type sourceState struct {
 // unknown" here, not "proven empty forever", or the Vim side would
 // stop even trying again until an explicit reload.
 //
-// The third return value (see mergeError) is non-empty only when
+// The third and fourth return values (failedSources) name every source
+// that errored along the way, by index into {sources} and as
+// "{account}/{mailbox}" (its mailbox resolved, spelled as fetchNewSince
+// spells it): its rows are missing from the result, or cut short, though
+// nothing says so otherwise. The caller can then tell its rows coming
+// back later from mail that just arrived.
+//
+// The fifth return value (see mergeError) is non-empty only when
 // EVERY one of {sources} failed outright, with nothing usable to show
 // for any of them -- the one case worth telling the caller about
 // explicitly, rather than letting it render as an unexplained empty
 // list.
-func (p plugin) mergeSources(ctx context.Context, sources []BundleSource, pages int, pageSize int, refresh bool, limit int) ([]UnifiedEnvelope, bool, string) {
+func (p plugin) mergeSources(ctx context.Context, sources []BundleSource, pages int, pageSize int, refresh bool, limit int) ([]UnifiedEnvelope, bool, []int, []string, string) {
 	if pages < 1 {
 		pages = 1
 	}
@@ -237,7 +244,8 @@ func (p plugin) mergeSources(ctx context.Context, sources []BundleSource, pages 
 		// everything there is, not merely a sample of it -- nothing
 		// left to verify.
 		sort.Stable(newByDateDesc(all))
-		return all, genuinelyExhausted(states), mergeError(states)
+		failed, names := failedSources(states)
+		return all, genuinelyExhausted(states), failed, names, mergeError(states)
 	}
 
 	marginThreshold := threshold.AddDate(0, 0, -1)
@@ -269,7 +277,34 @@ func (p plugin) mergeSources(ctx context.Context, sources []BundleSource, pages 
 	// source whose own later items got cut off by that truncation is
 	// not actually exhausted from the caller's point of view, even if
 	// sourceState itself thinks it is.
-	return final, genuinelyExhausted(states), mergeError(states)
+	failed, names := failedSources(states)
+	return final, genuinelyExhausted(states), failed, names, mergeError(states)
+}
+
+// name is {st}'s "{account}/{mailbox}" for messages, its mailbox as
+// resolved -- "(inbox)" when it was left to the account's inbox and that
+// could not be resolved.
+func (st *sourceState) name() string {
+	mailbox := st.mailbox
+	if mailbox == "" {
+		mailbox = "(inbox)"
+	}
+	return st.src.Account + "/" + mailbox
+}
+
+// failedSources is every one of {states} that is {failed}, in order: its
+// index, and its "{account}/{mailbox}". Both empty (not nil, so they reach
+// Vim as Lists) when none is.
+func failedSources(states []*sourceState) ([]int, []string) {
+	failed := []int{}
+	names := []string{}
+	for _, st := range states {
+		if st.failed {
+			failed = append(failed, st.index)
+			names = append(names, st.name())
+		}
+	}
+	return failed, names
 }
 
 // genuinelyExhausted reports whether every one of {states} is both
@@ -815,7 +850,7 @@ func (p plugin) fetchNewSince(ctx context.Context, sources []BundleSource, held 
 	var failed []string
 	for _, st := range states {
 		if st.failed {
-			failed = append(failed, st.src.Account+"/"+st.mailbox)
+			failed = append(failed, st.name())
 		}
 	}
 	var names []string
@@ -825,7 +860,7 @@ func (p plugin) fetchNewSince(ctx context.Context, sources []BundleSource, held 
 		// leaves out of the merge entirely -- so the caller holds no rows
 		// from it and cannot be missing any either.
 		if unbounded[i] {
-			names = append(names, st.src.Account+"/"+st.mailbox)
+			names = append(names, st.name())
 		}
 	}
 	arrived := collectItems(states)

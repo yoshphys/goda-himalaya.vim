@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"reflect"
 	"sort"
@@ -293,6 +294,52 @@ func TestMergeErrorEmptyWhenFailedSourceStillHasItems(t *testing.T) {
 	}
 	if got := mergeError(states); got != "" {
 		t.Errorf("failed source still has items from before the failure: must be empty, got %q", got)
+	}
+}
+
+// Every source that errored is named by its index, whether or not it
+// still has rows from before the error: either way its rows are missing
+// or cut short, and the Vim side must not take them coming back later for
+// new mail. An empty List, never null, when none failed.
+func TestFailedSourcesNamesEveryFailedIndex(t *testing.T) {
+	states := []*sourceState{
+		{index: 0, src: BundleSource{Account: "a"}, mailbox: "INBOX"},
+		{index: 1, src: BundleSource{Account: "b"}, mailbox: "INBOX", failed: true, errMsg: "timed out"},
+		{index: 2, src: BundleSource{Account: "c", Mailbox: "Inbox"}, mailbox: "Inbox", failed: true, items: []UnifiedEnvelope{{}}},
+		{index: 3, exhausted: true},
+	}
+	failed, names := failedSources(states)
+	if !reflect.DeepEqual(failed, []int{1, 2}) || !reflect.DeepEqual(names, []string{"b/INBOX", "c/Inbox"}) {
+		t.Errorf("failedSources = %v %v, want [1 2] [b/INBOX c/Inbox]", failed, names)
+	}
+	unresolved := []*sourceState{{index: 0, src: BundleSource{Account: "d"}, failed: true}}
+	if _, names := failedSources(unresolved); !reflect.DeepEqual(names, []string{"d/(inbox)"}) {
+		t.Errorf("an inbox that did not resolve is named %v, want [d/(inbox)]", names)
+	}
+	failed, names = failedSources(states[:1])
+	if failed == nil || len(failed) != 0 || names == nil || len(names) != 0 {
+		t.Errorf("none failed: failedSources = %#v %#v, want empty, non-nil slices", failed, names)
+	}
+}
+
+// A timed-out bundleMore answers with an error and Lists, never nulls,
+// where Vim reads the failed sources.
+func TestTimedOutMoreResultIsAnErrorWithEmptyLists(t *testing.T) {
+	b, err := json.Marshal(timedOutMoreResult(5))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["error"] == "" || got["exhausted"] != false {
+		t.Errorf("timed out: %s", b)
+	}
+	for _, key := range []string{"failed", "failedNames"} {
+		if l, ok := got[key].([]any); !ok || len(l) != 0 {
+			t.Errorf("timed out: %s is %v, want an empty List", key, got[key])
+		}
 	}
 }
 

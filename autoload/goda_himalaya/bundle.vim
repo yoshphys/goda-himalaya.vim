@@ -77,7 +77,15 @@
 " load-more's own mergeSources() result (Go side) already proved every
 " source has nothing more to give -- see goda_himalaya#bundle_more()'s
 " own doc comment on {exhausted} -- so there is no point even trying
-" another load-more until the next refresh), b:himalaya_bundle_request_id
+" another load-more until the next refresh; a refresh clears it while it
+" runs), b:himalaya_bundle_complete (the same answer, but kept as it is
+" until rows are actually replaced again: whether the rows shown are
+" everything the sources have), b:himalaya_bundle_missing ({index:
+" floor}, every source -- by index into b:himalaya_bundle_sources -- that
+" errored in that same most recent merge, so its rows are missing or cut
+" short; its floor is the newest {at} the view held of it, -1 for "it had
+" none at all", 0 for "unknown": see s:note_missing() and s:arrivals()),
+" b:himalaya_bundle_request_id
 " (bumped on every list request of any kind, so a stale answer -- one a
 " later request has superseded, or one for a buffer already gone -- can be
 " told apart and discarded), b:himalaya_bundle_gone (s:staged_key()s of
@@ -164,6 +172,8 @@ function! goda_himalaya#bundle#open(name, pages = 0) abort
     let b:himalaya_bundle_loading = v:false
     let b:himalaya_bundle_loading_more = v:false
     let b:himalaya_bundle_exhausted = v:false
+    let b:himalaya_bundle_missing = {}
+    let b:himalaya_bundle_complete = v:false
     let b:himalaya_bundle_loaded = v:false
     let b:himalaya_bundle_request_id = 0
     let b:himalaya_envelopes = []
@@ -324,7 +334,10 @@ endfunction
 " mail that could not be merged, where shrinking the view would throw the
 " cursor off whatever the user had scrolled to. {auto}: started by (or on
 " behalf of) an automatic fetch, see goda_himalaya#bundle#fetch_new_mail_for().
-function! s:refresh_all(bufnr, reset = v:true, auto = v:false) abort
+" {fetching}: standing in for a fetch of new mail that could not bound
+" what arrived, so what the refresh brings in above the rows already held
+" is new mail, shown and announced as such (s:announce_arrivals()).
+function! s:refresh_all(bufnr, reset = v:true, auto = v:false, fetching = v:false) abort
   call goda_himalaya#auto#stamp(a:bufnr)
   let loaded = getbufvar(a:bufnr, 'himalaya_bundle_loaded', v:false)
   let label = a:auto ? 'checking mail...' : loaded ? 'refreshing...' : 'loading...'
@@ -333,8 +346,11 @@ function! s:refresh_all(bufnr, reset = v:true, auto = v:false) abort
     call setbufvar(a:bufnr, 'himalaya_page_count',
           \ getbufvar(a:bufnr, 'himalaya_bundle_pages', 1))
   endif
+  " {complete}: whether the view this replaces holds all its sources have
+  " (s:note_missing(), s:arrivals()).
+  let token = #{bufnr: a:bufnr, requestId: request_id, auto: a:auto, fetching: a:fetching,
+        \ complete: getbufvar(a:bufnr, 'himalaya_bundle_complete', v:false)}
   call setbufvar(a:bufnr, 'himalaya_bundle_exhausted', v:false)
-  let token = #{bufnr: a:bufnr, requestId: request_id, auto: a:auto}
   if !goda_himalaya#bundle_more('goda_himalaya#bundle#_reload_loaded', token,
         \ getbufvar(a:bufnr, 'himalaya_bundle_sources'),
         \ getbufvar(a:bufnr, 'himalaya_page_count'), v:true,
@@ -456,7 +472,8 @@ endfunction
 "
 " Falls back to refresh_all() when any source's boundary could not be
 " found, or when nothing is held yet -- in either case there is nothing
-" to merge onto.
+" to merge onto. In the first case what the re-merge brings in is still
+" announced as new mail (goda_himalaya#bundle#_reload_loaded()).
 function! goda_himalaya#bundle#fetch_new_mail() abort
   if &filetype !=# 'goda-himalaya-bundle'
     return
@@ -480,7 +497,10 @@ function! goda_himalaya#bundle#fetch_new_mail_for(bufnr, opts = {}) abort
   let bufnr = a:bufnr
   let envelopes = getbufvar(bufnr, 'himalaya_envelopes', [])
   if empty(envelopes)
-    call s:refresh_all(bufnr, v:true, auto)
+    " Nothing to bound against: refreshed instead. Once the view has
+    " loaded, what that brings into it is new mail (s:arrivals()).
+    call s:refresh_all(bufnr, v:true, auto,
+          \ getbufvar(bufnr, 'himalaya_bundle_loaded', v:false))
     return
   endif
   " A load-more in flight is about to be superseded and its answer
@@ -489,7 +509,10 @@ function! goda_himalaya#bundle#fetch_new_mail_for(bufnr, opts = {}) abort
   " Whether this view holds everything its sources have: only then can a
   " source contributing no rows at all be bounded (see
   " goda_himalaya#bundle_new()).
-  let complete = getbufvar(bufnr, 'himalaya_bundle_exhausted', v:false)
+  " b:himalaya_bundle_complete rather than _exhausted, which a refresh
+  " clears while it runs and does not put back if its answer is never
+  " applied.
+  let complete = getbufvar(bufnr, 'himalaya_bundle_complete', v:false)
   " The oldest DATED row on screen dates the bottom of this view, which is
   " how far down a query source has to be re-evaluated (see
   " goda_himalaya#bundle_new()). Not simply the last row: one whose
@@ -536,20 +559,25 @@ function! goda_himalaya#bundle#_new_loaded(token, result) abort
     return
   endif
   let failed = get(a:result, 'failed', [])
-  if !empty(failed)
-    " A source that errored outright rather than answering. Its own rows
-    " stay (they are still this view's own), and its boundary has not
-    " moved, so the next fetch picks its arrivals up -- but saying nothing
-    " at all would read as "no new mail" for it.
-    call s:report(a:token, 'himalaya: could not reach ' . join(failed, ', '), v:true)
-  endif
   if !empty(get(a:result, 'unbounded', []))
     " At least one source could not say where its arrivals stop, so
     " merging what did come back would leave a gap under it. Re-merge
     " everything instead -- once, by bufnr, however many windows show it.
+    " A source that failed here is left for the re-merge to report, so
+    " that it is said once. Should the re-merge's answer be put off or
+    " superseded, whatever runs next reports it instead.
     call s:report(a:token, 'himalaya: cannot bound what arrived; refreshing all of it')
-    call s:refresh_all(bufnr, v:false, get(a:token, 'auto', v:false))
+    call s:refresh_all(bufnr, v:false, get(a:token, 'auto', v:false), v:true)
     return
+  endif
+  " A source that errored outright rather than answering. Its own rows
+  " stay (they are still this view's own), and its boundary has not
+  " moved, so the next fetch picks its arrivals up -- but saying nothing
+  " at all would read as "no new mail" for it. Said with the count when
+  " by hand (s:announce_arrivals()), on its own when automatic.
+  let unreachable = empty(failed) ? '' : 'could not reach ' . join(failed, ', ')
+  if !empty(unreachable) && get(a:token, 'auto', v:false)
+    call s:report(a:token, 'himalaya: ' . unreachable, v:true)
   endif
   if get(a:token, 'auto', v:false) && goda_himalaya#auto#user_busy(bufnr)
     call goda_himalaya#auto#put_off(bufnr)
@@ -586,25 +614,162 @@ function! goda_himalaya#bundle#_new_loaded(token, result) abort
     call add(merged, envelope)
   endfor
   call s:replace_rows(bufnr, s:merge_by_date(merged, envelopes))
-  if !empty(merged)
-    " What arrived is in view, the cursor on the envelope it was on.
+  call s:announce_arrivals(a:token, merged, unreachable)
+  call s:auto_settled(a:token, empty(failed))
+endfunction
+
+" Shows and announces {arrived}, the new mail a fetch has just put into
+" the list request {token} belongs to: every window showing it scrolls up
+" so what arrived is in view, the cursor on the envelope it was on
+" (goda_himalaya#show_newest()); the arrivals are read ahead; and the
+" count is reported, `User GodaHimalaya:NewMail` firing for them.
+"
+" {arrived} is v:null when what arrived cannot be told (s:arrivals()):
+" nothing is scrolled or announced, and only that much is said.
+"
+" {unreachable}, when not empty, goes in front of the count on the same
+" line ("could not reach x; 2 new"), so a fetch by hand says one line.
+function! s:announce_arrivals(token, arrived, unreachable = '') abort
+  let bufnr = a:token.bufnr
+  let prefix = 'himalaya: ' . (empty(a:unreachable) || get(a:token, 'auto', v:false)
+        \ ? '' : a:unreachable . '; ')
+  if type(a:arrived) != v:t_list
+    call s:report(a:token, prefix . 'refreshed; cannot tell what is new')
+    return
+  endif
+  if !empty(a:arrived)
     for winid in win_findbuf(bufnr)
       call win_execute(winid, 'call goda_himalaya#show_newest()')
     endfor
-    call s:prefetch_arrivals(bufnr, merged)
+    call s:prefetch_arrivals(bufnr, a:arrived)
   endif
-  call s:report(a:token, empty(merged) ? 'himalaya: no new mail'
-        \ : printf('himalaya: %d new', len(merged)))
-  if !empty(merged)
-    call goda_himalaya#_fire_new_mail(bufnr, merged, get(a:token, 'auto', v:false))
+  call s:report(a:token, prefix . (empty(a:arrived) ? 'no new mail'
+        \ : printf('%d new', len(a:arrived))))
+  if !empty(a:arrived)
+    call goda_himalaya#_fire_new_mail(bufnr, a:arrived, get(a:token, 'auto', v:false))
   endif
-  call s:auto_settled(a:token, empty(failed))
+endfunction
+
+" The rows of {after} that are not in {before} and sit above the last
+" dated row of {before} still in it: what a refresh standing in for a
+" fetch of new mail brought in. Rows below that are where the view's
+" bottom moved, not arrivals; a row with no usable date sorts last of
+" all, so it marks no bottom (only when no dated row is left does the
+" last row held at all). A row in the same second as that bottom row,
+" put above it only by the tie-break (account, mailbox, id), is taken
+" for new too: rare enough to leave.
+"
+" A source {missing} names (b:himalaya_bundle_missing as it was before
+" this merge) failed when {before} was merged, so its rows are missing or
+" cut short there and coming back now: of its rows only those newer than
+" the newest the view held of it -- before it failed, or in {before} --
+" are taken for new: all of them when it is known to have had none (-1),
+" and none when that is unknown and it never held a dated row (0).
+"
+" With {before} empty -- a view that had loaded and held nothing -- every
+" row of {after} is new, but for those same rows of a missing source,
+" when that view was {complete}; when it was not, what it lacked may be
+" what is coming in now (its rows moved or deleted, the rest of the
+" mailbox not loaded yet), and v:null says nothing can be told.
+" Otherwise v:null, not [], when no row of {before} is left in a
+" non-empty {after}, or only rows with no usable date, which mark no
+" bottom: then nothing can be told apart.
+function! s:arrivals(before, after, missing, complete) abort
+  if empty(a:after)
+    return []
+  endif
+  let held = {}
+  for envelope in a:before
+    let held[s:staged_key(envelope)] = v:true
+  endfor
+  " Each missing source's own newest {at} held, 0 for none.
+  let skip = s:newest_held(a:before, a:missing)
+  if empty(a:before)
+    if !a:complete
+      return v:null
+    endif
+    " A loaded view that held nothing, and all there was: all of it arrived.
+    return filter(copy(a:after), {_, e -> s:new_from_source(skip, e)})
+  endif
+  let last = -1
+  let last_dated = -1
+  for i in range(len(a:after))
+    if has_key(held, s:staged_key(a:after[i]))
+      let last = i
+      if get(a:after[i], 'at', 0) > 0
+        let last_dated = i
+      endif
+    endif
+  endfor
+  if last_dated < 0
+    return v:null
+  endif
+  return filter(a:after[0 : last_dated], {_, e -> !has_key(held, s:staged_key(e))
+        \ && s:new_from_source(skip, e)})
+endfunction
+
+" Whether {envelope}'s source lets it be new: one not in {floor} (see
+" s:arrivals()) always does; one in it, only when newer than its own
+" entry there, or at all when that is -1, and never when it is 0.
+function! s:new_from_source(floor, envelope) abort
+  let i = get(a:envelope, 'source', -1)
+  if !has_key(a:floor, i) || a:floor[i] < 0
+    return v:true
+  endif
+  return a:floor[i] > 0 && get(a:envelope, 'at', 0) > a:floor[i]
+endfunction
+
+" {floor} ({index: at}) with each entry raised to the newest {at} of that
+" source's own dated rows in {rows}: a copy, {floor} itself left alone.
+function! s:newest_held(rows, floor) abort
+  let newest = copy(a:floor)
+  for envelope in a:rows
+    let i = get(envelope, 'source', -1)
+    " Dated rows only: an undated one says nothing about what is newer,
+    " and would turn -1 ("it had none at all") into 0 ("unknown").
+    if has_key(newest, i) && get(envelope, 'at', 0) > 0
+      let newest[i] = max([newest[i], envelope.at])
+    endif
+  endfor
+  return newest
+endfunction
+
+" Records in {bufnr}'s own b:himalaya_bundle_missing the sources {failed}
+" (indices) of the merge that is about to replace {before}, its rows:
+" each with the newest {at} the view held of it, from {before} or from
+" when it was already missing, so that its rows coming back can still be
+" told from its mail arriving (s:arrivals()). A source newly failing
+" starts from what the merge {before} came from says of it, and is then
+" raised to its own newest dated row in {before}, if it has one: that
+" merge answered for it with nothing above the view's bottom, so the
+" view's last dated row is as new as any it has; or, when that view was
+" {complete} (held all its sources have), -1, all it holds being in
+" {before}; or, with no dated row in {before} at all, 0 (unknown).
+" Returns what was recorded before.
+function! s:note_missing(bufnr, before, failed, complete) abort
+  let old = getbufvar(a:bufnr, 'himalaya_bundle_missing', {})
+  if type(old) != v:t_dict
+    let old = {}
+  endif
+  let bottom = 0
+  for envelope in reverse(copy(a:before))
+    if get(envelope, 'at', 0) > 0
+      let bottom = envelope.at
+      break
+    endif
+  endfor
+  let missing = {}
+  for i in a:failed
+    let missing[i] = has_key(old, i) ? old[i] : a:complete ? -1 : bottom
+  endfor
+  call setbufvar(a:bufnr, 'himalaya_bundle_missing', s:newest_held(a:before, missing))
+  return old
 endfunction
 
 " goda_himalaya#bundle_more()'s own callback for goda_himalaya#bundle#
 " refresh_all()'s own fetch (open included). {token} is exactly what that
-" call passed: {bufnr, requestId, auto}. Discarded as stale (not applied)
-" if a later list request has superseded it.
+" call passed: {bufnr, requestId, auto, fetching, complete}. Discarded as stale (not
+" applied) if a later list request has superseded it.
 function! goda_himalaya#bundle#_reload_loaded(token, result) abort
   let bufnr = a:token.bufnr
   if !s:current_request(bufnr, a:token.requestId)
@@ -627,8 +792,29 @@ function! goda_himalaya#bundle#_reload_loaded(token, result) abort
   " merged view (e.g. a handful of unseen messages).
   call setbufvar(bufnr, 'himalaya_bundle_exhausted', get(a:result, 'exhausted', v:false))
   call setbufvar(bufnr, 'himalaya_bundle_loaded', v:true)
-  call s:replace_rows(bufnr, s:without_gone(bufnr, a:result.envelopes))
-  call s:auto_settled(a:token, v:true)
+  let failed = get(a:result, 'failed', [])
+  let before = getbufvar(bufnr, 'himalaya_envelopes', [])
+  let missing = s:note_missing(bufnr, before, failed, get(a:token, 'complete', v:false))
+  let after = s:without_gone(bufnr, a:result.envelopes)
+  call setbufvar(bufnr, 'himalaya_bundle_complete', get(a:result, 'exhausted', v:false))
+  call s:replace_rows(bufnr, after)
+  " Said for the same reason goda_himalaya#bundle#_new_loaded() says it,
+  " and spelled the same: silence would read as "no new mail" for those
+  " sources, or as their rows being gone. A fetch by hand says it with
+  " the count, on one line.
+  let unreachable = empty(failed) ? ''
+        \ : 'could not reach ' . join(get(a:result, 'failedNames', []), ', ')
+  let fetching = get(a:token, 'fetching', v:false)
+  if !empty(unreachable) && (!fetching || get(a:token, 'auto', v:false))
+    call s:report(a:token, 'himalaya: ' . unreachable, v:true)
+  endif
+  if fetching
+    " Nothing left, some source failing: that is not "no new mail".
+    call s:announce_arrivals(a:token, empty(after) && !empty(failed)
+          \ ? v:null : s:arrivals(before, after, missing, get(a:token, 'complete', v:false)),
+          \ unreachable)
+  endif
+  call s:auto_settled(a:token, empty(failed))
 endfunction
 
 " Draws {bufnr} from scratch: its header, then b:himalaya_envelopes, one
@@ -820,6 +1006,9 @@ function! goda_himalaya#bundle#_more_loaded(token, result) abort
   " {exhausted}: the Go side's own authoritative answer for "every
   " source has nothing more".
   call setbufvar(bufnr, 'himalaya_bundle_exhausted', get(a:result, 'exhausted', v:false))
+  " Never complete: a view that held all its sources have loads no more.
+  call s:note_missing(bufnr, getbufvar(bufnr, 'himalaya_envelopes', []), get(a:result, 'failed', []), v:false)
+  call setbufvar(bufnr, 'himalaya_bundle_complete', get(a:result, 'exhausted', v:false))
   call s:replace_rows(bufnr, s:without_gone(bufnr, a:result.envelopes))
 endfunction
 

@@ -59,8 +59,14 @@ function! s:serve(method, args) abort
     " goda_himalaya#async(): {callback, token, method, args}. Every action
     " succeeds at once; what it did is recorded like any other call.
     call add(s:calls, a:args[2])
-    " An envelope list's own page: s:answer.list, whatever page is asked.
-    let result = a:args[2] ==# 'list' ? get(s:answer, 'list', []) : v:true
+    " An envelope list's own page: s:answer.list, whatever page is asked
+    " -- or, with s:answer.lists, its first entry, taken off for each page
+    " asked, and an empty page (the mailbox's end) once none is left.
+    if a:args[2] ==# 'list' && has_key(s:answer, 'lists')
+      let result = empty(s:answer.lists) ? [] : remove(s:answer.lists, 0)
+    else
+      let result = a:args[2] ==# 'list' ? get(s:answer, 'list', []) : v:true
+    endif
     call call(a:args[0], [a:args[1], #{result: result, error: ''}])
     return v:true
   endif
@@ -553,6 +559,419 @@ function! s:case_put_off() abort
   set lines&
 endfunction
 
+" A fetch of new mail that cannot bound what arrived re-merges the view
+" instead, and what that brings in above the rows held is new mail all
+" the same: announced, and scrolled up to like any other. A refresh the
+" user asked for announces nothing.
+function! s:case_refetch() abort
+  set lines=24
+  let old = map(range(30, 1, -1), {_, n -> s:envelope('o' . n, 'a', 'INBOX', '2026-01-02T00:00:00Z', n)})
+  let bufnr = s:open_with(old, v:false)
+  let h = goda_himalaya#header#lines()
+  call cursor(h + 20, 1)
+  normal! zt
+  call cursor(h + 25, 1)
+  let arrived = [s:envelope('n2', 'a', 'INBOX', '2026-01-03T00:00:00Z', 102),
+        \ s:envelope('n1', 'a', 'INBOX', '2026-01-03T00:00:00Z', 101)]
+  " The view keeps its size, so its two oldest rows drop off the bottom:
+  " those are not arrivals, nor is anything else below the last row held.
+  let s:answer = #{bundleNew: #{envelopes: [], error: '', unbounded: ['a/INBOX'], failed: []},
+        \ bundleMore: #{envelopes: arrived + old[: -3], error: '', exhausted: v:false}}
+  let s:new_mail = []
+  call goda_himalaya#bundle#fetch_new_mail_for(bufnr, #{auto: v:true})
+  if s:ids()[: 2] !=# ['n2', 'n1', 'o30']
+    call s:fail('refetch', 'rows became ' . string(s:ids()[: 3]))
+  elseif s:new_mail !=# [[bufnr, ['n2', 'n1'], v:true]]
+    call s:fail('refetch', 'NewMail fired as ' . string(s:new_mail))
+  elseif getline('.') !~# 'So6E'
+    call s:fail('refetch', 'the cursor left its envelope: ' . string(getline('.')))
+  elseif mode(1) !~# '^c' && line('w0') != s:newest_top()
+    call s:fail('refetch', printf('w0 %d, want %d (scrolled up to the arrivals)', line('w0'), s:newest_top()))
+  endif
+  let s:answer = #{bundleMore: #{envelopes: [s:envelope('n3', 'a', 'INBOX', '2026-01-04T00:00:00Z', 103)]
+        \ + arrived + old[: -4], error: '', exhausted: v:false}}
+  let s:new_mail = []
+  silent call goda_himalaya#bundle#refresh_all()
+  if s:ids()[0] !=# 'n3'
+    call s:fail('refetch', 'the refresh was not applied: ' . string(s:ids()[: 2]))
+  elseif !empty(s:new_mail)
+    call s:fail('refetch', 'a plain refresh fired NewMail: ' . string(s:new_mail))
+  endif
+  call s:cleanup(bufnr)
+  set lines&
+endfunction
+
+" What a re-merge standing in for a fetch of new mail must NOT take for new:
+" the rows of a source that failed in the merge before it, coming back;
+" rows refilling the view's bottom under a row with no usable date; and,
+" with no row held before left at all, anything (it cannot be told).
+function! s:case_refetch_edges() abort
+  let s:cases += 1
+  let name = 'cases' . s:cases
+  call goda_himalaya#config(#{bundles: [#{name: name, sources: [
+        \ #{account: 'a', mailbox: 'INBOX'}, #{account: 'b', mailbox: 'INBOX'}]}]})
+  let a_rows = map(range(10, 1, -1), {_, n -> s:envelope('a' . n, 'a', 'INBOX', '2026-01-02T00:00:00Z', 2 * n)})
+  let b_rows = map(range(10, 1, -1), {_, n -> extend(s:envelope('b' . n, 'b', 'INBOX',
+        \ '2026-01-02T00:00:00Z', 2 * n - 1), #{source: 1})})
+  " b failed when the view was opened: only a's rows are in it.
+  let s:answer = #{bundleMore: #{envelopes: a_rows, error: '', exhausted: v:false, failed: [1]}}
+  silent call goda_himalaya#bundle#open(name)
+  let bufnr = bufnr('%')
+  if getbufvar(bufnr, 'himalaya_bundle_missing') !=# {'1': 0}
+    call s:fail('refetch_edges', 'missing not kept: ' . string(getbufvar(bufnr, 'himalaya_bundle_missing')))
+  endif
+  " A load-more's answer records what failed in it just the same: b still
+  " failing keeps what it had, b answering clears it.
+  for failed in [[1], []]
+    let s:answer = #{bundleMore: #{envelopes: a_rows, error: '', exhausted: v:false, failed: failed}}
+    call cursor(line('$'), 1)
+    doautocmd <nomodeline> CursorMoved
+    if getbufvar(bufnr, 'himalaya_bundle_missing') !=# (empty(failed) ? {} : {'1': 0})
+      call s:fail('refetch_edges', printf('after a load-more failing %s, missing is %s',
+            \ string(failed), string(getbufvar(bufnr, 'himalaya_bundle_missing'))))
+    endif
+  endfor
+  " Back to b having failed at the open, for what follows.
+  call setbufvar(bufnr, 'himalaya_bundle_missing', {'1': 0})
+  " b is back: its old rows land between a's, one new row of a on top.
+  let merged = [s:envelope('a11', 'a', 'INBOX', '2026-01-03T00:00:00Z', 100)]
+  for i in range(10)
+    call extend(merged, [a_rows[i], b_rows[i]])
+  endfor
+  let s:answer = #{bundleNew: #{envelopes: [], error: '', unbounded: ['b/INBOX'], failed: []},
+        \ bundleMore: #{envelopes: merged, error: '', exhausted: v:false, failed: []}}
+  let s:new_mail = []
+  call goda_himalaya#bundle#fetch_new_mail_for(bufnr, #{auto: v:true})
+  if s:new_mail !=# [[bufnr, ['a11'], v:true]]
+    call s:fail('refetch_edges', 'a failed source coming back: NewMail fired as ' . string(s:new_mail))
+  elseif getbufvar(bufnr, 'himalaya_bundle_missing') !=# {}
+    call s:fail('refetch_edges', 'missing not cleared once b answered')
+  endif
+  " b fails again partway: its older rows are cut. Back, they are not new,
+  " but a row of b newer than any of b's held is.
+  let cut = filter(copy(merged), 'v:val.id !~# "^b[1-5]$"')
+  let s:answer = #{bundleMore: #{envelopes: cut, error: '', exhausted: v:false, failed: [1]}}
+  silent call goda_himalaya#bundle#refresh_all()
+  let s:answer = #{bundleNew: #{envelopes: [], error: '', unbounded: ['a/INBOX'], failed: []},
+        \ bundleMore: #{envelopes: [extend(s:envelope('b11', 'b', 'INBOX', '2026-01-03T00:00:00Z', 101), #{source: 1})]
+        \   + merged, error: '', exhausted: v:false, failed: []}}
+  let s:new_mail = []
+  call goda_himalaya#bundle#fetch_new_mail_for(bufnr, #{auto: v:true})
+  if s:new_mail !=# [[bufnr, ['b11'], v:true]]
+    call s:fail('refetch_edges', 'a cut-short source coming back: NewMail fired as ' . string(s:new_mail))
+  endif
+  " b fails outright, every row of it gone, and the automatic fetch that
+  " re-merges is not a success: its error stays to be compared with the
+  " next one. Back, b's rows are not new, but one newer than any it had is.
+  let b11 = s:ids()[0] ==# 'b11' ? b:himalaya_envelopes[0] : {}
+  let s:answer = #{bundleNew: #{envelopes: [], error: '', unbounded: ['a/INBOX'], failed: []},
+        \ bundleMore: #{envelopes: filter(copy(b:himalaya_envelopes), 'v:val.source == 0'),
+        \   error: '', exhausted: v:false, failed: [1], failedNames: ['b/INBOX']}}
+  call goda_himalaya#bundle#fetch_new_mail_for(bufnr, #{auto: v:true})
+  if getbufvar(bufnr, 'himalaya_auto_error') !~# 'could not reach b/INBOX'
+    call s:fail('refetch_edges', 'a source down counted a success: '
+          \ . string(getbufvar(bufnr, 'himalaya_auto_error')))
+  elseif getbufvar(bufnr, 'himalaya_bundle_missing') !=# {'1': 101}
+    call s:fail('refetch_edges', 'missing became ' . string(getbufvar(bufnr, 'himalaya_bundle_missing')))
+  endif
+  let s:answer = #{bundleNew: #{envelopes: [], error: '', unbounded: ['b/INBOX'], failed: []},
+        \ bundleMore: #{envelopes: [extend(s:envelope('b12', 'b', 'INBOX', '2026-01-03T00:00:00Z', 102), #{source: 1}),
+        \   b11] + merged, error: '', exhausted: v:false, failed: []}}
+  let s:new_mail = []
+  call goda_himalaya#bundle#fetch_new_mail_for(bufnr, #{auto: v:true})
+  if s:new_mail !=# [[bufnr, ['b12'], v:true]]
+    call s:fail('refetch_edges', 'a source that lost every row coming back: NewMail fired as ' . string(s:new_mail))
+  endif
+  " The last row held has no usable date; a dated row refills above it.
+  let undated = s:envelope('u', 'a', 'INBOX', '', 0)
+  let s:answer = #{bundleMore: #{envelopes: merged + [undated], error: '', exhausted: v:true, failed: []}}
+  silent call goda_himalaya#bundle#refresh_all()
+  let refill = s:envelope('a0', 'a', 'INBOX', '2026-01-01T00:00:00Z', 1)
+  let unbounded = #{envelopes: [], error: '', unbounded: ['a/INBOX'], failed: []}
+  let s:answer = #{bundleNew: unbounded,
+        \ bundleMore: #{envelopes: merged + [refill, undated], error: '', exhausted: v:false, failed: []}}
+  let s:new_mail = []
+  call goda_himalaya#bundle#fetch_new_mail_for(bufnr, #{auto: v:true})
+  if s:ids()[-2:] !=# ['a0', 'u']
+    call s:fail('refetch_edges', 'refill not applied: ' . string(s:ids()[-3:]))
+  elseif !empty(s:new_mail)
+    call s:fail('refetch_edges', 'a refill under an undated row taken for new: ' . string(s:new_mail))
+  endif
+  " Nothing held is left: nothing can be told, so nothing is announced.
+  let s:answer = #{bundleNew: unbounded,
+        \ bundleMore: #{envelopes: [s:envelope('z1', 'a', 'INBOX', '2026-01-05T00:00:00Z', 200)],
+        \ error: '', exhausted: v:false, failed: []}}
+  let s:new_mail = []
+  let said = execute('call goda_himalaya#bundle#fetch_new_mail_for(' . bufnr . ')')
+  if s:ids() !=# ['z1']
+    call s:fail('refetch_edges', 'rows became ' . string(s:ids()))
+  elseif !empty(s:new_mail)
+    call s:fail('refetch_edges', 'nothing could be told, yet NewMail fired: ' . string(s:new_mail))
+  elseif said !~# 'cannot tell what is new' || said =~# 'no new mail'
+    call s:fail('refetch_edges', 'nothing could be told, yet it said ' . string(said))
+  endif
+  " A source down for both the fetch and the re-merge it falls back on is
+  " reported once, not once by each.
+  let s:answer = #{bundleNew: #{envelopes: [], error: '', unbounded: ['b/INBOX'], failed: ['b/INBOX']},
+        \ bundleMore: #{envelopes: s:answer.bundleMore.envelopes, error: '', exhausted: v:false,
+        \   failed: [1], failedNames: ['b/INBOX']}}
+  let said = execute('call goda_himalaya#bundle#fetch_new_mail_for(' . bufnr . ')')
+  if len(split(said, 'could not reach b/INBOX', 1)) != 2
+    call s:fail('refetch_edges', 'a source down reported as ' . string(said))
+  endif
+  " Nothing left at all: plainly no new mail -- unless a source failed,
+  " which could have held some.
+  for failed in [[], [0]]
+    let s:answer = #{bundleNew: unbounded, bundleMore: #{envelopes: [], error: '', exhausted: v:false,
+          \ failed: failed, failedNames: empty(failed) ? [] : ['a/INBOX']}}
+    let said = execute('call goda_himalaya#bundle#fetch_new_mail_for(' . bufnr . ')')
+    let want = empty(failed) ? 'no new mail' : 'cannot tell what is new'
+    if !empty(s:ids()) || said !~# want
+      call s:fail('refetch_edges', printf('emptied, failing %s: rows %s, said %s',
+            \ string(failed), string(s:ids()), string(said)))
+    endif
+    " Something to fall back from next time round.
+    let s:answer = #{bundleMore: #{envelopes: a_rows, error: '', exhausted: v:false, failed: []}}
+    silent call goda_himalaya#bundle#refresh_all()
+  endfor
+  call s:cleanup(bufnr)
+endfunction
+
+" A quiet source -- one with no row in the view -- that fails once still
+" has its new mail taken for new when it is back: it had answered with
+" nothing above the view's bottom. An empty view that had loaded takes
+" all that arrives for new. A source failing in any refresh, automatic
+" or not, is reported, and an automatic one is then no success.
+function! s:case_refetch_quiet() abort
+  let s:cases += 1
+  let name = 'cases' . s:cases
+  call goda_himalaya#config(#{bundles: [#{name: name, sources: [
+        \ #{account: 'a', mailbox: 'INBOX'}, #{account: 'b', mailbox: 'INBOX'}]}]})
+  let a_rows = map(range(10, 1, -1), {_, n -> s:envelope('a' . n, 'a', 'INBOX', '2026-01-02T00:00:00Z', 10 + n)})
+  let s:answer = #{bundleMore: #{envelopes: a_rows, error: '', exhausted: v:false, failed: []}}
+  silent call goda_himalaya#bundle#open(name)
+  let bufnr = bufnr('%')
+  " An old value, from before this was a Dictionary, is let go of.
+  call setbufvar(bufnr, 'himalaya_bundle_missing', [1])
+  let s:answer = #{bundleMore: #{envelopes: a_rows, error: '', exhausted: v:false,
+        \ failed: [1], failedNames: ['b/INBOX']}}
+  let said = execute('call goda_himalaya#bundle#refresh_all()')
+  if getbufvar(bufnr, 'himalaya_bundle_missing') !=# {'1': 11}
+    call s:fail('refetch_quiet', 'missing became ' . string(getbufvar(bufnr, 'himalaya_bundle_missing')))
+  elseif said !~# 'could not reach b/INBOX'
+    call s:fail('refetch_quiet', 'a refresh failing b said ' . string(said))
+  endif
+  let new_b = extend(s:envelope('b1', 'b', 'INBOX', '2026-01-03T00:00:00Z', 50), #{source: 1})
+  let s:answer = #{bundleNew: #{envelopes: [], error: '', unbounded: ['b/INBOX'], failed: []},
+        \ bundleMore: #{envelopes: [new_b] + a_rows, error: '', exhausted: v:false, failed: []}}
+  let s:new_mail = []
+  call goda_himalaya#bundle#fetch_new_mail_for(bufnr, #{auto: v:true})
+  if s:new_mail !=# [[bufnr, ['b1'], v:true]]
+    call s:fail('refetch_quiet', 'a quiet source back with new mail: NewMail fired as ' . string(s:new_mail))
+  endif
+  " Emptied, then refreshed automatically with b down: not a success.
+  let s:answer = #{bundleMore: #{envelopes: [], error: '', exhausted: v:true, failed: []}}
+  silent call goda_himalaya#bundle#refresh_all()
+  call setbufvar(bufnr, 'himalaya_auto_error', '')
+  let s:answer = #{bundleMore: #{envelopes: [], error: '', exhausted: v:false,
+        \ failed: [1], failedNames: ['b/INBOX']}}
+  call goda_himalaya#bundle#fetch_new_mail_for(bufnr, #{auto: v:true})
+  if getbufvar(bufnr, 'himalaya_auto_error') !~# 'could not reach b/INBOX'
+    call s:fail('refetch_quiet', 'an empty view refreshed with b down: auto error '
+          \ . string(getbufvar(bufnr, 'himalaya_auto_error')))
+  endif
+  " Mail lands in the empty view, which b failing kept from being known to
+  " hold everything: nothing can be told.
+  let s:answer = #{bundleMore: #{envelopes: [s:envelope('a19', 'a', 'INBOX', '2026-01-04T00:00:00Z', 58)],
+        \ error: '', exhausted: v:true, failed: []}}
+  let s:new_mail = []
+  call goda_himalaya#bundle#fetch_new_mail_for(bufnr, #{auto: v:true})
+  if !empty(s:new_mail)
+    call s:fail('refetch_quiet', 'mail landing in a view not known whole: NewMail fired as ' . string(s:new_mail))
+  endif
+  " Emptied while holding everything: all that lands is new, and a source
+  " failing then had nothing at all, so all of its rows are new once back.
+  let s:answer = #{bundleMore: #{envelopes: [], error: '', exhausted: v:true, failed: []}}
+  silent call goda_himalaya#bundle#refresh_all()
+  let s:answer = #{bundleMore: #{envelopes: [s:envelope('a20', 'a', 'INBOX', '2026-01-04T00:00:00Z', 59)],
+        \ error: '', exhausted: v:false, failed: [1], failedNames: ['b/INBOX']}}
+  let s:new_mail = []
+  call goda_himalaya#bundle#fetch_new_mail_for(bufnr, #{auto: v:true})
+  if s:new_mail !=# [[bufnr, ['a20'], v:true]]
+    call s:fail('refetch_quiet', 'mail landing in a whole empty view: NewMail fired as ' . string(s:new_mail))
+  elseif getbufvar(bufnr, 'himalaya_bundle_missing') !=# {'1': -1}
+    call s:fail('refetch_quiet', 'b failing in a whole view: missing ' . string(getbufvar(bufnr, 'himalaya_bundle_missing')))
+  endif
+  let s:answer = #{bundleNew: #{envelopes: [], error: '', unbounded: ['b/INBOX'], failed: []},
+        \ bundleMore: #{envelopes: [extend(s:envelope('b2', 'b', 'INBOX', '2026-01-04T00:00:00Z', 60), #{source: 1}),
+        \   s:envelope('a20', 'a', 'INBOX', '2026-01-04T00:00:00Z', 59)], error: '', exhausted: v:true, failed: []}}
+  let s:new_mail = []
+  call goda_himalaya#bundle#fetch_new_mail_for(bufnr, #{auto: v:true})
+  if s:new_mail !=# [[bufnr, ['b2'], v:true]]
+    call s:fail('refetch_quiet', 'b back after failing in a whole view: NewMail fired as ' . string(s:new_mail))
+  elseif getbufvar(bufnr, 'himalaya_auto_error') !=# ''
+    call s:fail('refetch_quiet', 'b back, yet the auto error stayed')
+  endif
+  call s:cleanup(bufnr)
+endfunction
+
+" Whether a view held everything its sources have decides what can be
+" told: an emptied view that did not is told nothing new, and what it held
+" survives a refresh that never landed. Undated rows mark no bottom. By
+" hand, a source down and the count are said on one line.
+function! s:case_refetch_whole() abort
+  let s:cases += 1
+  let name = 'cases' . s:cases
+  call goda_himalaya#config(#{bundles: [#{name: name, sources: [
+        \ #{account: 'a', mailbox: 'INBOX'}, #{account: 'b', mailbox: 'INBOX'}]}]})
+  let old = [s:envelope('a2', 'a', 'INBOX', '2026-01-02T00:00:00Z', 20)]
+  let s:answer = #{bundleMore: #{envelopes: old, error: '', exhausted: v:false, failed: []}}
+  silent call goda_himalaya#bundle#open(name)
+  let bufnr = bufnr('%')
+  " Deleted down to nothing, more of the mailbox below: what a refresh
+  " brings in may be that, not new mail.
+  let s:answer = #{bundleMore: #{envelopes: [], error: '', exhausted: v:false, _hold: 1}}
+  call cursor(1 + goda_himalaya#header#lines(), 1)
+  silent call goda_himalaya#bundle#delete_current()
+  let s:answer = #{bundleMore: #{envelopes: [s:envelope('a1', 'a', 'INBOX', '2026-01-01T00:00:00Z', 10)],
+        \ error: '', exhausted: v:true, failed: []}}
+  let s:new_mail = []
+  let said = execute('call goda_himalaya#bundle#fetch_new_mail_for(' . bufnr . ')')
+  if s:ids() !=# ['a1']
+    call s:fail('refetch_whole', 'rows became ' . string(s:ids()))
+  elseif !empty(s:new_mail) || said !~# 'cannot tell what is new'
+    call s:fail('refetch_whole', printf('an emptied partial view: NewMail %s, said %s',
+          \ string(s:new_mail), string(said)))
+  endif
+  " Now whole. A refresh that errors, and one put off, leave it so.
+  let s:answer = #{bundleMore: #{envelopes: [], error: '', exhausted: v:true, failed: []}}
+  silent call goda_himalaya#bundle#refresh_all()
+  let s:answer = #{bundleMore: #{envelopes: [], error: 'timed out', exhausted: v:false}}
+  call goda_himalaya#bundle#fetch_new_mail_for(bufnr, #{auto: v:true})
+  if !getbufvar(bufnr, 'himalaya_bundle_complete')
+    call s:fail('refetch_whole', 'a refresh that never landed lost what the view held')
+  endif
+  let s:answer = #{bundleMore: #{envelopes: [], error: '', exhausted: v:false,
+        \ failed: [1], failedNames: ['b/INBOX']}}
+  silent call goda_himalaya#bundle#refresh_all()
+  if getbufvar(bufnr, 'himalaya_bundle_missing') !=# {'1': -1}
+    call s:fail('refetch_whole', 'b failing after a refresh that never landed: missing '
+          \ . string(getbufvar(bufnr, 'himalaya_bundle_missing')))
+  endif
+  " b fails, holding only an undated row: it still had nothing else.
+  let undated_b = extend(s:envelope('bu', 'b', 'INBOX', '', 0), #{source: 1})
+  let s:answer = #{bundleMore: #{envelopes: [undated_b], error: '', exhausted: v:true, failed: []}}
+  silent call goda_himalaya#bundle#refresh_all()
+  let s:answer = #{bundleMore: #{envelopes: [s:envelope('a3', 'a', 'INBOX', '2026-01-03T00:00:00Z', 30)],
+        \ error: '', exhausted: v:false, failed: [1], failedNames: ['b/INBOX']}}
+  silent call goda_himalaya#bundle#refresh_all()
+  if getbufvar(bufnr, 'himalaya_bundle_missing') !=# {'1': -1}
+    call s:fail('refetch_whole', 'b failing with an undated row: missing ' . string(getbufvar(bufnr, 'himalaya_bundle_missing')))
+  endif
+  " Only an undated row is left of what was held: nothing can be told.
+  let undated_a = s:envelope('au', 'a', 'INBOX', '', 0)
+  let s:answer = #{bundleMore: #{envelopes: [undated_a], error: '', exhausted: v:true, failed: []}}
+  silent call goda_himalaya#bundle#refresh_all()
+  let s:answer = #{bundleNew: #{envelopes: [], error: '', unbounded: ['b/INBOX'], failed: []},
+        \ bundleMore: #{envelopes: [s:envelope('a4', 'a', 'INBOX', '2026-01-04T00:00:00Z', 40), undated_a],
+        \   error: '', exhausted: v:false, failed: []}}
+  let s:new_mail = []
+  call goda_himalaya#bundle#fetch_new_mail_for(bufnr, #{auto: v:true})
+  if !empty(s:new_mail)
+    call s:fail('refetch_whole', 'only undated rows held, yet NewMail fired as ' . string(s:new_mail))
+  endif
+  " By hand, b down and mail in: one line.
+  let s:answer = #{bundleNew: #{envelopes: [], error: '', unbounded: ['b/INBOX'], failed: []},
+        \ bundleMore: #{envelopes: [s:envelope('a5', 'a', 'INBOX', '2026-01-05T00:00:00Z', 50),
+        \   s:envelope('a4', 'a', 'INBOX', '2026-01-04T00:00:00Z', 40), undated_a],
+        \   error: '', exhausted: v:false, failed: [1], failedNames: ['b/INBOX']}}
+  let said = execute('call goda_himalaya#bundle#fetch_new_mail_for(' . bufnr . ')')
+  if said !~# 'could not reach b/INBOX; 1 new'
+    call s:fail('refetch_whole', 'by hand, b down and mail in: said ' . string(said))
+  endif
+  call s:cleanup(bufnr)
+endfunction
+
+" An envelope list whose fetch of new mail finds none of its rows in the
+" pages it may read re-fetches what it covers instead: what that brings in
+" above its first row held is new mail, scrolled up to and announced;
+" rows below it that the list lacked are a gap filling in, not new; and
+" with none of its rows left, nothing can be told.
+function! s:case_envelope_refetch() abort
+  set lines=12
+  call goda_himalaya#config(#{fetch_new_mail_max_pages: 1})
+  let rows = map(range(30, 1, -1), {_, n -> s:envelope('o' . n, 'a', 'INBOX', '2026-01-02T00:00', n)})
+  let s:answer = #{list: rows}
+  silent call goda_himalaya#envelope#open('a', 'REFETCH')
+  let bufnr = bufnr('%')
+  let h = goda_himalaya#header#lines()
+  call cursor(h + 20, 1)
+  normal! zt
+  let arrived = [s:envelope('n2', 'a', 'INBOX', '2026-01-03T00:00', 32),
+        \ s:envelope('n1', 'a', 'INBOX', '2026-01-03T00:00', 31)]
+  let gap = s:envelope('g', 'a', 'INBOX', '2026-01-02T00:00', 0)
+  " The fetch's one page holds none of the list's rows; the re-fetch does.
+  let s:answer = #{lists: [arrived, arrived + rows[: 9] + [gap] + rows[10 :]]}
+  let s:new_mail = []
+  call goda_himalaya#envelope#fetch_new_mail_for(bufnr, #{auto: v:true})
+  let ids = map(copy(b:himalaya_envelopes), 'v:val.id')
+  if ids[: 2] !=# ['n2', 'n1', 'o30'] || index(ids, 'g') < 0
+    call s:fail('envelope_refetch', 'rows became ' . string(ids[: 3]))
+  elseif s:new_mail !=# [[bufnr, ['n2', 'n1'], v:true]]
+    call s:fail('envelope_refetch', 'NewMail fired as ' . string(s:new_mail))
+  elseif getline('.') !~# 'So11E'
+    call s:fail('envelope_refetch', 'the cursor left its envelope: ' . string(getline('.')))
+  elseif mode(1) !~# '^c' && line('w0') != s:newest_top()
+    call s:fail('envelope_refetch', printf('w0 %d, want %d (scrolled up to the arrivals)', line('w0'), s:newest_top()))
+  endif
+  let z1 = [s:envelope('z1', 'a', 'INBOX', '2026-01-05T00:00', 40)]
+  let s:answer = #{lists: [z1, z1]}
+  let s:new_mail = []
+  let said = execute('call goda_himalaya#envelope#fetch_new_mail_for(' . bufnr . ')')
+  if map(copy(b:himalaya_envelopes), 'v:val.id') !=# ['z1']
+    call s:fail('envelope_refetch', 'not refreshed: ' . string(map(copy(b:himalaya_envelopes), 'v:val.id')[: 2]))
+  elseif !empty(s:new_mail)
+    call s:fail('envelope_refetch', 'nothing could be told, yet NewMail fired: ' . string(s:new_mail))
+  elseif said !~# 'cannot tell what is new' || said =~# 'no new mail'
+    call s:fail('envelope_refetch', 'nothing could be told, yet it said ' . string(said))
+  endif
+  " The mailbox emptied: plainly nothing is new.
+  let s:answer = #{lists: [[s:envelope('y1', 'a', 'INBOX', '2026-01-06T00:00', 41)], []]}
+  let said = execute('call goda_himalaya#envelope#fetch_new_mail_for(' . bufnr . ')')
+  if !empty(b:himalaya_envelopes)
+    call s:fail('envelope_refetch', 'not emptied: ' . string(map(copy(b:himalaya_envelopes), 'v:val.id')))
+  elseif said !~# 'no new mail'
+    call s:fail('envelope_refetch', 'an emptied mailbox, yet it said ' . string(said))
+  endif
+  " Emptied with more of the mailbox below: what comes in cannot be told.
+  let s:answer = #{lists: [[s:envelope('w1', 'a', 'INBOX', '2026-01-06T00:00', 40)]]}
+  silent call goda_himalaya#envelope#refresh_all()
+  call setbufvar(bufnr, 'himalaya_has_more', v:true)
+  call setbufvar(bufnr, 'himalaya_envelopes', [])
+  let s:answer = #{lists: [[s:envelope('w1', 'a', 'INBOX', '2026-01-06T00:00', 40)]]}
+  let s:new_mail = []
+  let said = execute('call goda_himalaya#envelope#fetch_new_mail_for(' . bufnr . ')')
+  if !empty(s:new_mail) || said !~# 'cannot tell what is new'
+    call s:fail('envelope_refetch', printf('an emptied partial list: NewMail %s, said %s',
+          \ string(s:new_mail), string(said)))
+  endif
+  " Emptied, the mailbox's end reached: all that lands is new.
+  let s:answer = #{lists: [[]]}
+  silent call goda_himalaya#envelope#refresh_all()
+  " Mail lands in the empty list: new mail, all of it.
+  let s:answer = #{lists: [[s:envelope('x1', 'a', 'INBOX', '2026-01-07T00:00', 42)]]}
+  let s:new_mail = []
+  " By hand: an automatic one would go on to load more, which the fake
+  " never answers.
+  silent call goda_himalaya#envelope#fetch_new_mail_for(bufnr)
+  if s:new_mail !=# [[bufnr, ['x1'], v:false]]
+    call s:fail('envelope_refetch', 'mail landing in an empty list: NewMail fired as ' . string(s:new_mail))
+  endif
+  call s:cleanup(bufnr)
+  call goda_himalaya#config(#{fetch_new_mail_max_pages: 10})
+  set lines&
+endfunction
+
 " New mail has its body read ahead: around the cursor, which no
 " CursorMoved warms after rows go in above it, and the newest
 " 2 * read_prefetch_radius + 1 arrivals themselves.
@@ -598,14 +1017,14 @@ endfunction
 function! s:main() abort
   " Ex mode is never Normal mode: what the user is doing is not looked at.
   call goda_himalaya#auto#_set_check_user(v:false)
-  for name in ['order', 'cursor', 'failed', 'unbounded', 'hidden', 'gone', 'auto', 'heartbeat', 'watchdog', 'prepend', 'put_off', 'prefetch']
+  for name in ['order', 'cursor', 'failed', 'unbounded', 'hidden', 'gone', 'auto', 'heartbeat', 'watchdog', 'prepend', 'put_off', 'prefetch', 'refetch', 'refetch_edges', 'refetch_quiet', 'refetch_whole', 'envelope_refetch']
     try
       call call('s:case_' . name, [])
     catch
       call s:fail(name, 'EXCEPTION ' . v:exception . ' at ' . v:throwpoint)
     endtry
   endfor
-  call add(s:out, printf('12 cases, %d failed', s:failed))
+  call add(s:out, printf('17 cases, %d failed', s:failed))
   call writefile(s:out, $GH_CASES_OUT ==# '' ? '/dev/stdout' : $GH_CASES_OUT)
   return s:failed
 endfunction
@@ -617,7 +1036,8 @@ endif
 try
   let s:rc = s:main()
 catch
-  call writefile(['FAIL harness: ' . v:exception . ' at ' . v:throwpoint], '/dev/stdout')
+  call writefile(['FAIL harness: ' . v:exception . ' at ' . v:throwpoint],
+        \ $GH_CASES_OUT ==# '' ? '/dev/stdout' : $GH_CASES_OUT)
   let s:rc = 1
 endtry
 if s:rc

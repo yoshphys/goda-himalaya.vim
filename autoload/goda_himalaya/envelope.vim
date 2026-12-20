@@ -362,8 +362,9 @@ function! goda_himalaya#envelope#fetch_new_mail_for(bufnr, opts = {}) abort
     return
   endif
   if empty(getbufvar(a:bufnr, 'himalaya_envelopes', []))
-    " Nothing to anchor on.
-    call s:refresh_all(a:bufnr, v:true, auto)
+    " Nothing to anchor on: refreshed instead. Once the list has loaded,
+    " what that brings into it is new mail (s:arrivals()).
+    call s:refresh_all(a:bufnr, v:true, auto, getbufvar(a:bufnr, 'himalaya_loaded', v:false))
     return
   endif
   call goda_himalaya#auto#stamp(a:bufnr)
@@ -465,21 +466,76 @@ function! s:new_mail_page(st, rows, error) abort
   if !found
     call s:report(a:st, 'himalaya: nothing this list holds is in the first '
           \ . a:st.cap . ' pages any more; refreshing all of it')
-    call s:refresh_all(bufnr, v:false, get(a:st, 'auto', v:false))
+    call s:refresh_all(bufnr, v:false, get(a:st, 'auto', v:false), v:true)
     return
   endif
   let prepend = []
   call s:extend_unique(prepend, seen, s:without_gone(bufnr, a:st.arrived))
-  if empty(prepend)
-    call s:report(a:st, 'himalaya: no new mail')
-    call s:auto_settled(a:st, v:true)
+  if !empty(prepend)
+    call s:prepend_rows(bufnr, prepend)
+  endif
+  call s:announce_arrivals(a:st, prepend)
+  call s:auto_settled(a:st, v:true)
+endfunction
+
+" Announces {arrived}, the new mail a fetch has just put into list
+" request {st}'s list: read ahead, the count reported, and
+" `User GodaHimalaya:NewMail` fired for them. With {scroll}, every window
+" showing the list also scrolls up so what arrived is in view, the cursor
+" on the envelope it was on (goda_himalaya#show_newest()). Without it
+" nothing scrolls: for rows s:prepend_rows() put in, which has scrolled
+" already.
+"
+" {arrived} is v:null when what arrived cannot be told (s:arrivals()):
+" nothing is scrolled or announced, and only that much is said.
+function! s:announce_arrivals(st, arrived, scroll = v:false) abort
+  let bufnr = a:st.bufnr
+  if type(a:arrived) != v:t_list
+    call s:report(a:st, 'himalaya: refreshed; cannot tell what is new')
     return
   endif
-  call s:prepend_rows(bufnr, prepend)
-  call s:prefetch_arrivals(bufnr, prepend)
-  call s:report(a:st, printf('himalaya: %d new', len(prepend)))
-  call goda_himalaya#_fire_new_mail(bufnr, prepend, get(a:st, 'auto', v:false))
-  call s:auto_settled(a:st, v:true)
+  if empty(a:arrived)
+    call s:report(a:st, 'himalaya: no new mail')
+    return
+  endif
+  if a:scroll
+    for winid in win_findbuf(bufnr)
+      call win_execute(winid, 'call goda_himalaya#show_newest()')
+    endfor
+  endif
+  call s:prefetch_arrivals(bufnr, a:arrived)
+  call s:report(a:st, printf('himalaya: %d new', len(a:arrived)))
+  call goda_himalaya#_fire_new_mail(bufnr, a:arrived, get(a:st, 'auto', v:false))
+endfunction
+
+" The rows of {after} above the first of {before}'s rows still in it:
+" what a refresh standing in for a fetch of new mail brought in, the same
+" rows that fetch would have taken (s:new_mail_page()). Rows further down
+" that {before} lacked are gaps in it filling in, not arrivals. v:null,
+" not [], when no row of a non-empty {before} is left in a non-empty
+" {after}, or when {before} is empty but was not {complete} (all the
+" mailbox had, no further page left): then nothing can be told apart -- the usual case, since the fetch fell back
+" on not finding one in its first pages.
+function! s:arrivals(before, after, complete) abort
+  if empty(a:after)
+    return []
+  elseif empty(a:before)
+    " A loaded list that held nothing: all of it arrived if that was all
+    " there was; if not, what it lacked may be what is coming in now.
+    return a:complete ? copy(a:after) : v:null
+  endif
+  let held = {}
+  for envelope in a:before
+    let held[envelope.id] = v:true
+  endfor
+  for i in range(len(a:after))
+    if has_key(held, a:after[i].id)
+      " NOT an unguarded after[0 : i - 1]: Vim reads a -1 slice end as the
+      " last item.
+      return i > 0 ? a:after[0 : i - 1] : []
+    endif
+  endfor
+  return v:null
 endfunction
 
 " Re-fetches the first page in the background, bypassing the cache, and
@@ -508,8 +564,11 @@ endfunction
 " recovering from a list that drifted from the mailbox, where shrinking it
 " would throw the cursor off whatever the user had scrolled to. {auto}:
 " started by (or on behalf of) an automatic fetch, see
-" goda_himalaya#envelope#fetch_new_mail_for().
-function! s:refresh_all(bufnr, reset = v:true, auto = v:false) abort
+" goda_himalaya#envelope#fetch_new_mail_for(). {fetching}: standing in for
+" a fetch of new mail that could not find where this list's rows begin,
+" so what the refresh brings in above them is new mail, shown and
+" announced as such (s:announce_arrivals()).
+function! s:refresh_all(bufnr, reset = v:true, auto = v:false, fetching = v:false) abort
   if getbufvar(a:bufnr, 'himalaya_search_active', v:false)
     if !a:auto
       call s:refresh_search(a:bufnr)
@@ -521,7 +580,8 @@ function! s:refresh_all(bufnr, reset = v:true, auto = v:false) abort
   let depth = a:reset ? 1 : s:covered_pages(a:bufnr)
   let label = a:auto ? 'checking mail...' : loaded ? 'refreshing...' : 'loading...'
   let st = #{bufnr: a:bufnr, page: 1, depth: depth, rows: [], seen: {}, auto: a:auto,
-        \ requestId: s:begin_list_request(a:bufnr, label)}
+        \ fetching: a:fetching,
+        \ complete: !getbufvar(a:bufnr, 'himalaya_has_more', v:true), requestId: s:begin_list_request(a:bufnr, label)}
   call s:list_page(st, function('s:refresh_page'))
 endfunction
 
@@ -558,7 +618,12 @@ function! s:refresh_page(st, rows, error) abort
   " may well be another one past the ones just re-fetched.
   call setbufvar(bufnr, 'himalaya_has_more', !empty(a:rows))
   call setbufvar(bufnr, 'himalaya_loaded', v:true)
-  call s:replace_rows(bufnr, s:without_gone(bufnr, a:st.rows))
+  let before = getbufvar(bufnr, 'himalaya_envelopes', [])
+  let after = s:without_gone(bufnr, a:st.rows)
+  call s:replace_rows(bufnr, after)
+  if get(a:st, 'fetching', v:false)
+    call s:announce_arrivals(a:st, s:arrivals(before, after, a:st.complete), v:true)
+  endif
   call s:auto_settled(a:st, v:true)
 endfunction
 

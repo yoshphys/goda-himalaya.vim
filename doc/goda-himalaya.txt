@@ -735,8 +735,12 @@ goda_himalaya#bundle_more({callback}, {token}, {sources}, {pages} [, {refresh} [
 	asynchronously (via goda.vim's own Notify mechanism, deferred to a
 	timer): {callback}({token}, {result}), {token} never interpreted
 	here, only carried back verbatim, {result} a dict {envelopes,
-	error, exhausted}. {error} is non-empty only when EVERY one of
-	{sources} failed outright with nothing to show for any of them;
+	error, exhausted, failed, failedNames}. {failed} lists the index
+	into {sources} of every source that errored, whose rows {envelopes}
+	lacks or cuts short, and {failedNames} each one's
+	"{account}/{mailbox}", its mailbox resolved. {error} is non-empty
+	only when EVERY one of {sources} failed outright with nothing to
+	show for any of them;
 	one healthy (or merely empty) source among several is a legitimate
 	partial-but-real {envelopes}, left error-less, same as an empty
 	but error-less {envelopes} being a legitimate "no more data"
@@ -1036,9 +1040,13 @@ the case.
 				holds them, newest first), and
 				b:himalaya_new_mail_auto says whether the
 				automatic fetch found them.  Fired once, not
-				per window.  Not fired when the fetch fell
-				back to refreshing the whole list, which cannot
-				tell what is new.  For example, to be told of
+				per window.  When the fetch fell back to
+				re-fetching the whole list, the new mail is
+				what that brought in above the rows the list
+				held, as the fetch functions below describe;
+				not fired when none of those rows came back,
+				since nothing tells what is new then.  For
+				example, to be told of
 				new mail the automatic fetch finds: >
 		autocmd User GodaHimalaya:NewMail
 		      \ if b:himalaya_new_mail_auto
@@ -1148,8 +1156,18 @@ goda_himalaya#envelope#fetch_new_mail()
 	moved, deleted or expunged from another client, so there is no
 	boundary to stop at -- every page the list covers is re-fetched
 	instead (keeping its length, unlike
-	|goda_himalaya#envelope#refresh_all()|).  On a |goda-himalaya-search| result it re-runs that
-	search, whose rows are not a prefix of the mailbox at all.
+	|goda_himalaya#envelope#refresh_all()|).  What that brings in above
+	the first row the list held counts as new mail: reported, and
+	scrolled up to, as above.  That row is usually not among those pages
+	either, it having not been in the first ones: then what is new cannot
+	be told, and it says so ("refreshed; cannot tell what is new") rather
+	than reporting any count -- unless the list came back empty, when it
+	says there is no new mail.  A list that has loaded and holds nothing
+	is refreshed instead; when it held all the mailbox had (its last
+	page came back empty), all that brings in is new mail, and when it
+	did not, what is new cannot be told either.  On a
+	|goda-himalaya-search| result it re-runs that search, whose rows are
+	not a prefix of the mailbox at all.
 
 goda_himalaya#envelope#refresh_all()	*goda_himalaya#envelope#refresh_all()*
 	Re-fetches the first page in the background, bypassing the cache,
@@ -2527,9 +2545,31 @@ goda_himalaya#bundle#fetch_new_mail()
 	across every source.  Reports how many arrived, or that none did.
 	Re-merges every page the view covers instead (keeping its page
 	count) when a source's boundary is not within
-	|goda-himalaya-config-fetch_new_mail_max_pages| pages, and refreshes
-	when nothing is held yet: in either case there is nothing to merge
-	onto.
+	|goda-himalaya-config-fetch_new_mail_max_pages| pages, or when a
+	source contributes no row to a view that does not hold everything
+	its sources have (in a bundle of several mailboxes, one that has
+	had no mail lately): its arrivals cannot be bounded.  Refreshes
+	instead when nothing is held yet, there being nothing to merge
+	onto; once the view has loaded, all that brings in is new mail if the
+	view held everything its sources have, and otherwise what is new
+	cannot be told.  What a re-merge brings in above the last dated row
+	the view held counts as new mail, reported and scrolled up to the same
+	as above -- except, from a source that could not be reached when the
+	view was last merged, any row no newer than the newest row of it the
+	view held, before that merge or since.  A source with no row in the
+	view when it failed counts as having held the view's last dated row,
+	there being nothing of it above that; as having held nothing at all
+	when the view held everything its sources have; and, when the view was
+	empty and not known to hold everything, as unknown: none of its rows
+	count as new.  A source any refresh cannot reach is reported, and an
+	automatic fetch that met one is no success.  When none of the dated
+	rows the view held come back, what is new cannot be told, and it says
+	so ("refreshed; cannot tell what is new") rather than reporting any
+	count; when the re-merge leaves nothing at all, it says there is no
+	new mail, unless a source could not be reached.  By hand, a source
+	that could not be reached is named on the same line as the count
+	("could not reach b/INBOX; 1 new"); "b/(inbox)" names an inbox that
+	could not even be found.
 	See |goda-himalaya-prefix| for what a merged list is and is not.
 
 goda_himalaya#bundle#refresh_all()	*goda_himalaya#bundle#refresh_all()*

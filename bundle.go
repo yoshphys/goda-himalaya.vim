@@ -29,11 +29,23 @@ func bundleSourcesKey(sources []BundleSource) string {
 // Exhausted is mergeSources' own second return value verbatim: true
 // once every one of {sources} is known to have nothing more past what
 // Envelopes already holds, so the Vim side can skip even trying a
-// load-more for this view until its next full reload.
+// load-more for this view until its next full reload. Failed and
+// FailedNames are mergeSources' own third and fourth return values: every
+// source that errored, whose rows Envelopes lacks or cuts short, by index
+// and by name (spelled as bundleNewResult's own Failed is).
 type bundleMoreResult struct {
-	Envelopes []UnifiedEnvelope `json:"envelopes"`
-	Error     string            `json:"error"`
-	Exhausted bool              `json:"exhausted"`
+	Envelopes   []UnifiedEnvelope `json:"envelopes"`
+	Error       string            `json:"error"`
+	Exhausted   bool              `json:"exhausted"`
+	Failed      []int             `json:"failed"`
+	FailedNames []string          `json:"failedNames"`
+}
+
+// timedOutMoreResult is bundleMore's answer for a fetch that ran out of
+// its {timeout} seconds: an error, and no rows. Its lists are empty, not
+// nil, so that they reach Vim as Lists like any other answer's.
+func timedOutMoreResult(timeout int) bundleMoreResult {
+	return bundleMoreResult{Error: timeoutError(timeout).Error(), Failed: []int{}, FailedNames: []string{}}
 }
 
 // bundleMore starts a background fetch of {sources}' first {pages}
@@ -89,17 +101,19 @@ func (p plugin) bundleMore(ctx context.Context, h sdk.Host, params []any) (any, 
 		// being superseded is not.
 		runCtx, cancel := withTimeout(reqCtx, timeout)
 		defer cancel()
-		envelopes, exhausted, errMsg := p.mergeSources(runCtx, sources, pages, pageSize, refresh, limit)
+		envelopes, exhausted, failed, failedNames, errMsg := p.mergeSources(runCtx, sources, pages, pageSize, refresh, limit)
 		if reqCtx.Err() != nil {
 			return // superseded; Vim has already moved on
 		}
+		result := bundleMoreResult{Envelopes: envelopes, Error: errMsg, Exhausted: exhausted,
+			Failed: failed, FailedNames: failedNames}
 		if timedOut(runCtx) {
-			envelopes, exhausted, errMsg = nil, false, timeoutError(timeout).Error()
+			result = timedOutMoreResult(timeout)
 		}
 		// p.bg, not reqCtx: reqCtx belongs to this request/response round
 		// trip, which has already finished by the time this goroutine
 		// gets here (same reasoning as warmInboxes/indexMailbox using it).
-		h.Notify(p.bg, callback, token, bundleMoreResult{Envelopes: envelopes, Error: errMsg, Exhausted: exhausted})
+		h.Notify(p.bg, callback, token, result)
 	}()
 	return true, nil
 }

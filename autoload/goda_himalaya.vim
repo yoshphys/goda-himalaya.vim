@@ -1098,7 +1098,10 @@ endfunction
 " {callback}({token}, {result}), {token} never interpreted here, only
 " carried back verbatim (whatever shape {callback} itself expects, e.g.
 " a request id to recognize or discard a stale answer by) -- with
-" {result} a dict {envelopes, error, exhausted}: {error} non-empty on
+" {result} a dict {envelopes, error, exhausted, failed, failedNames}:
+" {failed} the index into {sources} of every source that errored, so its
+" rows are missing or cut short, and {failedNames} each one's
+" "{account}/{mailbox}"; {error} non-empty on
 " failure, an empty (but error-less) {envelopes} a legitimate "no more
 " data" answer. {exhausted} is the Go side's own mergeSources() second
 " return value verbatim: true once every one of {sources} is already
