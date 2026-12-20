@@ -73,9 +73,9 @@ let s:config = #{
 "                      false) keeps this account's full-text index
 "                      (goda_himalaya#fulltext_index(), goda-himalaya-bundle's gI)
 "                      maintained on its own: every one of its real
-"                      mailboxes is indexed once this account is
-"                      configured (deferred, so this itself never
-"                      blocks), and goda_himalaya#move()/goda_himalaya#delete()
+"                      mailboxes is indexed in the background, starting
+"                      the first time goda-himalaya is used (not when
+"                      Vim starts), and goda_himalaya#move()/goda_himalaya#delete()
 "                      additionally follow a move/delete of up to
 "                      auto_index_max_ids (below) message(s) into the
 "                      index right away, skipping (with a warning,
@@ -247,10 +247,14 @@ function! goda_himalaya#config(opts) abort
     endif
   endif
   call extend(s:config, opts)
+  " auto_index starts with the binary (s:start()), the first time
+  " goda-himalaya is used, not here: rc files call this as Vim starts,
+  " and indexing then would cost Vim's start for mail not yet asked for.
+  " Already running, the accounts may have changed: start it again.
   if exists('*goda#is_running') && goda#is_running('himalaya')
     call s:request_ok('fulltextIndexDir', s:fulltext_index_dir())
+    call timer_start(0, {-> s:start_auto_index()})
   endif
-  call timer_start(0, {-> s:start_auto_index()})
   call goda_himalaya#auto#ensure()
 endfunction
 
@@ -258,19 +262,41 @@ endfunction
 " whose own accounts_registry() entry has auto_index true (see
 " goda_himalaya#config()), picking up where the last pass left off
 " (goda_himalaya#fulltext_index() itself skips what is already indexed)
-" rather than starting over every time this runs. Deferred to a timer by
-" goda_himalaya#config() itself, so THAT CALL never blocks on this -- but
-" once the timer actually fires, this still synchronously lists each
-" auto_index account's own real mailboxes (goda_himalaya#mailboxes()),
-" briefly blocking the UI right then; experimental for that reason.
+" rather than starting over every time this runs. Runs when the binary
+" starts (s:start()), so the first time goda-himalaya is used rather than
+" when Vim starts, and again when goda_himalaya#config() is called with
+" it running. Each account's mailboxes are listed in the background
+" (goda_himalaya#mailboxes_async()), so nothing here waits on himalaya.
+" Does nothing when the binary is not running: it runs from a timer, by
+" which time the binary may have stopped or crashed, and asking it
+" anything then would start it again (and with it, this).
 function! s:start_auto_index() abort
+  if !exists('*goda#is_running') || !goda#is_running('himalaya')
+    return
+  endif
   for spec in goda_himalaya#accounts_registry()
-    if !get(spec, 'auto_index', v:false)
-      continue
+    if get(spec, 'auto_index', v:false)
+      call goda_himalaya#mailboxes_async('goda_himalaya#_auto_index_listed',
+            \ spec.name, spec.name)
     endif
-    for m in goda_himalaya#mailboxes(spec.name)
-      call goda_himalaya#fulltext_index(spec.name, m.name)
-    endfor
+  endfor
+endfunction
+
+" goda_himalaya#mailboxes_async()'s callback for s:start_auto_index():
+" starts a pass for every mailbox of {account} listed in {result}. A
+" listing that failed starts nothing; the binary's next start, or the next
+" goda_himalaya#config() with it running, tries again.
+function! goda_himalaya#_auto_index_listed(account, result) abort
+  if !empty(get(a:result, 'error', ''))
+    return
+  endif
+  let mailboxes = get(a:result, 'mailboxes', [])
+  if type(mailboxes) != v:t_list
+    return
+  endif
+  call s:remember_roles(a:account, mailboxes)
+  for m in mailboxes
+    call goda_himalaya#fulltext_index(a:account, m.name)
   endfor
 endfunction
 
@@ -715,6 +741,9 @@ function! s:start() abort
   " directly rather than recursing back into starting it again
   " (confirmed by reading goda.vim's own s:route()/goda#start()).
   call s:request_ok('fulltextIndexDir', s:fulltext_index_dir())
+  " Deferred: this runs inside the request that started the binary, which
+  " is waiting on it.
+  call timer_start(0, {-> s:start_auto_index()})
 endfunction
 
 call s:goda.register(function('s:start'))

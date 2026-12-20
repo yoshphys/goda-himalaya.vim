@@ -229,8 +229,10 @@ function! s:end_job(bufnr) abort
 endfunction
 
 function! s:loaded(preview_winid, preview_bufnr, request, list_bufnr, key, tag, msg, error, marked) abort
-  " Fetched with preview_mark_seen: the server has marked it seen, so the
-  " list shows that too -- even when the cursor has moved on since.
+  " Fetched with preview_mark_seen: the Go side has marked it seen on the
+  " server, or -- answering from a body it already held -- is doing so in
+  " the background (readRaw, main.go), so the list shows that too -- even
+  " when the cursor has moved on since.
   if !empty(a:marked) && empty(a:error) && a:msg isnot v:null
     call s:mirror_seen(a:list_bufnr, a:marked)
   endif

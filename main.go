@@ -54,7 +54,7 @@ type plugin struct {
 	// indexMailboxSem caps how many indexMailbox passes (fulltextIndex)
 	// ever run at once, PLUGIN-WIDE: auto_index (goda_himalaya#config())
 	// starts one per real mailbox of every auto_index account as soon
-	// as it is configured, which with no cap at all would open as many
+	// as the binary starts, which with no cap at all would open as many
 	// concurrent IMAP connections as there are mailboxes across every
 	// such account -- exactly the kind of burst a mail provider's own
 	// per-account connection limit exists to reject.
@@ -402,35 +402,21 @@ func (p plugin) fuzzySearch(ctx context.Context, h sdk.Host, account, mailbox, q
 // consulted first. On a hit with markSeen false, that is the whole
 // answer -- no himalaya call at all. On a hit with markSeen true, the
 // body itself is already known (a message's own raw bytes never go
-// stale the way its flags do), so there is no reason to re-download
-// it just to flip one flag -- only p.client.Flag's own small STORE
-// command actually runs, same effect goda_himalaya#flag() itself
-// produces for 'seen', and the cached bytes are returned as is. Should
-// THAT return an error outright (e.g. the account/mailbox itself is
-// unreachable), this falls through to a full p.client.Read exactly as
-// a cache miss would, so an outright-failed shortcut is never worse
-// than not having tried one. What this canNOT catch: a STORE against
-// a UID that is no longer there at all (the message moved or was
-// deleted elsewhere since this was cached) commonly still reports
-// success with nothing matched, rather than an error -- IMAP servers
-// are not required to flag that as a failure. In that one case the
-// shortcut returns stale-but-genuine bytes for the right message, just
-// without the server-side 'seen' flag actually having been set on
-// whatever mailbox it now lives in (the Vim side still shows it as
-// read locally either way). A genuine miss always goes through
-// p.client.Read regardless of markSeen, and writes the result into
-// p.bodies afterward either way (even a markSeen=true read's own bytes
-// are worth keeping, for a LATER markSeen=false call -- a preview, or
-// prefetchRead itself -- to find already warm).
+// stale the way its flags do), so the cached bytes are returned at
+// once and the message is marked seen in the background (markSeenLater):
+// waiting for that would make a prefetched unseen message -- which is
+// what new mail is -- as slow to show as one never fetched, since
+// marking it seen costs a himalaya call of its own. A genuine miss
+// always goes through p.client.Read regardless of markSeen, and writes
+// the result into p.bodies afterward either way (even a markSeen=true
+// read's own bytes are worth keeping, for a LATER markSeen=false call
+// -- a preview, or prefetchRead itself -- to find already warm).
 func (p plugin) readRaw(ctx context.Context, account, mailbox, id string, markSeen bool) (string, error) {
 	if raw, ok := p.bodies.get(account, mailbox, id); ok {
-		if !markSeen {
-			return raw, nil
+		if markSeen {
+			go p.markSeenLater(account, mailbox, id)
 		}
-		if err := p.client.Flag(ctx, account, mailbox, true, []string{"seen"}, []string{id}); err == nil {
-			p.cache.invalidate(account, mailbox)
-			return raw, nil
-		}
+		return raw, nil
 	}
 	raw, err := p.client.Read(ctx, account, mailbox, id, markSeen)
 	if err != nil {
@@ -444,6 +430,33 @@ func (p plugin) readRaw(ctx context.Context, account, mailbox, id string, markSe
 		p.indexed.add(account, mailbox, id, raw)
 	}
 	return raw, nil
+}
+
+// markSeenLater marks message id seen on the server for readRaw, which
+// has already answered from p.bodies: only p.client.Flag's own small
+// STORE command runs, the same effect goda_himalaya#flag() has for
+// 'seen'. Should that fail outright (e.g. the account itself is
+// unreachable for a moment), a full p.client.Read with markSeen is
+// tried once, as a cache miss would have done. Either succeeding
+// invalidates {account}/{mailbox}'s list cache, its flags having
+// changed. Runs under p.bg, outliving the request that asked.
+//
+// What this cannot tell Vim: the Vim side shows the message seen as
+// soon as readRaw answers, so a mark that fails both ways (or a STORE
+// against a UID no longer there, which IMAP servers commonly report
+// as a success matching nothing) shows it seen until the list is next
+// fetched, where it turns unseen again.
+func (p plugin) markSeenLater(account, mailbox, id string) {
+	ctx := p.bg
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := p.client.Flag(ctx, account, mailbox, true, []string{"seen"}, []string{id}); err != nil {
+		if _, err := p.client.Read(ctx, account, mailbox, id, true); err != nil {
+			return
+		}
+	}
+	p.cache.invalidate(account, mailbox)
 }
 
 // prefetchReadItem is one message prefetchRead is asked to warm

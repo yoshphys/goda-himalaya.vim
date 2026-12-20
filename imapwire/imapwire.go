@@ -1,13 +1,16 @@
 // Package imapwire reads the little of the IMAP protocol this plugin
 // speaks itself through `himalaya imap raw`: the BODY[...] items of FETCH
 // responses, and a mailbox name quoted for a command. It knows nothing
-// about himalaya; the caller hands it the server's verbatim response.
+// about himalaya; the caller hands it the server's response as `himalaya
+// imap raw` prints it, which is verbatim but for bytes that are not valid
+// UTF-8, each run of them printed as U+FFFD (see lossyEnd).
 package imapwire
 
 import (
 	"bytes"
 	"encoding/base64"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -193,7 +196,7 @@ func (p *parser) value() ([]byte, bool, error) {
 	case c == '"':
 		return p.quoted()
 	case c == '{' || (c == '~' && p.pos+1 < len(p.b) && p.b[p.pos+1] == '{'):
-		return p.literal()
+		return p.literal(true)
 	case c == '(':
 		start := p.pos
 		if err := p.skipList(); err != nil {
@@ -237,7 +240,13 @@ func (p *parser) quoted() ([]byte, bool, error) {
 	return nil, false, p.errorf("unclosed quoted string")
 }
 
-func (p *parser) literal() ([]byte, bool, error) {
+// literal reads a literal: {n} or ~{n}, a line break, then n bytes. With
+// {lossy}, one that `himalaya imap raw` printed longer than n, bytes of
+// it replaced by U+FFFD, is read to its real end (lossyEnd) when the
+// declared one is not plainly where the response goes on. Without (a
+// literal inside a list, where what follows is not something goesOn
+// knows), n is taken at its word.
+func (p *parser) literal(lossy bool) ([]byte, bool, error) {
 	if p.b[p.pos] == '~' {
 		p.pos++
 	}
@@ -258,9 +267,161 @@ func (p *parser) literal() ([]byte, bool, error) {
 	if p.pos+n > len(p.b) {
 		return nil, false, p.errorf("literal of %d bytes cut short", n)
 	}
-	v := p.b[p.pos : p.pos+n]
-	p.pos += n
+	stop := p.pos + n
+	if lossy && !p.goesOn(stop) {
+		if e, ok := p.lossyEnd(p.pos, n); ok {
+			stop = e
+		}
+	}
+	v := p.b[p.pos:stop]
+	p.pos = stop
 	return v, false, nil
+}
+
+// replacement is U+FFFD in UTF-8.
+var replacement = []byte("\xef\xbf\xbd")
+
+// replacedMost is how many of the server's bytes one U+FFFD can stand
+// for, the longest being a four-byte sequence cut short after three.
+const replacedMost = 3
+
+// lossyEnd finds where a literal of {n} bytes starting at {start} really
+// ends when `himalaya imap raw` has printed it as UTF-8, bytes that are
+// not valid UTF-8 replaced by U+FFFD: three bytes standing for one to
+// three of the server's, so the literal is longer than the server said.
+// Of the ends that agree with {n} that way, it takes the first where the
+// response plainly goes on (goesOn). False when none does -- always so
+// when the literal holds no U+FFFD, since then only {n} agrees.
+func (p *parser) lossyEnd(start, n int) (int, bool) {
+	// lo and hi are how many of the server's bytes b[start:i] stood for,
+	// at fewest and at most.
+	lo, hi := 0, 0
+	for i := start; lo <= n; {
+		if n <= hi && i > start+n && p.goesOn(i) {
+			return i, true
+		}
+		if i >= len(p.b) {
+			break
+		}
+		if bytes.HasPrefix(p.b[i:], replacement) {
+			lo, hi, i = lo+1, hi+replacedMost, i+len(replacement)
+		} else {
+			lo, hi, i = lo+1, hi+1, i+1
+		}
+	}
+	return 0, false
+}
+
+// goesOn reports whether b[at:] plainly goes on after a value of a FETCH
+// response: a space and the next item (startsFetchItem), or ")" ending
+// the line and then what can follow a response (startsResponse). Both
+// are strict, and in the upper case servers send, so that text inside a
+// message practically never looks like it: lossyEnd would cut the
+// message short there.
+func (p *parser) goesOn(at int) bool {
+	rest := p.b[at:]
+	if after, ok := bytes.CutPrefix(rest, []byte(" ")); ok {
+		return startsFetchItem(after)
+	}
+	after, ok := bytes.CutPrefix(rest, []byte(")\r\n"))
+	return ok && startsResponse(after)
+}
+
+// The FETCH response items a value can be followed by, each as far as
+// its value's first byte tells it from text: those whose value opens
+// with a fixed byte, written out with it; those whose value is a number;
+// and those whose value is a string.
+var (
+	fetchItemOpenings = []string{"BODY[", "BODY (", "BODYSTRUCTURE (", "BINARY[",
+		"BINARY.SIZE[", "ENVELOPE (", "FLAGS (", "MODSEQ (", `INTERNALDATE "`,
+		"X-GM-LABELS ("}
+	fetchNumberItems = []string{"UID ", "RFC822.SIZE ", "X-GM-MSGID ", "X-GM-THRID "}
+	fetchStringItems = []string{"RFC822 ", "RFC822.HEADER ", "RFC822.TEXT "}
+)
+
+// startsFetchItem reports whether b starts with a FETCH response item:
+// its name, in upper case, and the first byte of its value (see
+// fetchItemOpenings and the lists after it).
+func startsFetchItem(b []byte) bool {
+	for _, opening := range fetchItemOpenings {
+		if bytes.HasPrefix(b, []byte(opening)) {
+			return true
+		}
+	}
+	for _, name := range fetchNumberItems {
+		if v, ok := bytes.CutPrefix(b, []byte(name)); ok {
+			return len(v) > 0 && isDigit(v[0])
+		}
+	}
+	for _, name := range fetchStringItems {
+		if v, ok := bytes.CutPrefix(b, []byte(name)); ok {
+			return len(v) > 0 && (v[0] == '{' || v[0] == '"')
+		}
+	}
+	return false
+}
+
+// The untagged responses a server may send after a FETCH response: those
+// that come after a message number, and those that come on their own.
+var (
+	numberedResponses = []string{"FETCH", "EXISTS", "EXPUNGE", "RECENT"}
+	plainResponses    = []string{"OK", "NO", "BAD", "BYE", "FLAGS", "CAPABILITY",
+		"SEARCH", "ESEARCH", "STATUS", "LIST", "LSUB", "ENABLED", "VANISHED"}
+)
+
+// startsResponse reports whether b, what follows a FETCH response's
+// line, is what a server sends there: nothing more; another untagged
+// response, "* " and a name it is known by, after a number for those
+// that have one; or a tagged completion, a tag holding a digit (as this
+// plugin's, and most clients', do), then OK, NO or BAD. All in upper
+// case. A completion whose tag has no digit is not recognized: "That's
+// OK" is too likely a line of a message.
+func startsResponse(b []byte) bool {
+	if len(bytes.TrimSpace(b)) == 0 {
+		return true
+	}
+	line, _, _ := bytes.Cut(b, []byte("\r\n"))
+	first, rest, _ := strings.Cut(string(line), " ")
+	second, rest, _ := strings.Cut(rest, " ")
+	if first == "*" {
+		if isNumber(second) {
+			third, _, _ := strings.Cut(rest, " ")
+			return slices.Contains(numberedResponses, third)
+		}
+		return slices.Contains(plainResponses, second)
+	}
+	return isTag(first) && (second == "OK" || second == "NO" || second == "BAD")
+}
+
+// isDigit reports whether c is an ASCII digit.
+func isDigit(c byte) bool { return c >= '0' && c <= '9' }
+
+// isNumber reports whether s is ASCII digits, at least one.
+func isNumber(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if !isDigit(s[i]) {
+			return false
+		}
+	}
+	return s != ""
+}
+
+// isTag reports whether s can be the tag of a completion as
+// startsResponse takes one: ASCII letters, digits, "." , "-" and "_"
+// only, at least one of them a digit.
+func isTag(s string) bool {
+	digit := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case isDigit(c):
+			digit = true
+		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c == '.', c == '-', c == '_':
+		default:
+			return false
+		}
+	}
+	return digit
 }
 
 // skipList moves past a parenthesized list, nested lists, quoted strings
@@ -283,7 +444,7 @@ func (p *parser) skipList() error {
 				return err
 			}
 		case c == '{' || (c == '~' && p.pos+1 < len(p.b) && p.b[p.pos+1] == '{'):
-			if _, _, err := p.literal(); err != nil {
+			if _, _, err := p.literal(false); err != nil {
 				return err
 			}
 		default:

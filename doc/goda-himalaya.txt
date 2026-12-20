@@ -147,12 +147,9 @@ goda_himalaya#config({opts})			*goda_himalaya#config()*
 				by itself). {auto_index} (default false,
 				experimental) keeps this account's full-text
 				index maintained on its own: every real
-				mailbox of it is indexed once configured --
-				goda_himalaya#config() itself returns right
-				away either way, but the indexing pass this
-				starts briefly blocks the UI once it runs,
-				listing each of this account's own real
-				mailboxes synchronously first -- and
+				mailbox of it is indexed, starting the first
+				time goda-himalaya is used (not when Vim
+				starts) and in the background -- and
 				|goda_himalaya#move()|/|goda_himalaya#delete()|
 				additionally follow a move/delete right into
 				the index -- see auto_index_max_ids below.
@@ -648,7 +645,7 @@ goda_himalaya#fulltext_index({account}, {mailbox} [, {retry}])	*goda_himalaya#fu
 
 	{account}'s own accounts registry entry setting auto_index (see
 	|goda_himalaya#config()|) runs this for every one of its real
-	mailboxes on its own, once configured.
+	mailboxes on its own, from the first time goda-himalaya is used.
 
 goda_himalaya#fulltext_coverage()		*goda_himalaya#fulltext_coverage()*
 	How much of each mailbox the full-text index holds, over every
@@ -1963,9 +1960,12 @@ config: preview_split
 config: preview_mark_seen
 	Whether previewing an unseen message marks it seen, the way opening
 	it in a read buffer does: true or false (default).  The list shows
-	it seen once the server has made the change.  Only the row the
-	cursor settles on is marked: the preview waits for the cursor to
-	stop moving before fetching, so passing over rows marks nothing.
+	it seen once the server has made the change -- or, for a message
+	whose body was fetched ahead (new mail usually is), as soon as the
+	preview shows it, the server being told in the background.  Only the
+	row the cursor settles on is marked: the preview waits for the
+	cursor to stop moving before fetching, so passing over rows marks
+	nothing.
 
 goda_himalaya#preview#toggle()			*goda_himalaya#preview#toggle()*
 	Opens a fresh preview split (|goda-himalaya-config-preview_split|) for this

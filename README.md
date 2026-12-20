@@ -54,16 +54,13 @@ surface should only require editing that one package.
 
 ## Known limitations
 
-- `auto_index` is experimental: setting it on any account means
-  calling `goda_himalaya#config()` from your vimrc (not merely loading
-  this plugin) now starts the binary and logs into every configured
-  IMAP account on every single Vim startup, whether that session ever
-  opens mail or not -- without it, `config()` touches no binary or
-  network on its own. The indexing pass itself also briefly blocks the
-  UI the moment it runs (listing each account's own real mailboxes
-  synchronously first), and re-scans every page of a mailbox from the
-  start each time it runs rather than resuming from where an earlier
-  pass left off.
+- `auto_index` is experimental: setting it on any account starts an
+  indexing pass over every one of its real mailboxes the first time
+  goda-himalaya is used in a session (not when Vim starts: calling
+  `goda_himalaya#config()` from your vimrc touches no binary or
+  network on its own). The pass runs in the background, and re-scans
+  every page of a mailbox from the start each time it runs rather than
+  resuming from where an earlier pass left off.
 - The full-text index can only be held open by one Vim process at a
   time; a second one's own searches/indexing against the same account
   wait briefly, then fail with a clear error (never a silent hang)
