@@ -217,7 +217,53 @@ function! s:render(list_winid, preview_winid) abort
         \ {msg, error -> s:loaded(preview_winid, preview_bufnr, request, list_bufnr, key, tag, msg, error,
         \   mark ? target : {})})
     call s:end_job(preview_bufnr)
+    return
   endif
+  " The full-text index may hold the message already: its copy is shown
+  " meanwhile, the tag saying so, until the fetch above answers.
+  call goda_himalaya#async('fulltextMessage', [target.account, target.mailbox, target.envelope.id],
+        \ {msg, error -> s:indexed(preview_winid, preview_bufnr, request, tag, msg, error)})
+endfunction
+
+" What the header's tag gets after its usual text while the preview shows
+" the index's copy of a message (s:indexed()), and after that once the
+" fetch of the message has failed.
+let s:index_mark = '  [index]'
+let s:failed_mark = ' (fetch failed)'
+
+" goda_himalaya#async()'s callback for the index's copy of the message the
+" preview is fetching, v:null when the index does not hold it: shown, the
+" tag saying so (s:index_mark), while the cursor is still on it and the
+" fetch has not answered -- it is then kept for s:loaded() should the
+" fetch fail -- or has failed already (b:himalaya_preview_failed).
+" Never cached: only a fetched message is. Its text is what was indexed,
+" which may be cut short, or plain text standing in for HTML.
+function! s:indexed(preview_winid, preview_bufnr, request, tag, msg, error) abort
+  if !empty(a:error) || type(a:msg) != v:t_dict || !bufexists(a:preview_bufnr)
+        \ || getbufvar(a:preview_bufnr, 'himalaya_preview_request', -1) !=# a:request
+    return
+  endif
+  let failed = getbufvar(a:preview_bufnr, 'himalaya_preview_failed', -1) ==# a:request
+  if !failed && !getbufvar(a:preview_bufnr, 'himalaya_preview_job', 0)
+    " The fetched message is up already.
+    return
+  endif
+  let msg = copy(a:msg)
+  if has_key(msg, 'bodySkipped') && remove(msg, 'bodySkipped')
+    let msg.body = '(the index holds no body for this message)'
+  endif
+  if !failed
+    call setbufvar(a:preview_bufnr, 'himalaya_preview_indexed', #{request: a:request, msg: msg})
+  endif
+  if s:still_shows(a:preview_winid, a:preview_bufnr)
+    call s:show(a:preview_winid, a:tag . s:index_mark . (failed ? s:failed_mark : ''), msg)
+  endif
+endfunction
+
+" Whether the preview window is still there, showing the preview buffer:
+" an answer for it is only drawn then.
+function! s:still_shows(preview_winid, preview_bufnr) abort
+  return win_id2win(a:preview_winid) !=# 0 && winbufnr(a:preview_winid) ==# a:preview_bufnr
 endfunction
 
 function! s:end_job(bufnr) abort
@@ -255,8 +301,24 @@ function! s:loaded(preview_winid, preview_bufnr, request, list_bufnr, key, tag, 
     let cache[a:key] = msg
     call setbufvar(a:list_bufnr, 'himalaya_preview_cache', cache)
   endif
-  if win_id2win(a:preview_winid) !=# 0 && winbufnr(a:preview_winid) ==# a:preview_bufnr
-    call s:show(a:preview_winid, a:tag, msg)
+  let tag = a:tag
+  " The index's copy of this message, if s:indexed() has put it up: no
+  " longer needed once this has drawn over it.
+  let indexed = getbufvar(a:preview_bufnr, 'himalaya_preview_indexed', {})
+  let copy_shown = get(indexed, 'request', -1) ==# a:request
+  call setbufvar(a:preview_bufnr, 'himalaya_preview_indexed', {})
+  if empty(msg) && copy_shown
+    " A fetch that failed leaves the copy up.
+    let msg = indexed.msg
+    let tag .= s:index_mark . s:failed_mark
+  elseif empty(msg)
+    " The copy may still come: s:indexed() shows it then.
+    call setbufvar(a:preview_bufnr, 'himalaya_preview_failed', a:request)
+  endif
+  if s:still_shows(a:preview_winid, a:preview_bufnr)
+    " Drawn over the copy, the message stays where it was scrolled to: it
+    " is the same text, give or take, and may be being read.
+    call s:show(a:preview_winid, tag, msg, copy_shown)
   endif
 endfunction
 
@@ -302,12 +364,25 @@ function! s:mirror_seen(list_bufnr, target) abort
 endfunction
 
 " Draws {msg} (see autoload/goda_himalaya/message.vim; {} becomes a "failed
-" to load" line) into the preview window, scrolled to its top.
-function! s:show(preview_winid, tag, msg) abort
+" to load" line) into the preview window, scrolled to its top, or, with
+" {keep}, left scrolled where it is.
+function! s:show(preview_winid, tag, msg, keep = v:false) abort
   let bufnr = winbufnr(a:preview_winid)
+  let s:kept_view = #{topline: 1, lnum: 1}
+  if a:keep
+    call win_execute(a:preview_winid, 'call s:keep_view()')
+  endif
   call setbufvar(bufnr, 'himalaya_header_tag', a:tag)
   call goda_himalaya#message#draw(bufnr, a:msg)
-  call win_execute(a:preview_winid, 'call winrestview(#{topline: 1, lnum: 1})')
+  call win_execute(a:preview_winid, 'call winrestview(s:kept_view)')
+endfunction
+
+" Notes where the current window is scrolled to, for s:show() to put it
+" back there. Run via win_execute() against the preview window, as
+" s:scroll_view() is: winsaveview() only ever acts on the current window.
+function! s:keep_view() abort
+  let view = winsaveview()
+  let s:kept_view = #{topline: view.topline, lnum: view.lnum}
 endfunction
 
 " Replaces {bufnr}'s own content with its header, tagged {tag}, then

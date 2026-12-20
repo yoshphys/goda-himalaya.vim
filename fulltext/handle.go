@@ -56,6 +56,9 @@ type Store struct {
 	progressMu sync.Mutex
 	progress   map[string]Status
 
+	// contacts are the address books Contacts answers from.
+	contacts contacts
+
 	// syncedMu serializes updates of the synced-mailbox list, one
 	// read-modify-write of one internal key that two syncs of one
 	// account's mailboxes would otherwise race on.
@@ -130,12 +133,17 @@ func NewStore() *Store {
 // place until it is next closed (idle, or Close), so set this before
 // indexes are used. Also clears every remembered openFailed entry:
 // whatever base directory they failed against is no longer the one in
-// effect.
+// effect. A directory other than the one before drops the address books
+// too (dropContacts): they were read from its indexes.
 func (s *Store) SetBaseDir(dir string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	changed := s.baseDir != dir
 	s.baseDir = dir
 	s.openFailed = map[string]openFailure{}
+	if changed {
+		s.dropContacts()
+	}
 }
 
 func indexDir(base, account string) string {

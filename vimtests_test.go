@@ -100,3 +100,18 @@ func TestEnvelopeListModel(t *testing.T) {
 	}
 	t.Log(vimTest(t, "test/envelope_model.vim", "GH_MODEL_OUT", env...))
 }
+
+// TestIndexedCases runs test/indexed_cases.vim: the preview showing the
+// full-text index's copy of a message while it is fetched, and a compose
+// buffer completing recipients, under both header modes.
+func TestIndexedCases(t *testing.T) {
+	t.Log(vimTest(t, "test/indexed_cases.vim", "GH_CASES_OUT"))
+	t.Log(vimTest(t, "test/indexed_cases.vim", "GH_CASES_OUT", "GH_HEADER=none"))
+}
+
+// TestIndexedCasesOnScreen runs them again with a screen, where the line
+// the preview is scrolled to is checked too.
+func TestIndexedCasesOnScreen(t *testing.T) {
+	t.Log(vimScreenTest(t, "test/indexed_cases.vim", "GH_CASES_OUT"))
+	t.Log(vimScreenTest(t, "test/indexed_cases.vim", "GH_CASES_OUT", "GH_HEADER=none"))
+}

@@ -38,6 +38,9 @@ between the Vim and Go sides may still change between releases.
   message bodies in one live search (triggered manually per mailbox,
   or kept up automatically per account via `auto_index`, including
   following a move/delete into it -- see Known limitations below).
+  The same index shows a message in the preview before its fetch lands,
+  and completes recipients in a compose buffer (an `omnifunc`, and a
+  goda-cmp source in `ext/`), those you have written to first.
 - Every buffer has a header saying what it shows (e.g. `Work/INBOX`)
   and, while something runs for it, an animated status. On Neovim it is
   the window's `winbar`, so it stays at the top while the buffer

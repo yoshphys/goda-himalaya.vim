@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -286,5 +287,38 @@ func TestReadingNeverCreatesAnIndex(t *testing.T) {
 	}
 	if _, err := os.Stat(indexDir(s.baseDir, account)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("an index was created: %v", err)
+	}
+}
+
+// Get reads a message back as indexed: every field, attachments split
+// again, and nothing for a message never indexed.
+func TestGetReadsBackWhatWasIndexed(t *testing.T) {
+	s, account := newTestStore(t)
+	d := Doc{Account: account, Mailbox: "INBOX", ID: "7", MessageID: "a@b",
+		Subject: "Budget", From: "Alice <alice@example.com>", To: "bob@example.com",
+		Cc: "Carol <carol@example.com>", Date: "Tue, 09 Apr 2013 12:30:50 +0900",
+		Attachments: []string{"slides_v2.pdf", "notes.txt"}, Body: "the numbers"}
+	mustIndex(t, s, d)
+	mustIndex(t, s, Doc{Account: account, Mailbox: "INBOX", ID: "8", Subject: "big", BodySkipped: true})
+
+	got, ok, err := s.Get(account, "INBOX", "7")
+	if err != nil || !ok {
+		t.Fatalf("Get = %v, %v", ok, err)
+	}
+	if !reflect.DeepEqual(got, d) {
+		t.Errorf("got  %+v\nwant %+v", got, d)
+	}
+	got, ok, err = s.Get(account, "INBOX", "8")
+	if err != nil || !ok || !got.BodySkipped || got.Attachments != nil {
+		t.Errorf("skipped body: %+v, %v, %v", got, ok, err)
+	}
+	if _, ok, err := s.Get(account, "INBOX", "9"); ok || err != nil {
+		t.Errorf("never indexed: %v, %v", ok, err)
+	}
+	if _, ok, err := s.Get(account, "Archive", "7"); ok || err != nil {
+		t.Errorf("same id, other mailbox: %v, %v", ok, err)
+	}
+	if _, ok, err := s.Get(account+"-none", "INBOX", "7"); ok || err != nil {
+		t.Errorf("account with no index: %v, %v", ok, err)
 	}
 }

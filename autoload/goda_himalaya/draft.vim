@@ -186,6 +186,105 @@ function! s:validate(bufnr, pos) abort
   return 'ok'
 endfunction
 
+" The field line {lnum} of {bufnr} belongs to: 'to', 'cc', 'bcc',
+" 'subject', or 'body' past the rule; '' above the fields (the header
+" line) or when the structure is broken.
+function! s:field_at(bufnr, lnum) abort
+  let pos = s:positions(a:bufnr)
+  if pos is v:null
+    return ''
+  endif
+  let rows = s:rows(pos)
+  if has_key(rows, 'body') && a:lnum >= rows.body
+    return 'body'
+  endif
+  let found = ''
+  let at = 0
+  for field in s:fields
+    let row = get(rows, field, 0)
+    if row > at && row <= a:lnum
+      let [found, at] = [field, row]
+    endif
+  endfor
+  return found
+endfunction
+
+" The address fields, where a recipient is completed.
+let s:address_fields = ['to', 'cc', 'bcc']
+
+" Where the address being typed starts in {input}, the text of line
+" {lnum} before the cursor (a 0-based byte index): past the last comma
+" and the blanks after it. -1 when the cursor is not in an address field
+" of the current buffer, a compose buffer.
+function! s:address_start(lnum, input) abort
+  if &filetype !=# 'goda-himalaya-compose'
+        \ || index(s:address_fields, s:field_at(bufnr('%'), a:lnum)) < 0
+    return -1
+  endif
+  return len(matchstr(a:input, '^\%(.*,\)\=\s*'))
+endfunction
+
+" The addresses in the address fields of the current buffer, a compose
+" buffer, lowercased: every run of address text with an "@" in it, so
+" one's display name and angle brackets are left out.
+function! s:addresses_present() abort
+  let pos = s:positions(bufnr('%'))
+  let rows = pos is v:null ? {} : s:rows(pos)
+  if !has_key(rows, 'to') || !has_key(rows, 'subject')
+    return []
+  endif
+  " The address fields are the lines from To's first to Subject's.
+  let text = tolower(join(getline(rows.to, rows.subject - 1), ','))
+  return filter(split(text, '[[:space:]<>,;:"()[\]]\+'), 'stridx(v:val, "@") >= 0')
+endfunction
+
+" Completion items for a recipient starting with {base}, as Vim's
+" complete-items: goda_himalaya#contacts()'s answer, less the addresses
+" already in the address fields, each {word} the header text, {menu} how
+" often one wrote to it ("sent N") and {info} the address and the counts.
+function! s:address_items(base) abort
+  let found = goda_himalaya#contacts(a:base)
+  let present = s:addresses_present()
+  let items = []
+  for c in get(found, 'contacts', [])
+    if index(present, tolower(c.address)) >= 0
+      continue
+    endif
+    call add(items, #{word: c.word, abbr: c.word,
+          \ menu: c.sentTo > 0 ? 'sent ' . c.sentTo : '',
+          \ info: printf("%s\nwritten to %d, seen %d", c.address, c.sentTo, c.seen),
+          \ dup: 1})
+  endfor
+  return #{items: items, complete: get(found, 'complete', v:true)}
+endfunction
+
+" 'omnifunc' of a compose buffer: completes a recipient in the To, Cc
+" and Bcc fields from the addresses of the full-text index's mail (see
+" goda_himalaya#contacts()); nothing anywhere else.
+function! goda_himalaya#draft#omnifunc(findstart, base) abort
+  if a:findstart
+    " strpart(), not [: col - 2]: at column 1 that index is -1, the whole
+    " line.
+    let start = s:address_start(line('.'), strpart(getline('.'), 0, col('.') - 1))
+    return start < 0 ? -3 : start
+  endif
+  return s:address_items(a:base).items
+endfunction
+
+" The same for a completion plugin: for line {lnum} of the current buffer
+" and {input}, its text before the cursor, a dict {start, items,
+" complete}: {start} the 0-based byte index in {input} the completed
+" text replaces from (-1 when there is nothing to complete there), and
+" {items} and {complete} as s:address_items() has them. goda-cmp's
+" "himalaya" source (ext/source/himalaya) calls this.
+function! goda_himalaya#draft#complete_addresses(lnum, input) abort
+  let start = s:address_start(a:lnum, a:input)
+  if start < 0
+    return #{start: -1, items: [], complete: v:true}
+  endif
+  return extend(#{start: start}, s:address_items(a:input[start :]))
+endfunction
+
 function! s:rows(pos) abort
   let rows = {}
   for [name, p] in items(a:pos)
@@ -474,6 +573,7 @@ function! s:open(account, mode, mailbox, id, method, args) abort
     autocmd! * <buffer>
     autocmd TextChanged,TextChangedI <buffer> call s:check()
   augroup END
+  setlocal omnifunc=goda_himalaya#draft#omnifunc
   setlocal nomodifiable
   call goda_himalaya#header#replace(bufnr, [])
   let job = goda_himalaya#header#begin(bufnr, 'loading...')

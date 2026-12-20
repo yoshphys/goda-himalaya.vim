@@ -110,6 +110,52 @@ func (s *Store) Missing(account, mailbox string, ids []string) ([]string, error)
 	return out, nil
 }
 
+// Get returns message id of mailbox as account's index holds it, and
+// whether it holds it at all. Its Body is what was indexed: at most
+// maxBodyBytes, the text of its HTML when it had no plain text, empty
+// when BodySkipped.
+func (s *Store) Get(account, mailbox, id string) (Doc, bool, error) {
+	idx, release, err := s.acquire(account, false)
+	if err != nil {
+		if errors.Is(err, errNoIndex) {
+			return Doc{}, false, nil
+		}
+		return Doc{}, false, err
+	}
+	defer release()
+	req := bleve.NewSearchRequestOptions(bleve.NewDocIDQuery([]string{docID(mailbox, id)}), 1, 0, false)
+	req.Fields = []string{"*"}
+	res, err := idx.Search(req)
+	if err != nil {
+		return Doc{}, false, err
+	}
+	if len(res.Hits) == 0 {
+		return Doc{}, false, nil
+	}
+	f := res.Hits[0].Fields
+	var attachments []string
+	for _, name := range strings.Split(fieldString(f[fieldAttachments]), "\n") {
+		if name != "" {
+			attachments = append(attachments, name)
+		}
+	}
+	skipped, _ := f[fieldBodySkipped].(bool)
+	return Doc{
+		Account:     account,
+		Mailbox:     mailbox,
+		ID:          id,
+		MessageID:   fieldString(f[fieldMessageID]),
+		Subject:     fieldString(f[fieldSubject]),
+		From:        fieldString(f[fieldFrom]),
+		To:          fieldString(f[fieldTo]),
+		Cc:          fieldString(f[fieldCc]),
+		Date:        fieldString(f[fieldDate]),
+		Attachments: attachments,
+		Body:        fieldString(f[fieldBody]),
+		BodySkipped: skipped,
+	}, true, nil
+}
+
 // Index adds or replaces d.
 func (s *Store) Index(d Doc) error {
 	return s.IndexBatch(d.Account, []Doc{d})
@@ -137,7 +183,11 @@ func (s *Store) IndexBatch(account string, docs []Doc) error {
 			return err
 		}
 	}
-	return idx.Batch(b)
+	if err := idx.Batch(b); err != nil {
+		return err
+	}
+	s.noteContacts(account, docs)
+	return nil
 }
 
 // Delete removes message id, in mailbox, from account's index -- a no-op,

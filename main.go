@@ -59,6 +59,9 @@ type plugin struct {
 	// such account -- exactly the kind of burst a mail provider's own
 	// per-account connection limit exists to reject.
 	indexMailboxSem chan struct{}
+	// roles are the mailbox roles of every listing made, for contacts to
+	// tell sent mailboxes.
+	roles *roleCache
 	// bg is the context background work (full-text indexing) runs under,
 	// outliving any one request; Close cancels it.
 	bg     context.Context
@@ -71,7 +74,8 @@ func newPlugin() plugin {
 	p := plugin{cache: newCache(), bodies: newBodyCache(), fulltext: store, indexed: newIndexQueue(store), cancels: newCancelGroup(),
 		prefetchSem:     make(chan struct{}, prefetchReadConcurrency),
 		prefetchBacklog: make(chan struct{}, prefetchBacklogLimit),
-		indexMailboxSem: make(chan struct{}, indexMailboxConcurrency), bg: bg, stopBg: stop}
+		indexMailboxSem: make(chan struct{}, indexMailboxConcurrency), roles: newRoleCache(),
+		bg: bg, stopBg: stop}
 	go p.warmInboxes()
 	return p
 }
@@ -103,6 +107,7 @@ func (p plugin) warmInboxes() {
 		if err != nil {
 			continue
 		}
+		p.roles.remember(acc.Name, mailboxes)
 		inbox := inboxMailboxName(mailboxes)
 		if inbox == "" {
 			continue
@@ -157,6 +162,8 @@ func (p plugin) Handlers() map[string]sdk.Handler {
 		"fulltextRemove":       sdk.Pure3(p.fulltextRemove),
 		"fulltextReindexMoved": sdk.Pure4(p.fulltextReindexMoved),
 		"fulltextIndexDir":     sdk.Pure1(p.fulltextIndexDir),
+		"fulltextMessage":      sdk.Pure3(p.fulltextMessage),
+		"contacts":             sdk.Pure2(p.contacts),
 		"matchEnvelopes":       sdk.Pure3(p.matchEnvelopes),
 	}
 }
@@ -174,6 +181,7 @@ func (p plugin) mailboxes(ctx context.Context, h sdk.Host, account string) (any,
 	if err != nil {
 		return nil, err
 	}
+	p.roles.remember(account, mailboxes)
 	return sdk.Generic(mailboxes)
 }
 
@@ -208,6 +216,8 @@ func (p plugin) mailboxesAsync(ctx context.Context, h sdk.Host, callback string,
 		result := mailboxesAsyncResult{Mailboxes: mailboxes}
 		if err != nil {
 			result.Error = err.Error()
+		} else {
+			p.roles.remember(account, mailboxes)
 		}
 		h.Notify(p.bg, callback, token, result)
 	}()
@@ -710,6 +720,9 @@ func (p plugin) delete(ctx context.Context, h sdk.Host, account, mailbox string,
 // anything that would touch the index, every time it runs.
 func (p plugin) fulltextIndexDir(dir string) (any, error) {
 	p.fulltext.SetBaseDir(dir)
+	// The addresses are read in now, in the background, so that the
+	// first recipient completed finds them.
+	go p.fulltext.WarmContacts()
 	return true, nil
 }
 

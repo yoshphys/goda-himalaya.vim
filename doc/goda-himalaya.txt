@@ -657,6 +657,28 @@ goda_himalaya#fulltext_coverage()		*goda_himalaya#fulltext_coverage()*
 	oldest/newest indexed.  [] when nothing is indexed, or the index
 	cannot be read.
 
+goda_himalaya#contacts({query} [, {limit}])	*goda_himalaya#contacts()*
+	Addresses of the mail the full-text index holds, for completing a
+	recipient (|goda-himalaya-compose-complete|): at most {limit}
+	(default 50) whose address or name contains {query} (case ignored;
+	every one for ""), best first.  Addresses one has written to --
+	named in To or Cc of a sent mailbox's mail -- come before every
+	other, then the more often and the more recently named; one's own
+	addresses, in From of a sent mailbox, are left out.  A mailbox is
+	a sent one by its role (|goda_himalaya#mailbox_role()|) once its
+	account's mailboxes have been listed, by its name ("Sent...")
+	before.  A dict {contacts, complete}: each of {contacts} a dict
+	{address, name, word, sentTo, seen}, {word} the text for a header
+	("Name <address>", the name quoted when it must be), {sentTo} how
+	many times it was written to and {seen} named otherwise.
+	{complete} is false while some account's addresses are still being
+	read from its index, which starts in the background when the
+	binary does: asking again later may find more.  Counts are not
+	exact: a message indexed again (one read again, say) is counted
+	again, and one deleted stays counted until the binary restarts.
+	{name} is the name the latest message gave the address, "" when
+	none did.
+
 goda_himalaya#fulltext_coverage_summary({coverage})
 				*goda_himalaya#fulltext_coverage_summary()*
 	{coverage} (as |goda_himalaya#fulltext_coverage()| returns it) as
@@ -1563,6 +1585,32 @@ list over several lines; it is indented to line up with the value.
 Addresses are comma-separated; a comma inside a quoted name ("Doe, John"
 <john@example.com>) is kept.
 
+						*goda-himalaya-compose-complete*
+In the To, Cc and Bcc fields, a recipient can be completed from the
+addresses of the mail the full-text index holds
+(|goda_himalaya#contacts()|): 'omnifunc' is set to
+|goda_himalaya#draft#omnifunc()|, so i_CTRL-X_CTRL-O completes the address
+typed after the last comma, matching it anywhere in the address or the
+name.  Addresses one has written to come first, then those that only
+wrote, or were copied; addresses already in a field are left out.  For
+goda-cmp, a source is in this repository's own Go module
+github.com/yoshphys/goda-himalaya.vim/ext: >
+	import "github.com/yoshphys/goda-himalaya.vim/ext/source/himalaya"
+
+	b.AddSource(himalaya.New())
+	b.PatchFiletypes([]string{himalaya.Filetype}, cmp.Config{
+		Sources: []string{"himalaya", "around"},
+		SourceOptions: map[string]cmp.SourceOption{
+			"himalaya": {Matchers: []string{}, Sorters: []string{}},
+		},
+	})
+<
+It completes only in those fields, and asks again on every key typed,
+for everything typed after the last comma.  The addresses come matched
+(anywhere in the address or the name) and ranked already, hence no
+matchers and no sorters for it: one matching the start of the word would
+drop "Alice <alice@example.com>" for "alice@".
+
 An edit that would break this structure -- deleting a field's line, joining
 two fields' lines, or, in "buffer" header mode, editing the header line -- is
 undone at once, with a message, joined to the edit's own undo step.
@@ -1632,6 +1680,26 @@ goda_himalaya#draft#discard_prompt()		*goda_himalaya#draft#discard_prompt()*
 goda_himalaya#draft#actions()			*goda_himalaya#draft#actions()*
 	This buffer's own |goda-himalaya-action| menu items: Send, Save as
 	draft, Discard (via |goda_himalaya#draft#discard_prompt()|).
+
+goda_himalaya#draft#omnifunc({findstart}, {base})
+						*goda_himalaya#draft#omnifunc()*
+	A compose buffer's 'omnifunc' (see
+	|goda-himalaya-compose-complete|): in the To, Cc and Bcc fields,
+	starts after the last comma and the blanks after it, and offers
+	the addresses |goda_himalaya#contacts()| finds for {base}, less
+	those already in one of the three fields, as complete-items:
+	{word} the header text, {menu} "sent N" for an address written to
+	N times, {info} the address and its counts.  Anywhere else, -3
+	(no completion).
+
+goda_himalaya#draft#complete_addresses({lnum}, {input})
+					*goda_himalaya#draft#complete_addresses()*
+	The same for a completion plugin, in the current buffer: for line
+	{lnum} and {input}, its text before the cursor, a dict {start,
+	items, complete}.  {start} is the 0-based byte index in {input}
+	the completion replaces from, -1 off the address fields (or in
+	another buffer); {items} as |goda_himalaya#draft#omnifunc()| gives
+	them; {complete} as |goda_himalaya#contacts()| has it.
 
 ------------------------------------------------------------------------------
 Search query builder				*goda-himalaya-search*
@@ -1930,6 +1998,18 @@ The preview's buffer header (|goda-himalaya-header|) is tagged
 background, the header saying "loading..." meanwhile; an answer for an
 envelope the cursor has since left is dropped, and only a successful fetch
 is cached.
+
+When the full-text index (|goda_himalaya#fulltext_index()|) holds the
+message, its copy is shown while the fetch runs, the tag ending in
+"  [index]", and the fetched message replaces it once it lands, scrolled
+to where the copy was.  The copy
+is what was indexed: the text of the headers above and of the body, cut
+at 256 KiB, the text of the HTML part standing in when there is no plain
+one, attachments by name only; characters the server sent as bytes
+that are not UTF-8 may show as U+FFFD.  Should the fetch fail, the copy
+stays -- or is shown once the index answers, if it had not yet -- the tag
+ending in "  [index] (fetch failed)".  It is never cached, and never
+marks the message seen.
 
 Every function below assumes the list window itself is current when
 called (true for a buffer-local keymap on the list buffer, the only

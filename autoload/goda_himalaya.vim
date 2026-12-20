@@ -1623,11 +1623,19 @@ function! goda_himalaya#fulltext_index(account, mailbox, retry = v:false) abort
         \ a:retry ? v:true : v:false)
 endfunction
 
-" {mailbox}'s current indexing progress: a dict {indexed, running, error}.
-" {indexed} is how many messages the current (or last) pass has indexed
-" so far; himalaya has no cheap way to report a mailbox's total message
-" count upfront, so there is no "out of N" to show alongside it. {error}
-" is why the last pass stopped early, '' if it did not.
+" Addresses of the mail the full-text index holds, for completing a
+" recipient: at most {limit} whose address or name contains {query} (case
+" ignored; every one for ''), best first -- those one has written to (named
+" in To or Cc of a sent mailbox's mail) before the others, then the more
+" often and the more recently named. A dict {contacts, complete}: each of
+" {contacts} a dict {address, name, word, sentTo, seen}, {word} the text
+" for a header ("Name <address>"); {complete} false while some account's
+" addresses are still being read from its index. One's own addresses (in
+" From of a sent mailbox) are left out.
+function! goda_himalaya#contacts(query, limit = 50) abort
+  return s:request(#{contacts: [], complete: v:true}, 'contacts', a:query, a:limit)
+endfunction
+
 " How much of each indexed mailbox the full-text index holds: a list of
 " dicts {account, mailbox, count, done, oldest, newest} (see
 " |goda_himalaya#fulltext_coverage()|), [] when nothing is indexed or the
@@ -1665,6 +1673,11 @@ function! goda_himalaya#fulltext_coverage_summary(coverage) abort
         \ . (empty(since) ? '' : ' (from ' . since . ')')
 endfunction
 
+" {mailbox}'s current indexing progress: a dict {indexed, running, error}.
+" {indexed} is how many messages the current (or last) pass has indexed
+" so far; himalaya has no cheap way to report a mailbox's total message
+" count upfront, so there is no "out of N" to show alongside it. {error}
+" is why the last pass stopped early, '' if it did not.
 function! goda_himalaya#fulltext_status(account, mailbox) abort
   try
     return goda#request('himalaya', 'fulltextStatus', a:account, a:mailbox)
