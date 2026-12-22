@@ -1293,16 +1293,24 @@ function! goda_himalaya#open_in_browser(account, mailbox, id, mark_seen = v:fals
   return v:true
 endfunction
 
-" Opens {path} in the system's own default application for it (a
-" browser for .html), platform-detected: no single shell command does
-" this everywhere. Errors are not surfaced -- same as a stale/missing
-" `xdg-open` elsewhere would leave the user staring at a shell error
-" from inside Vim with no good way to act on it, this just silently
-" leaves the temp file unopened (the path itself is still valid; a
+" Opens {path} in a browser: $BROWSER when it is set (outside Windows),
+" else the system's own default application for it (a browser for .html),
+" platform-detected: no single shell command does this everywhere. On
+" macOS, `open` hands a file to whatever owns its type, never to an http
+" handler, so $BROWSER is the one way to send it somewhere else, such as a
+" terminal browser in a split beside Vim. Errors are not surfaced -- same
+" as a stale/missing `xdg-open` elsewhere would leave the user staring at a
+" shell error from inside Vim with no good way to act on it, this just
+" silently leaves the temp file unopened (the path itself is still valid; a
 " caller could in principle report it, but no caller of this currently
 " has anything to show it in).
 function! s:open_file(path) abort
-  if has('mac')
+  let browser = (has('win32') || has('win64')) ? '' : goda_himalaya#_browser_command(a:path, $BROWSER)
+  if !empty(browser)
+    " In the background, so a browser that stays in the foreground until
+    " it quits does not hold Vim up with it.
+    call system(browser . ' >/dev/null 2>&1 &')
+  elseif has('mac')
     call system('open ' . shellescape(a:path))
   elseif has('win32') || has('win64')
     " `start` treats its first quoted argument as the new window's own
@@ -1313,6 +1321,23 @@ function! s:open_file(path) abort
   else
     call system('xdg-open ' . shellescape(a:path))
   endif
+endfunction
+
+" The shell command {browser} -- a $BROWSER value -- gives for opening
+" {path}, or '' when it names none. As in Python's webbrowser: it is a
+" ':'-separated list, of which this takes the first entry (it cannot tell
+" whether one worked, to go on to the next), and an entry's %s is replaced
+" by the path, which is otherwise appended. Unlike Python's, an entry is a
+" shell command line, so it may carry arguments.
+function! goda_himalaya#_browser_command(path, browser) abort
+  let entry = trim(get(filter(split(a:browser, ':'), {_, v -> v !~# '^\s*$'}), 0, ''))
+  if empty(entry)
+    return ''
+  endif
+  if entry =~# '%s'
+    return substitute(entry, '%s', {-> shellescape(a:path)}, 'g')
+  endif
+  return entry . ' ' . shellescape(a:path)
 endfunction
 
 " Saves message {id}'s own attachments ({attachment_ids}, all of them

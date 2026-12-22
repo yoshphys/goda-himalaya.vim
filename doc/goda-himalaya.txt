@@ -868,9 +868,20 @@ goda_himalaya#html({account}, {mailbox}, {id} [, {mark_seen}])
 goda_himalaya#open_in_browser({account}, {mailbox}, {id} [, {mark_seen}])
 						*goda_himalaya#open_in_browser()*
 	|goda_himalaya#html()|'s own text/html part, written to a throwaway temp
-	file and handed to the system's own browser (`open`/`xdg-open`/
-	`start`, platform-detected) -- this plugin renders no HTML itself.
-	No-op, with a message, if the message has no HTML part.
+	file and handed to the browser $BROWSER names, or else to the system's
+	own (`open`/`xdg-open`/`start`, platform-detected) -- this plugin
+	renders no HTML itself. No-op, with a message, if the message has no
+	HTML part.
+
+	$BROWSER is read as Python's webbrowser reads it: a ':'-separated
+	list (only its first entry is used here), each entry a command whose
+	%s is replaced by the file's path, which is otherwise appended. Here
+	an entry is a shell command line, so it may carry arguments; it runs
+	in the background. Ignored on Windows. On macOS this is the way to
+	send the page anywhere but the default application for .html files,
+	which `open` always uses -- a URL handler never sees a file: >
+		let $BROWSER = 'terminal-browser open %s --split right'
+<
 
 goda_himalaya#open_in_browser_async({account}, {mailbox}, {id}, {Callback}
 	[, {mark_seen}])		*goda_himalaya#open_in_browser_async()*

@@ -3,7 +3,9 @@
 " fetched (autoload/goda_himalaya/preview.vim), and a compose buffer
 " completing recipients (autoload/goda_himalaya/draft.vim) -- and, with
 " the compose buffer, the account picker it is opened from
-" (autoload/goda_himalaya/sender.vim).
+" (autoload/goda_himalaya/sender.vim). Also opening a message's HTML in
+" the browser $BROWSER names (autoload/goda_himalaya.vim), which shares
+" this file's seam.
 "
 "   vim -u NONE -i NONE -N -es -S test/indexed_cases.vim
 "
@@ -423,12 +425,72 @@ endfunction
 
 " --------------------------------------------------------------------------
 
+" --------------------------------------------------------------------------
+" Opening in the browser.
+
+" $BROWSER's first entry is a shell command line: %s takes the path, which
+" is otherwise appended, shell-quoted either way.
+function! s:case_browser_command() abort
+  let path = "/tmp/it's & here.html"
+  let q = shellescape(path)
+  for [browser, want] in [
+        \ ['', ''], [' : ', ''],
+        \ ['tb', 'tb ' . q],
+        \ ['tb open --split right', 'tb open --split right ' . q],
+        \ ['tb open %s --split right', 'tb open ' . q . ' --split right'],
+        \ [':first %s:second', 'first ' . q]]
+    let got = goda_himalaya#_browser_command(path, browser)
+    if got !=# want
+      call s:fail('browser_command', printf('%s: got %s, want %s', string(browser), string(got), string(want)))
+    endif
+  endfor
+endfunction
+
+" Open in browser hands the HTML part's temp file to $BROWSER, with its own
+" arguments, rather than to the system's default application.
+function! s:case_browser_open() abort
+  let dir = tempname()
+  call mkdir(dir, 'p')
+  let script = dir . '/browser'
+  let record = dir . '/args'
+  call writefile(['#!/bin/sh', 'printf "%s\n" "$@" > ' . shellescape(record)], script)
+  call setfperm(script, 'rwx------')
+  let saved = $BROWSER
+  let $BROWSER = script . ' --flag'
+  try
+    let s:answer = #{html: '<p>hello</p>'}
+    if !goda_himalaya#open_in_browser('a', 'INBOX', '7')
+      call s:fail('browser_open', 'open_in_browser returned false')
+      return
+    endif
+    " $BROWSER runs in the background.
+    for _ in range(40)
+      if filereadable(record)
+        break
+      endif
+      sleep 50m
+    endfor
+    let args = filereadable(record) ? readfile(record) : []
+    if len(args) != 2 || args[0] !=# '--flag' || args[1] !~# '\.html$'
+      call s:fail('browser_open', 'browser got ' . string(args))
+      return
+    endif
+    if readfile(args[1]) !=# ['<p>hello</p>']
+      call s:fail('browser_open', 'the file holds ' . string(readfile(args[1])))
+    endif
+  finally
+    let $BROWSER = saved
+    call delete(dir, 'rf')
+  endtry
+endfunction
+
 function! s:main() abort
   let cases = ['preview_index_first', 'preview_index_late', 'preview_index_fetch_failed',
         \ 'preview_index_after_failed_fetch', 'preview_index_keeps_view',
         \ 'preview_index_none', 'compose_complete', 'compose_present',
         \ 'compose_omnifunc_at_column_one', 'sender_picker',
-        \ 'sender_picker_unregistered', 'sender_picker_no_registry']
+        \ 'sender_picker_unregistered', 'sender_picker_no_registry',
+        \ 'browser_command', 'browser_open']
   for name in cases
     try
       call call('s:case_' . name, [])
