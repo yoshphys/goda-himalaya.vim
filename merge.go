@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -76,6 +78,55 @@ type BundleSource struct {
 // own config.toml decide": there is no single himalaya call this
 // value is ever handed to directly).
 const defaultMailboxPageSize = 25
+
+// sourceCallTimeout is how long one himalaya call made for one source of
+// a bundle may take before that source is given up on for the fetch it
+// belongs to (see sourceCall).
+//
+// A bundle's fetch waits for every source of a wave before it moves on,
+// so without a bound of its own one source that never answers -- a
+// server that accepts the connection and then says nothing, typically
+// one down for maintenance -- holds back the rows every other source
+// has already delivered, for as long as himalaya itself takes to give
+// up; and should the whole fetch have a time limit (bundleMore's own
+// {timeout}), that runs out first and throws those rows away with it.
+// Thirty seconds is far longer than a healthy server takes for one page
+// or one search, and well inside the 120 seconds an automatic fetch is
+// given.
+const sourceCallTimeout = 30 * time.Second
+
+// sourceBound is how long one himalaya call for one source may take:
+// sourceCallTimeout, unless a test has set p.sourceTimeout.
+func (p plugin) sourceBound() time.Duration {
+	if p.sourceTimeout > 0 {
+		return p.sourceTimeout
+	}
+	return sourceCallTimeout
+}
+
+// sourceCall runs {call}, one himalaya call for one source of a bundle,
+// bounded to p.sourceBound(): past that its context is cancelled, which
+// kills the himalaya process, and the error says that no answer came in
+// time rather than how the process died. The source then fails the way
+// it does on any other error, alone: the rest of the bundle's sources are
+// unaffected.
+//
+// {ctx} ending for a reason of its own -- the fetch superseded, or its
+// overall time limit passed -- is left as it is: the caller is about to
+// drop the whole answer, not report one source.
+//
+// A function rather than a method because methods cannot have type
+// parameters.
+func sourceCall[T any](ctx context.Context, p plugin, call func(context.Context) (T, error)) (T, error) {
+	bound := p.sourceBound()
+	callCtx, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+	value, err := call(callCtx)
+	if err != nil && ctx.Err() == nil && errors.Is(callCtx.Err(), context.DeadlineExceeded) {
+		err = fmt.Errorf("no answer within %s", bound)
+	}
+	return value, err
+}
 
 // sourceState is mergeSources' own working state for one BundleSource,
 // carried across however many rounds it takes to either confirm this
@@ -397,7 +448,8 @@ func mergeError(states []*sourceState) string {
 // inbox role at all (see genuinelyExhausted for why that distinction
 // matters). A source that already names its own {mailbox} explicitly
 // is left alone (its own {st.mailbox} already holds it, set by
-// mergeSources before this runs).
+// mergeSources before this runs). Each listing is bounded on its own
+// (sourceCall), so an account that never answers fails alone.
 func (p plugin) resolveMailboxes(ctx context.Context, states []*sourceState, limit int) {
 	sem := make(chan struct{}, limit)
 	var wg sync.WaitGroup
@@ -410,7 +462,9 @@ func (p plugin) resolveMailboxes(ctx context.Context, states []*sourceState, lim
 		go func(st *sourceState) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			mailboxes, err := p.client.Mailboxes(ctx, st.src.Account)
+			mailboxes, err := sourceCall(ctx, p, func(ctx context.Context) ([]himalayacli.Mailbox, error) {
+				return p.client.Mailboxes(ctx, st.src.Account)
+			})
 			if err != nil {
 				st.exhausted = true
 				st.failed = true
@@ -439,6 +493,11 @@ func (p plugin) resolveMailboxes(ctx context.Context, states []*sourceState, lim
 // goroutine here only ever touches its own *sourceState, never another
 // one's, so no mutex is needed for that part (p.cache locks itself
 // internally; p.client shells out its own subprocess per call).
+//
+// The wave ends only once every source has answered, so each page is
+// bounded on its own (sourceCall): a source that never answers is given
+// up on, failed like any other that errors, and the others' rows go on
+// to the caller instead of waiting on it.
 func (p plugin) fetchRound1Wave(ctx context.Context, pending []*sourceState, limit int) {
 	sem := make(chan struct{}, limit)
 	var wg sync.WaitGroup
@@ -448,7 +507,9 @@ func (p plugin) fetchRound1Wave(ctx context.Context, pending []*sourceState, lim
 		go func(st *sourceState) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			envelopes, err := p.sourcePage(ctx, st.src, st.mailbox, st.nextPage)
+			envelopes, err := sourceCall(ctx, p, func(ctx context.Context) ([]himalayacli.Envelope, error) {
+				return p.sourcePage(ctx, st.src, st.mailbox, st.nextPage)
+			})
 			if err != nil {
 				st.exhausted = true
 				st.failed = true
@@ -500,7 +561,9 @@ func (p plugin) fetchRound1Wave(ctx context.Context, pending []*sourceState, lim
 //
 // Concurrency-limited the same way fetchRound1Wave is, but across
 // {sources} only -- each one's own full drain runs sequentially within
-// its own goroutine.
+// its own goroutine. Every search of a drain is bounded on its own
+// (sourceCall), for the reason fetchRound1Wave's pages are: one that
+// never answers fails that source's verification, as an error would.
 func (p plugin) verifySources(ctx context.Context, sources []*sourceState, marginThreshold time.Time, limit int) {
 	sem := make(chan struct{}, limit)
 	var wg sync.WaitGroup
@@ -512,7 +575,9 @@ func (p plugin) verifySources(ctx context.Context, sources []*sourceState, margi
 			defer func() { <-sem }()
 			query := boundedQuery(st.src.Query, marginThreshold.Format("2006-01-02"))
 			verified, failed := drainSearch(func(page int) ([]himalayacli.Envelope, error) {
-				return p.client.Search(ctx, st.src.Account, st.mailbox, query, page, st.src.PageSize)
+				return sourceCall(ctx, p, func(ctx context.Context) ([]himalayacli.Envelope, error) {
+					return p.client.Search(ctx, st.src.Account, st.mailbox, query, page, st.src.PageSize)
+				})
 			})
 			if failed {
 				st.failed = true
@@ -756,6 +821,10 @@ func envelopeTime(s string) time.Time {
 // Plain-listing sources have their cached pages dropped first: new mail
 // shifts every page boundary below it, so what is cached for them is
 // exactly what must not be believed here.
+//
+// Every page and every search is bounded on its own (sourceCall), so a
+// source that never answers is named in the third return value like any
+// other that failed, and the others' arrivals are not held back by it.
 func (p plugin) fetchNewSince(ctx context.Context, sources []BundleSource, held [][]string, complete bool, since string, maxPages, limit int) ([]UnifiedEnvelope, []string, []string, string) {
 	if maxPages < 1 {
 		maxPages = 1
@@ -829,7 +898,9 @@ func (p plugin) fetchNewSince(ctx context.Context, sources []BundleSource, held 
 				return
 			}
 			for page := 1; page <= maxPages; page++ {
-				envelopes, err := p.sourcePage(ctx, st.src, st.mailbox, page)
+				envelopes, err := sourceCall(ctx, p, func(ctx context.Context) ([]himalayacli.Envelope, error) {
+					return p.sourcePage(ctx, st.src, st.mailbox, page)
+				})
 				if err != nil {
 					// Everything gathered so far is thrown away with it.
 					// Only page 1 failing leaves nothing behind; a LATER
@@ -969,7 +1040,9 @@ func (p plugin) fetchNewQuery(ctx context.Context, st *sourceState, since string
 	}
 	var lastErr error
 	found, failed, truncated := drainSearchUpTo(func(page int) ([]himalayacli.Envelope, error) {
-		envelopes, err := p.client.Search(ctx, st.src.Account, st.mailbox, query, page, st.src.PageSize)
+		envelopes, err := sourceCall(ctx, p, func(ctx context.Context) ([]himalayacli.Envelope, error) {
+			return p.client.Search(ctx, st.src.Account, st.mailbox, query, page, st.src.PageSize)
+		})
 		lastErr = err
 		return envelopes, err
 	}, maxPages)

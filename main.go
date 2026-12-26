@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"sync"
+	"time"
 
 	"github.com/Shougo/goda.vim/host"
 	"github.com/Shougo/goda.vim/sdk"
@@ -66,6 +67,10 @@ type plugin struct {
 	// outliving any one request; Close cancels it.
 	bg     context.Context
 	stopBg context.CancelFunc
+	// sourceTimeout is how long one himalaya call for one source of a
+	// bundle may take (see sourceCall), 0 for sourceCallTimeout. Set only
+	// by tests, which cannot wait that long.
+	sourceTimeout time.Duration
 }
 
 func newPlugin() plugin {

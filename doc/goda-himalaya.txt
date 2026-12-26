@@ -783,6 +783,14 @@ goda_himalaya#bundle_more({callback}, {token}, {sources}, {pages} [, {refresh} [
 	or whose request errors outright, is left out rather than failing
 	the whole thing.
 
+	Each himalaya call made for one source (a page, a search, a listing
+	of its mailboxes) may take 30 seconds.  One that takes longer is
+	given up on and the source counts as failed for this fetch ("no
+	answer within 30s"), alone: a server that accepts the connection
+	and then never answers does not hold back the rows the other
+	sources have delivered.  The same goes for
+	|goda_himalaya#bundle_new()|.
+
 goda_himalaya#last_request_failed()	*goda_himalaya#last_request_failed()*
 	Whether the synchronous request just made FAILED rather than
 	answering with nothing.  Only meaningful immediately after one: any
