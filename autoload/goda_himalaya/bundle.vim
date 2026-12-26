@@ -85,6 +85,15 @@
 " errored in that same most recent merge, so its rows are missing or cut
 " short; its floor is the newest {at} the view held of it, -1 for "it had
 " none at all", 0 for "unknown": see s:note_missing() and s:arrivals()),
+" b:himalaya_bundle_stalled (the names, "{account}/{mailbox}", of the
+" sources that failed in the answer that last paused load-more: nothing
+" more can load until one of them answers again, or the load-more itself
+" failed -- see s:note_stall()), b:himalaya_bundle_stall_retry_at (the
+" time, as goda_himalaya#backoff#now() tells it, before which no
+" load-more starts; 0 while load-more is not paused),
+" b:himalaya_bundle_stall_delay (how many seconds that pause was, 0 for
+" none yet: the next one is twice as long), b:himalaya_bundle_stall_error
+" (the load-more error said last, so that it is said once),
 " b:himalaya_bundle_request_id
 " (bumped on every list request of any kind, so a stale answer -- one a
 " later request has superseded, or one for a buffer already gone -- can be
@@ -173,6 +182,10 @@ function! goda_himalaya#bundle#open(name, pages = 0) abort
     let b:himalaya_bundle_loading_more = v:false
     let b:himalaya_bundle_exhausted = v:false
     let b:himalaya_bundle_missing = {}
+    let b:himalaya_bundle_stalled = []
+    let b:himalaya_bundle_stall_delay = 0
+    let b:himalaya_bundle_stall_retry_at = 0
+    let b:himalaya_bundle_stall_error = ''
     let b:himalaya_bundle_complete = v:false
     let b:himalaya_bundle_loaded = v:false
     let b:himalaya_bundle_request_id = 0
@@ -297,6 +310,66 @@ function! s:give_back_load_more(bufnr) abort
   endif
 endfunction
 
+" Takes in what {result}, the answer to an open, a refresh or a
+" load-more (goda_himalaya#bundle_more()), says about loading more, and
+" returns whether load-more is paused after it.
+"
+" It is paused when the answer is an error (every source failed, or no
+" answer came in time) or is {stalled}: only sources that failed could
+" give more, so asking again brings in nothing until one of them answers.
+" The pause lasts goda_himalaya#backoff#next() seconds, longer with every
+" such answer in a row; s:maybe_load_more() starts nothing before it is
+" over, and the first load-more after it is the retry. Any other answer
+" lifts the pause.
+"
+" Either way the header's note names the sources that failed in {result}
+" ("unreachable: work/INBOX"), paused or not: their rows are missing from
+" the view, which nothing else on screen says. An error naming none
+" keeps the names already there.
+function! s:note_stall(bufnr, result) abort
+  let names = get(a:result, 'failedNames', [])
+  if type(names) != v:t_list
+    let names = []
+  endif
+  if empty(get(a:result, 'error', '')) && !get(a:result, 'stalled', v:false)
+    call s:clear_stall(a:bufnr)
+    call s:note_unreachable(a:bufnr, names)
+    return v:false
+  endif
+  if empty(names)
+    let names = getbufvar(a:bufnr, 'himalaya_bundle_stalled', [])
+  endif
+  let delay = goda_himalaya#backoff#next(getbufvar(a:bufnr, 'himalaya_bundle_stall_delay', 0))
+  call setbufvar(a:bufnr, 'himalaya_bundle_stalled', copy(names))
+  call setbufvar(a:bufnr, 'himalaya_bundle_stall_delay', delay)
+  call setbufvar(a:bufnr, 'himalaya_bundle_stall_retry_at', goda_himalaya#backoff#now() + delay)
+  call s:note_unreachable(a:bufnr, names)
+  return v:true
+endfunction
+
+" Lifts {bufnr}'s pause on load-more (s:note_stall()), and forgets how
+" long it had grown and the error said for it.
+function! s:clear_stall(bufnr) abort
+  call setbufvar(a:bufnr, 'himalaya_bundle_stalled', [])
+  call setbufvar(a:bufnr, 'himalaya_bundle_stall_delay', 0)
+  call setbufvar(a:bufnr, 'himalaya_bundle_stall_retry_at', 0)
+  call setbufvar(a:bufnr, 'himalaya_bundle_stall_error', '')
+endfunction
+
+" Whether {bufnr}'s load-more is paused right now (s:note_stall()): false
+" again once the pause has run out, so that the next load-more retries.
+function! s:stall_holds(bufnr) abort
+  let retry_at = getbufvar(a:bufnr, 'himalaya_bundle_stall_retry_at', 0)
+  return retry_at > 0 && goda_himalaya#backoff#now() < retry_at
+endfunction
+
+" Says in {bufnr}'s header which sources could not be reached, {names}
+" ("{account}/{mailbox}" each), or takes that away when there is none.
+function! s:note_unreachable(bufnr, names) abort
+  call goda_himalaya#header#note(a:bufnr,
+        \ empty(a:names) ? '' : 'unreachable: ' . join(a:names, ', '))
+endfunction
+
 " Whether the answer to request {request_id} of {bufnr} is still wanted.
 function! s:current_request(bufnr, request_id) abort
   return bufexists(a:bufnr)
@@ -321,6 +394,9 @@ endfunction
 " envelope it was on (by account, mailbox and id) if that is still there.
 " Also clears "exhausted" (see the file header): a refresh may well turn up
 " more than there was, even at the same page count, if new mail arrived.
+" Its answer decides anew whether load-more is paused (s:note_stall()), so
+" this is also how to retry a source that could not be reached without
+" waiting the pause out.
 function! goda_himalaya#bundle#refresh_all() abort
   if &filetype !=# 'goda-himalaya-bundle'
     return
@@ -345,6 +421,11 @@ function! s:refresh_all(bufnr, reset = v:true, auto = v:false, fetching = v:fals
   if a:reset
     call setbufvar(a:bufnr, 'himalaya_page_count',
           \ getbufvar(a:bufnr, 'himalaya_bundle_pages', 1))
+  endif
+  if !a:auto
+    " Asked for by hand: should load-more be paused again after it
+    " (s:note_stall()), the pause starts over from the shortest.
+    call setbufvar(a:bufnr, 'himalaya_bundle_stall_delay', 0)
   endif
   " {complete}: whether the view this replaces holds all its sources have
   " (s:note_missing(), s:arrivals()).
@@ -579,6 +660,14 @@ function! goda_himalaya#bundle#_new_loaded(token, result) abort
   if !empty(unreachable) && get(a:token, 'auto', v:false)
     call s:report(a:token, 'himalaya: ' . unreachable, v:true)
   endif
+  " Every source answered, so whatever paused load-more (s:note_stall())
+  " is over; the load-more s:auto_settled() starts below, or the cursor's
+  " next move, brings back the rows that source was missing. With some
+  " still failing the pause stays as it is, and the header names them.
+  if empty(failed)
+    call s:clear_stall(bufnr)
+  endif
+  call s:note_unreachable(bufnr, failed)
   if get(a:token, 'auto', v:false) && goda_himalaya#auto#user_busy(bufnr)
     call goda_himalaya#auto#put_off(bufnr)
     return
@@ -779,6 +868,9 @@ function! goda_himalaya#bundle#_reload_loaded(token, result) abort
   if !empty(get(a:result, 'error', ''))
     " The rows already drawn stay; only a later refresh can move them on.
     call s:report(a:token, 'himalaya: load failed: ' . a:result.error, v:true)
+    " Before s:auto_settled(), whose load-more would otherwise go straight
+    " back to the sources that have just failed.
+    call s:note_stall(bufnr, a:result)
     call s:auto_settled(a:token, v:false)
     return
   endif
@@ -792,6 +884,9 @@ function! goda_himalaya#bundle#_reload_loaded(token, result) abort
   " merged view (e.g. a handful of unseen messages).
   call setbufvar(bufnr, 'himalaya_bundle_exhausted', get(a:result, 'exhausted', v:false))
   call setbufvar(bufnr, 'himalaya_bundle_loaded', v:true)
+  " A view that only a failed source could add to never starts a
+  " load-more at all, the one s:auto_settled() offers below included.
+  call s:note_stall(bufnr, a:result)
   let failed = get(a:result, 'failed', [])
   let before = getbufvar(bufnr, 'himalaya_envelopes', [])
   let missing = s:note_missing(bufnr, before, failed, get(a:token, 'complete', v:false))
@@ -910,10 +1005,19 @@ endfunction
 " is loaded so far reveals older mail instead of just running out.
 " No-ops before the first load has landed, while any list request is
 " already in flight, or once b:himalaya_bundle_exhausted is known true --
-" until the next goda_himalaya#bundle#refresh_all().
+" until the next goda_himalaya#bundle#refresh_all(). Also while load-more
+" is paused (s:note_stall()): the last answer said only a source that
+" failed could give more, or was itself an error, and the cursor of a
+" short view is always this close to its last row.
+"
+" The fetch is bounded like an automatic one (goda_himalaya#auto#timeout()):
+" nobody is waiting on it, and one that never answered would leave the
+" view "loading more..." for good, which also keeps the automatic fetch
+" off it (goda_himalaya#header#busy()).
 function! s:maybe_load_more() abort
   if b:himalaya_bundle_loading || b:himalaya_bundle_exhausted
         \ || !get(b:, 'himalaya_bundle_loaded', v:false)
+        \ || s:stall_holds(bufnr('%'))
     return
   endif
   let threshold = goda_himalaya#option('bundle_load_more_lines')
@@ -925,7 +1029,8 @@ function! s:maybe_load_more() abort
   let b:himalaya_bundle_loading_more = v:true
   let b:himalaya_page_count += 1
   if !goda_himalaya#bundle_more('goda_himalaya#bundle#_more_loaded', token,
-        \ b:himalaya_bundle_sources, b:himalaya_page_count, v:false, b:himalaya_bundle_page_size)
+        \ b:himalaya_bundle_sources, b:himalaya_page_count, v:false, b:himalaya_bundle_page_size,
+        \ goda_himalaya#auto#timeout())
     " Could not even start (e.g. the RPC call itself failed): undo the
     " bookkeeping above so the next approach to the bottom retries.
     call s:give_back_load_more(bufnr)
@@ -992,24 +1097,48 @@ endfunction
 " {bufnr, requestId}. Discarded as stale (not applied) if a later list
 " request has superseded it. The answer is the whole re-merged view, which
 " replaces the rows (by bufnr, so whether or not a window shows it).
+"
+" An answer that got no further pauses load-more (s:note_stall()) and
+" hands back the page s:maybe_load_more() counted for it, so that the
+" retries of a long outage do not leave the view's fetch depth pages
+" ahead of what it holds: an error always, and a stalled answer unless it
+" still added rows (the healthy sources' last ones), which that page then
+" paid for. An error is said once, not again for every retry that fails
+" the same way.
 function! goda_himalaya#bundle#_more_loaded(token, result) abort
   let bufnr = a:token.bufnr
   if !s:current_request(bufnr, a:token.requestId)
     return
   endif
-  call s:end_list_request(bufnr)
-  if !empty(get(a:result, 'error', ''))
-    echomsg 'himalaya: load more failed: ' . a:result.error
+  let error = get(a:result, 'error', '')
+  if !empty(error)
+    " Before s:end_list_request(), which forgets that this was a
+    " load-more with a page to hand back.
+    call s:give_back_load_more(bufnr)
+    call s:end_list_request(bufnr)
+    let said = getbufvar(bufnr, 'himalaya_bundle_stall_error', '')
+    call s:note_stall(bufnr, a:result)
+    if said !=# error
+      call setbufvar(bufnr, 'himalaya_bundle_stall_error', error)
+      echomsg 'himalaya: load more failed: ' . error
+    endif
     return
   endif
+  let before = getbufvar(bufnr, 'himalaya_envelopes', [])
+  let after = s:without_gone(bufnr, a:result.envelopes)
+  let stalled = s:note_stall(bufnr, a:result)
+  if stalled && len(after) <= len(before)
+    call s:give_back_load_more(bufnr)
+  endif
+  call s:end_list_request(bufnr)
   " See goda_himalaya#bundle_more()'s own doc comment for
   " {exhausted}: the Go side's own authoritative answer for "every
   " source has nothing more".
   call setbufvar(bufnr, 'himalaya_bundle_exhausted', get(a:result, 'exhausted', v:false))
   " Never complete: a view that held all its sources have loads no more.
-  call s:note_missing(bufnr, getbufvar(bufnr, 'himalaya_envelopes', []), get(a:result, 'failed', []), v:false)
+  call s:note_missing(bufnr, before, get(a:result, 'failed', []), v:false)
   call setbufvar(bufnr, 'himalaya_bundle_complete', get(a:result, 'exhausted', v:false))
-  call s:replace_rows(bufnr, s:without_gone(bufnr, a:result.envelopes))
+  call s:replace_rows(bufnr, after)
 endfunction
 
 " goda_himalaya#envelope#jump_unread()/jump_read()'s goda-himalaya-bundle

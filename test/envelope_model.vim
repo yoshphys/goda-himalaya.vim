@@ -261,7 +261,17 @@ function! s:cursor_id() abort
   return idx < 0 ? '' : get(get(b:himalaya_envelopes, idx, {}), 'id', '')
 endfunction
 
+" Time as the list is told it (goda_himalaya#backoff#_set_clock()). The
+" model is about what the list holds, not about when: every approach to
+" the end comes long enough after the last for a load-more held off after
+" failing (autoload/goda_himalaya/backoff.vim) to be let go again, so a
+" 'more' still means a load-more wherever one is due. What holding off
+" does on its own is test/bundle_cases.vim's business.
+let s:now = 100000
+call goda_himalaya#backoff#_set_clock({-> s:now})
+
 function! s:more() abort
+  let s:now += 1000
   call cursor(line('$'), 1)
   call goda_himalaya#envelope#maybe_load_more()
 endfunction

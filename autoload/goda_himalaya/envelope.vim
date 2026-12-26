@@ -41,6 +41,13 @@
 "     here, for s:refresh_search() to re-run instead of fetching a real
 "     "page 1" over it
 "   b:himalaya_loading_more  guards against two concurrent load-mores
+"   b:himalaya_load_more_retry_at  the time (goda_himalaya#backoff#now())
+"     before which no load-more starts, after one that failed; 0 while
+"     none is held off (see s:hold_load_more())
+"   b:himalaya_load_more_delay  how many seconds that wait was, 0 for none
+"     yet: the next one in a row is twice as long
+"   b:himalaya_load_more_error  the load-more error said last, so that it
+"     is said once rather than for every retry failing the same way
 "   b:himalaya_load_more_request_id  bumped (goda_himalaya#envelope#
 "     invalidate_inflight()) on every load-more, and by fetch_new_mail()/
 "     refresh_all()/show_results()/show_results_bufnr()/
@@ -200,6 +207,36 @@ function! s:end_list_request(bufnr) abort
     call goda_himalaya#header#end(a:bufnr, job)
     call setbufvar(a:bufnr, 'himalaya_list_job', 0)
   endif
+endfunction
+
+" Holds {bufnr}'s load-more off for a while after one failed with {error}
+" (the account's server is down, say): goda_himalaya#envelope#
+" maybe_load_more() starts none until goda_himalaya#backoff#next()
+" seconds have passed, longer with every failure in a row, and the first
+" one after that is the retry. Without it the load-more would be asked
+" for again on every cursor movement near the end of the list. Returns
+" whether {error} is new, that is, not the one said last.
+function! s:hold_load_more(bufnr, error) abort
+  let delay = goda_himalaya#backoff#next(getbufvar(a:bufnr, 'himalaya_load_more_delay', 0))
+  call setbufvar(a:bufnr, 'himalaya_load_more_delay', delay)
+  call setbufvar(a:bufnr, 'himalaya_load_more_retry_at', goda_himalaya#backoff#now() + delay)
+  let new = getbufvar(a:bufnr, 'himalaya_load_more_error', '') !=# a:error
+  call setbufvar(a:bufnr, 'himalaya_load_more_error', a:error)
+  return new
+endfunction
+
+" Lets {bufnr}'s load-more start again at once (see s:hold_load_more()):
+" the mailbox has answered, or the user has asked for a refresh.
+function! s:release_load_more(bufnr) abort
+  call setbufvar(a:bufnr, 'himalaya_load_more_delay', 0)
+  call setbufvar(a:bufnr, 'himalaya_load_more_retry_at', 0)
+  call setbufvar(a:bufnr, 'himalaya_load_more_error', '')
+endfunction
+
+" Whether {bufnr}'s load-more is held off right now (s:hold_load_more()).
+function! s:load_more_held(bufnr) abort
+  let retry_at = getbufvar(a:bufnr, 'himalaya_load_more_retry_at', 0)
+  return retry_at > 0 && goda_himalaya#backoff#now() < retry_at
 endfunction
 
 " Whether a list request is running for {bufnr}.
@@ -469,6 +506,9 @@ function! s:new_mail_page(st, rows, error) abort
     call s:refresh_all(bufnr, v:false, get(a:st, 'auto', v:false), v:true)
     return
   endif
+  " The mailbox answered, so a load-more held off after failing may go
+  " again (s:hold_load_more()).
+  call s:release_load_more(bufnr)
   let prepend = []
   call s:extend_unique(prepend, seen, s:without_gone(bufnr, a:st.arrived))
   if !empty(prepend)
@@ -576,6 +616,11 @@ function! s:refresh_all(bufnr, reset = v:true, auto = v:false, fetching = v:fals
     return
   endif
   call goda_himalaya#auto#stamp(a:bufnr)
+  if !a:auto
+    " Asked for by hand: a load-more held off after failing
+    " (s:hold_load_more()) may try again as soon as this is over.
+    call s:release_load_more(a:bufnr)
+  endif
   let loaded = getbufvar(a:bufnr, 'himalaya_loaded', v:false)
   let depth = a:reset ? 1 : s:covered_pages(a:bufnr)
   let label = a:auto ? 'checking mail...' : loaded ? 'refreshing...' : 'loading...'
@@ -614,6 +659,8 @@ function! s:refresh_page(st, rows, error) abort
   endif
   call setbufvar(bufnr, 'himalaya_fetched_pages', a:st.depth)
   call setbufvar(bufnr, 'himalaya_load_shift', 0)
+  " The mailbox answered: see s:new_mail_page().
+  call s:release_load_more(bufnr)
   " A page that came back empty is the end of the mailbox; otherwise there
   " may well be another one past the ones just re-fetched.
   call setbufvar(bufnr, 'himalaya_has_more', !empty(a:rows))
@@ -759,6 +806,7 @@ endfunction
 " lines of the end of what is loaded, saying "loading more..." in the
 " header meanwhile. No-op if there is no more, any list request is already
 " underway (a refresh landing would make this one's window meaningless),
+" the last load-more failed too recently to try again (s:hold_load_more()),
 " or this is not a goda-himalaya-envelope buffer. Meant to be called on
 " CursorMoved (see ftplugin/goda-himalaya-envelope.vim); this is buffer
 " behaviour, not a keymap. See goda_himalaya#envelope#_more_loaded() for
@@ -767,6 +815,7 @@ function! goda_himalaya#envelope#maybe_load_more() abort
   if &filetype !=# 'goda-himalaya-envelope' || !get(b:, 'himalaya_has_more', v:false)
         \ || !get(b:, 'himalaya_loaded', v:false)
         \ || s:list_request_running(bufnr('%'))
+        \ || s:load_more_held(bufnr('%'))
     return
   endif
   if line('$') - line('.') > goda_himalaya#option('envelope_prefetch_margin')
@@ -876,6 +925,9 @@ endfunction
 " buffer -- it works the same whether one is or not. When the window
 " shares no row with this list, so cannot be shown to continue it, the
 " whole list is refreshed instead (s:needs_refresh()).
+"
+" A fetch that failed adds nothing and holds the next load-more off for a
+" while (s:hold_load_more()); one that answered lets it go again.
 function! goda_himalaya#envelope#_more_loaded(token, result) abort
   let bufnr = a:token.bufnr
   if !s:current_request(bufnr, a:token.requestId)
@@ -884,9 +936,14 @@ function! goda_himalaya#envelope#_more_loaded(token, result) abort
   call s:end_list_request(bufnr)
   call setbufvar(bufnr, 'himalaya_loading_more', v:false)
   if !empty(get(a:result, 'error', ''))
-    echomsg 'himalaya: load more failed: ' . a:result.error
+    " Held off for a while rather than asked for again on the cursor's
+    " next move, and said once for as long as it stays the same error.
+    if s:hold_load_more(bufnr, a:result.error)
+      echomsg 'himalaya: load more failed: ' . a:result.error
+    endif
     return
   endif
+  call s:release_load_more(bufnr)
   let rows = a:result.envelopes
   let envelopes = getbufvar(bufnr, 'himalaya_envelopes')
   if empty(envelopes) && empty(rows)

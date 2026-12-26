@@ -754,7 +754,7 @@ goda_himalaya#bundle_more({callback}, {token}, {sources}, {pages} [, {refresh} [
 	asynchronously (via goda.vim's own Notify mechanism, deferred to a
 	timer): {callback}({token}, {result}), {token} never interpreted
 	here, only carried back verbatim, {result} a dict {envelopes,
-	error, exhausted, failed, failedNames}. {failed} lists the index
+	error, exhausted, failed, failedNames, stalled}. {failed} lists the index
 	into {sources} of every source that errored, whose rows {envelopes}
 	lacks or cuts short, and {failedNames} each one's
 	"{account}/{mailbox}", its mailbox resolved. {error} is non-empty
@@ -766,7 +766,12 @@ goda_himalaya#bundle_more({callback}, {token}, {sources}, {pages} [, {refresh} [
 	answer rather than a failure. {exhausted}, true once none of
 	{sources} has anything left to find (see mergeSources, Go side),
 	lets the caller skip even trying another load-more until an
-	explicit reload. {result.envelopes} is a list of dicts {id, subject, from, to,
+	explicit reload. {stalled} is true when asking for more could bring
+	in nothing until a source in {failed} answers again: at least one
+	source failed and every other one has nothing left.  {exhausted}
+	is never true then (the failure may pass), so this is what tells
+	the caller to hold its load-more off for a while rather than ask
+	again at once. {result.envelopes} is a list of dicts {id, subject, from, to,
 	sender, date, flags, account, mailbox} (|goda_himalaya#list()|'s own
 	shape plus {account}/{mailbox}, since a row here may be from any
 	source). A source's {mailbox} empty resolves to that account's own
@@ -1268,6 +1273,15 @@ goda_himalaya#envelope#maybe_load_more()
 	load has not landed yet, or any list request (a refresh, a fetch of
 	new mail, a search, another load-more) is already underway. Called
 	on CursorMoved; not meant to be bound to a key.
+
+	A load-more that fails (the account's server is down, say) is not
+	asked for again on the cursor's next movement: the next one waits 30
+	seconds, then twice as long after each failure in a row, up to 5
+	minutes, and the error is reported once for as long as it stays the
+	same.  Nothing is retried on a timer; the first approach to the end
+	after the wait is the retry.  A load-more, a refresh or a fetch of
+	new mail that the mailbox answers ends the wait, and so does
+	|goda_himalaya#envelope#refresh_all()| by hand, whatever its answer.
 
 goda_himalaya#envelope#maybe_prefetch_body()
 					*goda_himalaya#envelope#maybe_prefetch_body()*
@@ -2134,7 +2148,10 @@ preview, compose, search form, finder list and preview, and every picker
 autoload/goda_himalaya/header.vim: a bold tag saying what the buffer is,
 then, while something runs in the background for that buffer, a dimmed,
 animated " {frame} {label}" status after it (" (+N)" appended when N more
-jobs are running too; the most recent one is the one named).  The whole
+jobs are running too; the most recent one is the one named).  While nothing
+runs, a buffer's note is shown there instead, if it has one
+(|goda_himalaya#header#note()|): a bundle's "unreachable: work/INBOX",
+naming the sources it could not reach.  The whole
 line, including the empty space after the text, has its own background.
 
 Tag per buffer kind ({account} is the account's display_name, see
@@ -2283,7 +2300,15 @@ goda_himalaya#header#draw({bufnr})		*goda_himalaya#header#draw()*
 
 goda_himalaya#header#status({bufnr})		*goda_himalaya#header#status()*
 	What the status after the tag says right now ("{frame} {label}",
-	plus " (+N)"), or '' when nothing runs.
+	plus " (+N)"); when nothing runs, {bufnr}'s note
+	(|goda_himalaya#header#note()|), or '' when it has none.
+
+goda_himalaya#header#note({bufnr}, {text})	*goda_himalaya#header#note()*
+	Sets the note {bufnr}'s header shows after its tag whenever nothing
+	runs for it; '' takes it away.  For something lasting to say about
+	the buffer, where a job's label says what is being done right now:
+	it is not animated, and |goda_himalaya#header#busy()| does not count
+	it.  No-op if {bufnr} does not exist.
 
 goda_himalaya#header#begin({bufnr}, {label})	*goda_himalaya#header#begin()*
 	Starts showing {label} as running for {bufnr}, animated until the id
@@ -2645,8 +2670,10 @@ goda_himalaya#bundle#open({name} [, {pages}])	*goda_himalaya#bundle#open()*
 	automatically, in the background (|goda_himalaya#bundle_more()|,
 	so Vim does not block while it runs) -- scrolling past what is loaded
 	so far reveals older mail instead of running out, without an explicit
-	"load more" action to invoke. Stops retrying once a fetch comes back
-	with nothing new, until the next
+	"load more" action to invoke. A load-more may run for 120 seconds,
+	as an automatic fetch of new mail may; past that it is given up on
+	and counts as failed.  Stops retrying once a
+	fetch comes back with nothing new, until the next
 	|goda_himalaya#bundle#refresh_all()|; also does nothing before the
 	first load has landed, while any list request is already in flight, or
 	if the open/reload itself already came back known-exhausted (every
@@ -2654,6 +2681,29 @@ goda_himalaya#bundle#open({name} [, {pages}])	*goda_himalaya#bundle#open()*
 	view -- e.g. a handful of unseen messages across every account --
 	often does), skipping even the first such automatic fetch outright
 	rather than starting one only to have it come back empty.
+
+						*goda-himalaya-bundle-paused*
+	Load-more is paused while it could not get anywhere: when the last
+	open, refresh or load-more found that only a source it could not
+	reach has more to give (an account whose server is down, say, next
+	to others already loaded to their end), or when a load-more failed
+	outright.  The cursor of a short view is always near its last row,
+	so every cursor movement would otherwise start another round against
+	every server the view reads from.  The pause is 30 seconds, then
+	twice as long after each attempt in a row that got no further, up to
+	5 minutes; nothing is retried on a timer: the first approach to the
+	end after the pause is the retry.  It ends as soon as an open, a
+	refresh, a load-more or a fetch of new mail has every source
+	answering, and |goda_himalaya#bundle#refresh_all()| by hand starts
+	it over from 30 seconds.  A load-more that got no further does not
+	count toward the pages the view holds, and its error is reported
+	once, not for every retry that fails the same way.
+
+	Meanwhile, and whenever the last such answer had a source failing
+	even with load-more going on, the header names the sources that
+	could not be reached after its tag ("unreachable: work/INBOX", see
+	|goda_himalaya#header#note()|): their rows are missing from the
+	view.
 
 	Also warms the message-body cache in the background for every
 	envelope within |goda-himalaya-config-read_prefetch_radius| lines of the
@@ -2713,7 +2763,10 @@ goda_himalaya#bundle#refresh_all()	*goda_himalaya#bundle#refresh_all()*
 	header saying "refreshing...", until the answer lands, which then
 	re-renders with every window's cursor restored onto the envelope
 	(by account, mailbox and id) it is on at that moment, if that is
-	still there.
+	still there.  Also the way to retry a source that could not be
+	reached without waiting for load-more's pause to run out
+	(|goda-himalaya-bundle-paused|): the answer decides anew whether
+	it is paused.
 
 goda_himalaya#bundle#current()			*goda_himalaya#bundle#current()*
 	The envelope (with its own {account}/{mailbox}) under the cursor, or

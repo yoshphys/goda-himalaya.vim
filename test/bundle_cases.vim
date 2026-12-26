@@ -40,9 +40,14 @@ endfunction
 let s:answer = {}
 let s:calls = []
 let s:held = {}
+" The arguments of the last bundleMore asked for.
+let s:more_args = []
 
 function! s:serve(method, args) abort
   call add(s:calls, a:method)
+  if a:method ==# 'bundleMore'
+    let s:more_args = a:args
+  endif
   if a:method ==# 'bundleMore' || a:method ==# 'bundleNew'
     let reply = get(s:answer, a:method, #{envelopes: [], error: ''})
     if get(reply, '_hold', 0)
@@ -50,6 +55,12 @@ function! s:serve(method, args) abort
       return v:true
     endif
     call call(a:args[0], [a:args[1], reply])
+    return v:true
+  elseif a:method ==# 'listMore' && has_key(s:answer, 'listMore')
+    " An envelope list's load-more: {callback, token, account, mailbox,
+    " page, size}, answered with s:answer.listMore. Without one it is
+    " never answered, as before.
+    call call(a:args[0], [a:args[1], s:answer.listMore])
     return v:true
   elseif a:method ==# 'mailboxesAsync'
     " Mailbox roles for the sender column: accepted, never answered, so
@@ -61,13 +72,15 @@ function! s:serve(method, args) abort
     call add(s:calls, a:args[2])
     " An envelope list's own page: s:answer.list, whatever page is asked
     " -- or, with s:answer.lists, its first entry, taken off for each page
-    " asked, and an empty page (the mailbox's end) once none is left.
+    " asked, and an empty page (the mailbox's end) once none is left. With
+    " s:answer.listError the page fails with that instead.
     if a:args[2] ==# 'list' && has_key(s:answer, 'lists')
       let result = empty(s:answer.lists) ? [] : remove(s:answer.lists, 0)
     else
       let result = a:args[2] ==# 'list' ? get(s:answer, 'list', []) : v:true
     endif
-    call call(a:args[0], [a:args[1], #{result: result, error: ''}])
+    let error = a:args[2] ==# 'list' ? get(s:answer, 'listError', '') : ''
+    call call(a:args[0], [a:args[1], #{result: empty(error) ? result : v:null, error: error}])
     return v:true
   endif
   return {}
@@ -1013,18 +1026,395 @@ function! s:case_prefetch() abort
 endfunction
 
 " --------------------------------------------------------------------------
+" Load-more held off (autoload/goda_himalaya/backoff.vim): the clock is
+" s:clock here, so a case moves time on instead of waiting.
+
+let s:clock = 100000
+function! s:tell_time() abort
+  return s:clock
+endfunction
+
+" Opens a view over two sources, a and b, whose first answer is {answer}
+" (bundleMore's, less the fields every answer has). Returns its buffer.
+function! s:open_two(answer) abort
+  let s:cases += 1
+  let name = 'cases' . s:cases
+  call goda_himalaya#config(#{bundles: [#{name: name, sources: [
+        \ #{account: 'a', mailbox: 'INBOX'}, #{account: 'b', mailbox: 'INBOX'}]}]})
+  let s:answer = #{bundleMore: extend(#{error: '', exhausted: v:false, failed: [],
+        \ failedNames: [], stalled: v:false}, a:answer)}
+  let s:calls = []
+  silent call goda_himalaya#bundle#open(name)
+  let s:calls = []
+  return bufnr('%')
+endfunction
+
+" What a merge answers when b cannot be reached and a has no more:
+" {rows} of a, and nothing more to be had until b answers.
+function! s:b_down(rows) abort
+  return #{envelopes: a:rows, error: '', exhausted: v:false, failed: [1],
+        \ failedNames: ['b/INBOX'], stalled: v:true}
+endfunction
+
+" Three rows of a: a view so short that its cursor is always within
+" bundle_load_more_lines of its last row.
+function! s:short_rows() abort
+  return map(range(3, 1, -1), {_, n -> s:envelope('a' . n, 'a', 'INBOX', '2026-01-02T00:00:00Z', n)})
+endfunction
+
+" Takes {bufnr}'s pause on load-more away, as an answer from every source
+" would, for a case to set up what it is about.
+function! s:clear_pause(bufnr) abort
+  call setbufvar(a:bufnr, 'himalaya_bundle_stalled', [])
+  call setbufvar(a:bufnr, 'himalaya_bundle_stall_delay', 0)
+  call setbufvar(a:bufnr, 'himalaya_bundle_stall_retry_at', 0)
+endfunction
+
+" The cursor moving on the last row, which is what asks for a load-more.
+function! s:nudge() abort
+  call cursor(line('$'), 1)
+  doautocmd <nomodeline> CursorMoved
+endfunction
+
+" How many load-mores (or refreshes) of a bundle were asked for since
+" s:calls was last emptied.
+function! s:merges() abort
+  return count(s:calls, 'bundleMore')
+endfunction
+
+" (a) A view stalled from the moment it opens never starts a load-more,
+" however often the cursor moves near its end.
+function! s:case_stall_open() abort
+  let bufnr = s:open_two(s:b_down(s:short_rows()))
+  call s:nudge()
+  call s:nudge()
+  if s:merges() != 0
+    call s:fail('stall_open', printf('%d load-more(s) started on a stalled view', s:merges()))
+  elseif b:himalaya_page_count != 1
+    call s:fail('stall_open', 'page count became ' . b:himalaya_page_count)
+  elseif b:himalaya_bundle_stalled !=# ['b/INBOX']
+    call s:fail('stall_open', 'stalled on ' . string(b:himalaya_bundle_stalled))
+  endif
+  call s:cleanup(bufnr)
+endfunction
+
+" (b) Once the pause has run out, one load-more goes out. Stalled again,
+" it hands its page back and the next pause is twice as long, up to 300s.
+function! s:case_stall_retry() abort
+  let bufnr = s:open_two(s:b_down(s:short_rows()))
+  let s:clock += 29
+  call s:nudge()
+  if s:merges() != 0
+    call s:fail('stall_retry', 'retried 29s into a 30s pause')
+  endif
+  let want = 0
+  for delay in [30, 60, 120, 240, 300, 300]
+    let s:clock = b:himalaya_bundle_stall_retry_at
+    call s:nudge()
+    call s:nudge()
+    let want += 1
+    if s:merges() != want
+      call s:fail('stall_retry', printf('after the %ds pause: %d load-more(s), want %d',
+            \ delay, s:merges(), want))
+    elseif b:himalaya_page_count != 1
+      call s:fail('stall_retry', 'a stalled load-more kept its page: ' . b:himalaya_page_count)
+    elseif b:himalaya_bundle_stall_delay != min([300, 2 * delay])
+      call s:fail('stall_retry', printf('after the %ds pause the next is %ds',
+            \ delay, b:himalaya_bundle_stall_delay))
+    endif
+    let s:clock = b:himalaya_bundle_stall_retry_at - 1
+    call s:nudge()
+    if s:merges() != want
+      call s:fail('stall_retry', printf('retried a second before the pause after %ds ran out', delay))
+    endif
+  endfor
+  call s:cleanup(bufnr)
+endfunction
+
+" (c) A load-more that errors (every source failing, or no answer in
+" time) pauses the same way, hands its page back, and is said once.
+function! s:case_stall_error() abort
+  let bufnr = s:open_two(#{envelopes: s:short_rows()})
+  let s:answer = #{bundleMore: #{envelopes: [], error: 'a/INBOX: down; b/INBOX: down',
+        \ exhausted: v:false, failed: [0, 1], failedNames: ['a/INBOX', 'b/INBOX'], stalled: v:true}}
+  messages clear
+  call s:nudge()
+  call s:nudge()
+  if s:merges() != 1
+    call s:fail('stall_error', printf('%d load-more(s) after an error, want the one', s:merges()))
+  elseif b:himalaya_page_count != 1
+    call s:fail('stall_error', 'a failed load-more kept its page: ' . b:himalaya_page_count)
+  elseif s:ids() !=# ['a3', 'a2', 'a1']
+    call s:fail('stall_error', 'rows became ' . string(s:ids()))
+  endif
+  let s:clock = b:himalaya_bundle_stall_retry_at
+  call s:nudge()
+  let said = filter(split(execute('messages'), "\n"), 'v:val =~# "load more failed"')
+  if s:merges() != 2
+    call s:fail('stall_error', printf('%d load-more(s) once the pause ran out, want 2', s:merges()))
+  elseif b:himalaya_page_count != 1
+    call s:fail('stall_error', 'the retry kept its page: ' . b:himalaya_page_count)
+  elseif len(said) != 1
+    call s:fail('stall_error', printf('the same error was said %d times, want once', len(said)))
+  endif
+  " An error naming no source (no answer in time) keeps the names.
+  let s:answer = #{bundleMore: #{envelopes: [], error: 'no answer within 120s',
+        \ exhausted: v:false, failed: [], failedNames: []}}
+  let s:clock = b:himalaya_bundle_stall_retry_at
+  call s:nudge()
+  let said = filter(split(execute('messages'), "\n"), 'v:val =~# "load more failed"')
+  if len(said) != 2
+    call s:fail('stall_error', printf('a different error: said %d times in all, want 2', len(said)))
+  elseif b:himalaya_bundle_stalled !=# ['a/INBOX', 'b/INBOX']
+    call s:fail('stall_error', 'the names became ' . string(b:himalaya_bundle_stalled))
+  endif
+  call s:cleanup(bufnr)
+endfunction
+
+" (d) A fetch of new mail that every source answers lifts the pause, and
+" the load-more it held off starts; one a source still fails leaves it.
+function! s:case_stall_cleared() abort
+  let bufnr = s:open_two(s:b_down(s:short_rows()))
+  let s:answer = #{bundleNew: #{envelopes: [], error: '', unbounded: [], failed: ['b/INBOX']},
+        \ bundleMore: s:b_down(s:short_rows())}
+  call goda_himalaya#bundle#fetch_new_mail_for(bufnr, #{auto: v:true})
+  if s:merges() != 0 || b:himalaya_bundle_stall_retry_at == 0
+    call s:fail('stall_cleared', printf('b still failing: %d load-more(s), retry at %d',
+          \ s:merges(), b:himalaya_bundle_stall_retry_at))
+  elseif goda_himalaya#header#status(bufnr) !=# 'unreachable: b/INBOX'
+    call s:fail('stall_cleared', 'b still failing, the header says ' . string(goda_himalaya#header#status(bufnr)))
+  endif
+  let b_row = extend(s:envelope('b1', 'b', 'INBOX', '2026-01-01T00:00:00Z', 0), #{source: 1})
+  let s:answer = #{bundleNew: #{envelopes: [], error: '', unbounded: [], failed: []},
+        \ bundleMore: #{envelopes: s:short_rows() + [b_row], error: '', exhausted: v:true,
+        \   failed: [], failedNames: [], stalled: v:false}}
+  call goda_himalaya#bundle#fetch_new_mail_for(bufnr, #{auto: v:true})
+  if s:merges() != 1
+    call s:fail('stall_cleared', printf('b back: %d load-more(s), want the one held off', s:merges()))
+  elseif b:himalaya_bundle_stall_retry_at != 0 || !empty(b:himalaya_bundle_stalled)
+    call s:fail('stall_cleared', 'still paused with every source answering')
+  elseif s:ids() !=# ['a3', 'a2', 'a1', 'b1']
+    call s:fail('stall_cleared', 'rows became ' . string(s:ids()))
+  elseif !empty(goda_himalaya#header#status(bufnr))
+    call s:fail('stall_cleared', 'the header still says ' . string(goda_himalaya#header#status(bufnr)))
+  endif
+  call s:cleanup(bufnr)
+endfunction
+
+" (e) A refresh by hand starts the pause over from the shortest, however
+" long it had grown.
+function! s:case_stall_manual() abort
+  let bufnr = s:open_two(s:b_down(s:short_rows()))
+  for i in range(2)
+    let s:clock = b:himalaya_bundle_stall_retry_at
+    call s:nudge()
+  endfor
+  if b:himalaya_bundle_stall_delay != 120
+    call s:fail('stall_manual', 'the pause had grown to ' . b:himalaya_bundle_stall_delay . 's, want 120')
+  endif
+  silent call goda_himalaya#bundle#refresh_all()
+  if b:himalaya_bundle_stall_delay != 30 || b:himalaya_bundle_stall_retry_at != s:clock + 30
+    call s:fail('stall_manual', printf('after a refresh by hand: %ds, retry in %ds; want 30 and 30',
+          \ b:himalaya_bundle_stall_delay, b:himalaya_bundle_stall_retry_at - s:clock))
+  endif
+  " A refresh that fails outright pauses load-more as well: the rows stay,
+  " and the cursor moving among them asks for nothing.
+  call s:clear_pause(bufnr)
+  let s:answer = #{bundleMore: #{envelopes: [], error: 'a/INBOX: down; b/INBOX: down',
+        \ exhausted: v:false, failed: [0, 1], failedNames: ['a/INBOX', 'b/INBOX'], stalled: v:true}}
+  silent call goda_himalaya#bundle#refresh_all()
+  let s:calls = []
+  call s:nudge()
+  if s:merges() != 0 || b:himalaya_bundle_stall_retry_at != s:clock + 30
+    call s:fail('stall_manual', printf('after a refresh that failed: %d load-more(s), retry in %ds',
+          \ s:merges(), b:himalaya_bundle_stall_retry_at - s:clock))
+  elseif s:ids() !=# ['a3', 'a2', 'a1']
+    call s:fail('stall_manual', 'rows became ' . string(s:ids()))
+  endif
+  call s:cleanup(bufnr)
+endfunction
+
+" (f) A source failing while another still has older mail pauses nothing:
+" every approach to the end loads more, and keeps the page it counted.
+function! s:case_stall_growing() abort
+  let rows = map(range(60, 1, -1), {_, n -> s:envelope('a' . n, 'a', 'INBOX', '2026-01-02T00:00:00Z', n)})
+  let bufnr = s:open_two(#{envelopes: rows[: 19], failed: [1], failedNames: ['b/INBOX']})
+  let s:answer = #{bundleMore: #{envelopes: rows[: 39], error: '', exhausted: v:false,
+        \ failed: [1], failedNames: ['b/INBOX'], stalled: v:false}}
+  call s:nudge()
+  let s:answer.bundleMore.envelopes = rows
+  call s:nudge()
+  if s:merges() != 2
+    call s:fail('stall_growing', printf('%d load-more(s), want 2', s:merges()))
+  elseif b:himalaya_page_count != 3
+    call s:fail('stall_growing', 'page count ' . b:himalaya_page_count . ', want 3')
+  elseif len(s:ids()) != 60
+    call s:fail('stall_growing', len(s:ids()) . ' rows, want 60')
+  elseif b:himalaya_bundle_stall_retry_at != 0
+    call s:fail('stall_growing', 'paused with a source still giving older mail')
+  elseif goda_himalaya#header#status(bufnr) !=# 'unreachable: b/INBOX'
+    call s:fail('stall_growing', 'the header says ' . string(goda_himalaya#header#status(bufnr)))
+  elseif get(s:more_args, 7, 0) != goda_himalaya#auto#timeout()
+    " {callback, token, sources, pages, refresh, limit, page_size, timeout}
+    call s:fail('stall_growing', 'a load-more bounded to ' . string(get(s:more_args, 7, 0)) . 's')
+  endif
+  " The last of a's rows arrive in the answer that says only b could give
+  " more: paused from here on, but that page was used.
+  let last = s:envelope('a0', 'a', 'INBOX', '2026-01-01T00:00:00Z', 0)
+  let s:answer = #{bundleMore: s:b_down(rows + [last])}
+  call s:nudge()
+  call s:nudge()
+  if s:merges() != 3
+    call s:fail('stall_growing', printf('%d load-more(s) in all, want 3', s:merges()))
+  elseif b:himalaya_page_count != 4
+    call s:fail('stall_growing', 'the page that brought rows in was handed back: ' . b:himalaya_page_count)
+  elseif len(s:ids()) != 61
+    call s:fail('stall_growing', len(s:ids()) . ' rows, want 61')
+  endif
+  call s:cleanup(bufnr)
+endfunction
+
+" (g) The header names the sources that could not be reached for as long
+" as that holds, without counting as something running.
+function! s:case_stall_note() abort
+  let bufnr = s:open_two(s:b_down(s:short_rows()))
+  if goda_himalaya#header#status(bufnr) !=# 'unreachable: b/INBOX'
+    call s:fail('stall_note', 'the header says ' . string(goda_himalaya#header#status(bufnr)))
+  elseif goda_himalaya#header#busy(bufnr)
+    call s:fail('stall_note', 'a note counts as something running')
+  elseif goda_himalaya#header#winbar(bufnr) !~# 'GodaHimalayaHeaderStatus# unreachable: b/INBOX '
+    call s:fail('stall_note', 'the bar says ' . string(goda_himalaya#header#winbar(bufnr)))
+  endif
+  " While something runs, that is what the header says.
+  let job = goda_himalaya#header#begin(bufnr, 'working...')
+  if goda_himalaya#header#status(bufnr) !~# 'working\.\.\.$'
+    call s:fail('stall_note', 'with a job running the header says ' . string(goda_himalaya#header#status(bufnr)))
+  endif
+  call goda_himalaya#header#end(bufnr, job)
+  if goda_himalaya#header#status(bufnr) !=# 'unreachable: b/INBOX'
+    call s:fail('stall_note', 'the note did not come back after the job')
+  endif
+  let s:answer = #{bundleMore: #{envelopes: s:short_rows(), error: '', exhausted: v:true,
+        \ failed: [], failedNames: [], stalled: v:false}}
+  silent call goda_himalaya#bundle#refresh_all()
+  if !empty(goda_himalaya#header#status(bufnr))
+    call s:fail('stall_note', 'with every source answering the header says '
+          \ . string(goda_himalaya#header#status(bufnr)))
+  elseif b:himalaya_bundle_stall_retry_at != 0 || !empty(b:himalaya_bundle_stalled)
+    call s:fail('stall_note', 'with every source answering load-more is still paused')
+  endif
+  " A fetch of new mail a source fails names it too, pausing nothing: the
+  " view's rows are still all its sources had.
+  let s:answer = #{bundleNew: #{envelopes: [], error: '', unbounded: [], failed: ['b/INBOX']}}
+  silent call goda_himalaya#bundle#fetch_new_mail()
+  if goda_himalaya#header#status(bufnr) !=# 'unreachable: b/INBOX'
+    call s:fail('stall_note', 'after a fetch b failed the header says '
+          \ . string(goda_himalaya#header#status(bufnr)))
+  elseif b:himalaya_bundle_stall_retry_at != 0
+    call s:fail('stall_note', 'a fetch of new mail paused load-more')
+  endif
+  call s:cleanup(bufnr)
+endfunction
+
+" An envelope list's load-more that fails is held off the same way: not
+" asked for again on every cursor movement, said once, and let go by an
+" answer or by a refresh by hand.
+function! s:case_envelope_hold() abort
+  let rows = map(range(30, 1, -1), {_, n -> s:envelope('o' . n, 'a', 'INBOX', '2026-01-02T00:00', n)})
+  let s:answer = #{list: rows}
+  silent call goda_himalaya#envelope#open('a', 'HOLD')
+  let bufnr = bufnr('%')
+  let s:calls = []
+  let s:answer.listMore = #{envelopes: [], error: 'connection refused'}
+  messages clear
+  call s:nudge()
+  call s:nudge()
+  if count(s:calls, 'listMore') != 1
+    call s:fail('envelope_hold', printf('%d load-more(s) after an error, want the one', count(s:calls, 'listMore')))
+  endif
+  let s:clock += 29
+  call s:nudge()
+  if count(s:calls, 'listMore') != 1
+    call s:fail('envelope_hold', 'retried 29s into a 30s wait')
+  endif
+  let s:clock += 1
+  call s:nudge()
+  call s:nudge()
+  let said = filter(split(execute('messages'), "\n"), 'v:val =~# "load more failed"')
+  if count(s:calls, 'listMore') != 2
+    call s:fail('envelope_hold', printf('%d load-more(s) once the wait ran out, want 2', count(s:calls, 'listMore')))
+  elseif len(said) != 1
+    call s:fail('envelope_hold', printf('the same error was said %d times, want once', len(said)))
+  elseif b:himalaya_load_more_delay != 60
+    call s:fail('envelope_hold', 'the second wait is ' . b:himalaya_load_more_delay . 's, want 60')
+  endif
+  " An answer lets it go again, and the next failure waits 30s anew.
+  let s:clock += 60
+  let s:answer.listMore = #{envelopes: [rows[-1], s:envelope('m1', 'a', 'INBOX', '2026-01-01T00:00', 0)]
+        \ + map(range(40), {_, n -> s:envelope('p' . n, 'a', 'INBOX', '2026-01-01T00:00', 0)}), error: ''}
+  call s:nudge()
+  if count(s:calls, 'listMore') != 3 || index(map(copy(b:himalaya_envelopes), 'v:val.id'), 'm1') < 0
+    call s:fail('envelope_hold', 'the retry that answered added nothing')
+  elseif b:himalaya_load_more_retry_at != 0 || b:himalaya_load_more_delay != 0
+    call s:fail('envelope_hold', 'still held off after an answer')
+  endif
+  " So does a fetch of new mail the mailbox answers.
+  let s:answer.listMore = #{envelopes: [], error: 'connection refused'}
+  call setbufvar(bufnr, 'himalaya_has_more', v:true)
+  call s:nudge()
+  if b:himalaya_load_more_retry_at != s:clock + 30
+    call s:fail('envelope_hold', 'a failure after an answer waits ' . (b:himalaya_load_more_retry_at - s:clock) . 's, want 30')
+  endif
+  let s:answer.list = [s:envelope('n1', 'a', 'INBOX', '2026-01-03T00:00', 99)] + rows
+  silent call goda_himalaya#envelope#fetch_new_mail_for(bufnr)
+  if b:himalaya_load_more_retry_at != 0
+    call s:fail('envelope_hold', 'still held off after the mailbox answered a fetch of new mail')
+  endif
+  " A refresh by hand lets it go too, even one that fails: the user
+  " asked, and the next load-more is the retry they are after.
+  call s:nudge()
+  if b:himalaya_load_more_retry_at == 0
+    call s:fail('envelope_hold', 'a failure after the fetch did not hold load-more off')
+  endif
+  let s:answer.listError = 'connection refused'
+  silent call goda_himalaya#envelope#refresh_all()
+  if b:himalaya_load_more_retry_at != 0
+    call s:fail('envelope_hold', 'still held off after a refresh by hand')
+  endif
+  " A refresh that answers lets it go whoever asked: here the automatic
+  " fetch falling back to one.
+  call s:nudge()
+  if b:himalaya_load_more_retry_at == 0
+    call s:fail('envelope_hold', 'a failure after the refresh did not hold load-more off')
+  endif
+  unlet s:answer.listError
+  unlet s:answer.listMore
+  let s:answer.lists = [[s:envelope('x1', 'a', 'INBOX', '2026-01-04T00:00', 100)], rows]
+  call goda_himalaya#config(#{fetch_new_mail_max_pages: 1})
+  call goda_himalaya#envelope#fetch_new_mail_for(bufnr, #{auto: v:true})
+  call goda_himalaya#config(#{fetch_new_mail_max_pages: 10})
+  if b:himalaya_load_more_retry_at != 0
+    call s:fail('envelope_hold', 'still held off after the mailbox answered a refresh')
+  endif
+  call s:cleanup(bufnr)
+endfunction
+
+" --------------------------------------------------------------------------
 
 function! s:main() abort
   " Ex mode is never Normal mode: what the user is doing is not looked at.
   call goda_himalaya#auto#_set_check_user(v:false)
-  for name in ['order', 'cursor', 'failed', 'unbounded', 'hidden', 'gone', 'auto', 'heartbeat', 'watchdog', 'prepend', 'put_off', 'prefetch', 'refetch', 'refetch_edges', 'refetch_quiet', 'refetch_whole', 'envelope_refetch']
+  " Nor is the real time: a load-more held off is waited out by s:clock.
+  call goda_himalaya#backoff#_set_clock(function('s:tell_time'))
+  for name in ['order', 'cursor', 'failed', 'unbounded', 'hidden', 'gone', 'auto', 'heartbeat', 'watchdog', 'prepend', 'put_off', 'prefetch', 'refetch', 'refetch_edges', 'refetch_quiet', 'refetch_whole', 'envelope_refetch',
+        \ 'stall_open', 'stall_retry', 'stall_error', 'stall_cleared', 'stall_manual', 'stall_growing', 'stall_note', 'envelope_hold']
     try
       call call('s:case_' . name, [])
     catch
       call s:fail(name, 'EXCEPTION ' . v:exception . ' at ' . v:throwpoint)
     endtry
   endfor
-  call add(s:out, printf('17 cases, %d failed', s:failed))
+  call add(s:out, printf('25 cases, %d failed', s:failed))
   call writefile(s:out, $GH_CASES_OUT ==# '' ? '/dev/stdout' : $GH_CASES_OUT)
   return s:failed
 endfunction

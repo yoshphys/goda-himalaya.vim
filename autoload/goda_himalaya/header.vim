@@ -1,7 +1,8 @@
 " The header every buffer of this plugin carries: a tag saying what the
 " buffer is (" work/INBOX ", " Account picker ", ...), then, while something
 " runs in the background for that buffer, an animated " {frame} {label}"
-" after it.
+" after it -- or, while nothing does, the buffer's note if it has one
+" (goda_himalaya#header#note(): " unreachable: work/INBOX ").
 "
 " Where it is drawn is goda_himalaya#config()'s header, read once, the first time
 " any header is drawn:
@@ -229,11 +230,26 @@ function! goda_himalaya#header#draw(bufnr) abort
   call s:draw_status(a:bufnr)
 endfunction
 
-" What the status after the tag says right now: '' when nothing runs.
+" Sets the note {bufnr}'s header shows after its tag whenever nothing runs
+" for it ('' takes it away): something lasting to say about the buffer,
+" such as which of a list's sources could not be reached, where a job's
+" label says what is being done right now. It is not a job: it does not
+" animate, and goda_himalaya#header#busy() does not count it.
+function! goda_himalaya#header#note(bufnr, text) abort
+  if !bufexists(a:bufnr) || getbufvar(a:bufnr, 'himalaya_header_note', '') ==# a:text
+    return
+  endif
+  call setbufvar(a:bufnr, 'himalaya_header_note', a:text)
+  call s:ensure_defined()
+  call s:draw_status(a:bufnr)
+endfunction
+
+" What the status after the tag says right now: the job running, or else
+" the buffer's note (goda_himalaya#header#note()); '' with neither.
 function! goda_himalaya#header#status(bufnr) abort
   let jobs = get(s:jobs, a:bufnr, [])
   if empty(jobs)
-    return ''
+    return getbufvar(a:bufnr, 'himalaya_header_note', '')
   endif
   " The most recent job speaks for the rest; how many more there are is
   " still worth knowing, since each of them updates the list when it lands.

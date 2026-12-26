@@ -1,8 +1,11 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
@@ -252,6 +255,185 @@ func TestGenuinelyExhaustedFalseWhenAnySourceFailedEvenIfAllExhausted(t *testing
 func TestGenuinelyExhaustedTrueForEmptyStates(t *testing.T) {
 	if !genuinelyExhausted(nil) {
 		t.Error("no sources at all: vacuously true (nothing left unexhausted)")
+	}
+}
+
+// stalledOnFailed is what stops a load-more that only a failed source
+// could answer from being asked for again and again: every case that
+// separates it from genuinelyExhausted.
+func TestStalledOnFailed(t *testing.T) {
+	cases := []struct {
+		name      string
+		states    []*sourceState
+		truncated bool
+		want      bool
+	}{
+		{"one failed, the healthy one exhausted",
+			[]*sourceState{{exhausted: true, failed: true}, {exhausted: true}}, false, true},
+		{"one failed, the healthy one with more to give",
+			[]*sourceState{{exhausted: true, failed: true}, {exhausted: false}}, false, false},
+		{"none failed, all exhausted",
+			[]*sourceState{{exhausted: true}, {exhausted: true}}, false, false},
+		{"none failed, one with more to give",
+			[]*sourceState{{exhausted: true}, {exhausted: false}}, false, false},
+		{"every one failed",
+			[]*sourceState{{exhausted: true, failed: true}, {exhausted: true, failed: true}}, false, true},
+		{"failed while verifying, so not exhausted, the other exhausted",
+			[]*sourceState{{failed: true}, {exhausted: true}}, false, true},
+		{"one failed and the rest exhausted, but rows were cut off",
+			[]*sourceState{{exhausted: true, failed: true}, {exhausted: true}}, true, false},
+		{"no sources", nil, false, false},
+	}
+	for _, c := range cases {
+		if got := stalledOnFailed(c.states, c.truncated); got != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// newMergePlugin builds a plugin whose himalaya is a shell script
+// answering `envelope list` and `envelope search` alike out of
+// per-(account,page) JSON files written by the test,
+// "<account>-<page>.json", an empty list for anything missing -- and
+// failing outright (exit 1) for every account in {down}. Enough to drive
+// mergeSources end to end.
+func newMergePlugin(t *testing.T, pages map[string]string, down ...string) plugin {
+	t.Helper()
+	dir := t.TempDir()
+	for name, body := range pages {
+		if err := os.WriteFile(filepath.Join(dir, name+".json"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, account := range down {
+		if err := os.WriteFile(filepath.Join(dir, account+".down"), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script := filepath.Join(dir, "fake-himalaya.sh")
+	body := `#!/bin/sh
+account=none
+page=1
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --account=*) account=${1#--account=}; shift ;;
+    --account) account=$2; shift 2 ;;
+    --page=*) page=${1#--page=}; shift ;;
+    --page) page=$2; shift 2 ;;
+    *) shift ;;
+  esac
+done
+if [ -f "` + dir + `/$account.down" ]; then echo 'connection refused' >&2; exit 1; fi
+f="` + dir + `/$account-$page.json"
+if [ -f "$f" ]; then cat "$f"; else echo '{"envelopes":[]}'; fi
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return plugin{client: himalayacli.Client{Bin: script}, cache: newCache()}
+}
+
+// The incident stalledOnFailed exists for, end to end: a short view over
+// two query sources, one of them unreachable. The reachable one's rows
+// arrive, the other is named as failed, the view is not exhausted (the
+// failure may pass) -- and it is stalled, since no load-more can add to it
+// until then.
+func TestMergeSourcesStalledWhenOnlyAFailedSourceCouldGiveMore(t *testing.T) {
+	p := newMergePlugin(t, map[string]string{
+		"up-1": `{"envelopes":[` + walkEnv("u1", "2026-01-02T03:00:00+09:00") + `]}`,
+	}, "dead")
+	src := []BundleSource{
+		{Account: "dead", Mailbox: "INBOX", Query: "flag flagged"},
+		{Account: "up", Mailbox: "INBOX", Query: "flag flagged"},
+	}
+	got, exhausted, failed, names, errMsg, stalled := p.mergeSources(context.Background(), src, 1, 25, false, 2)
+	if ids := walkIDs(got); !reflect.DeepEqual(ids, []string{"u1"}) {
+		t.Errorf("rows: got %v, want [u1]", ids)
+	}
+	if exhausted {
+		t.Error("exhausted: a failed source must leave it false")
+	}
+	if !reflect.DeepEqual(failed, []int{0}) || !reflect.DeepEqual(names, []string{"dead/INBOX"}) {
+		t.Errorf("failed: got %v %v, want [0] [dead/INBOX]", failed, names)
+	}
+	if errMsg != "" {
+		t.Errorf("error: got %q, want none (one source answered)", errMsg)
+	}
+	if !stalled {
+		t.Error("stalled: want true, only the failed source could give more")
+	}
+}
+
+// What mergeSources says of the view reaches Vim in bundleMore's answer,
+// under the name the Vim side reads ("stalled").
+func TestBundleMoreAnswersStalled(t *testing.T) {
+	p := newMergePlugin(t, map[string]string{
+		"up-1": `{"envelopes":[` + walkEnv("u1", "2026-01-02T03:00:00+09:00") + `]}`,
+	}, "dead")
+	p.bg = context.Background()
+	p.cancels = newCancelGroup()
+	h := notifyHost{got: make(chan []any, 1)}
+	sources := []any{
+		map[string]any{"account": "dead", "mailbox": "INBOX", "query": "flag flagged"},
+		map[string]any{"account": "up", "mailbox": "INBOX", "query": "flag flagged"},
+	}
+	if _, err := p.bundleMore(context.Background(), h, []any{"Cb", "tok", sources, 1}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case call := <-h.got:
+		res := call[2].(bundleMoreResult)
+		if !res.Stalled || res.Exhausted || len(res.Envelopes) != 1 {
+			t.Errorf("got %+v, want one row, stalled, not exhausted", res)
+		}
+		raw, err := json.Marshal(res)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(raw), `"stalled":true`) {
+			t.Errorf("encoded as %s, want \"stalled\":true in it", raw)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no notification")
+	}
+}
+
+// With every source answering, nothing is stalled, whether the view holds
+// all there is (exhausted) or was cut at its target (more to load).
+func TestMergeSourcesNotStalledWithoutAFailure(t *testing.T) {
+	p := newMergePlugin(t, map[string]string{
+		"up-1": `{"envelopes":[` + walkEnv("u2", "2026-01-02T03:00:00+09:00") + `,` +
+			walkEnv("u1", "2026-01-02T02:00:00+09:00") + `]}`,
+	})
+	src := []BundleSource{{Account: "up", Mailbox: "INBOX", Query: "flag flagged"}}
+	_, exhausted, _, _, _, stalled := p.mergeSources(context.Background(), src, 1, 25, false, 1)
+	if !exhausted || stalled {
+		t.Errorf("all of it held: got exhausted %v stalled %v, want true false", exhausted, stalled)
+	}
+	got, exhausted, _, _, _, stalled := p.mergeSources(context.Background(), src, 1, 1, false, 1)
+	if len(got) != 1 || exhausted || stalled {
+		t.Errorf("cut at one row: got %d rows, exhausted %v stalled %v, want 1 false false",
+			len(got), exhausted, stalled)
+	}
+}
+
+// A failed source next to one that still has older mail does not stall
+// the view: the next load-more has something to fetch.
+func TestMergeSourcesNotStalledWhileAHealthySourceHasMore(t *testing.T) {
+	p := newMergePlugin(t, map[string]string{
+		"up-1": `{"envelopes":[` + walkEnv("u2", "2026-01-02T03:00:00+09:00") + `,` +
+			walkEnv("u1", "2026-01-02T02:00:00+09:00") + `]}`,
+	}, "dead")
+	src := []BundleSource{
+		{Account: "dead", Mailbox: "INBOX", Query: "flag flagged"},
+		{Account: "up", Mailbox: "INBOX", Query: "flag flagged"},
+	}
+	// A target of exactly what its first page holds: nothing is cut off,
+	// and it has not been asked for the page that would show it has no more.
+	got, exhausted, failed, _, _, stalled := p.mergeSources(context.Background(), src, 1, 2, false, 2)
+	if len(got) != 2 || exhausted || len(failed) != 1 || stalled {
+		t.Errorf("got %d rows, exhausted %v, failed %v, stalled %v; want 2 false [0] false",
+			len(got), exhausted, failed, stalled)
 	}
 }
 

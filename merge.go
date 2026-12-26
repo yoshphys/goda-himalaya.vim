@@ -199,7 +199,12 @@ type sourceState struct {
 // for any of them -- the one case worth telling the caller about
 // explicitly, rather than letting it render as an unexplained empty
 // list.
-func (p plugin) mergeSources(ctx context.Context, sources []BundleSource, pages int, pageSize int, refresh bool, limit int) ([]UnifiedEnvelope, bool, []int, []string, string) {
+//
+// The sixth return value (see stalledOnFailed) is true when a bigger
+// {pages} could bring in nothing more until a failed source answers
+// again: the caller's load-more is then pointless for now, though not
+// for good, which is what the second return value alone cannot say.
+func (p plugin) mergeSources(ctx context.Context, sources []BundleSource, pages int, pageSize int, refresh bool, limit int) ([]UnifiedEnvelope, bool, []int, []string, string, bool) {
 	if pages < 1 {
 		pages = 1
 	}
@@ -245,7 +250,7 @@ func (p plugin) mergeSources(ctx context.Context, sources []BundleSource, pages 
 		// left to verify.
 		sort.Stable(newByDateDesc(all))
 		failed, names := failedSources(states)
-		return all, genuinelyExhausted(states), failed, names, mergeError(states)
+		return all, genuinelyExhausted(states), failed, names, mergeError(states), stalledOnFailed(states, false)
 	}
 
 	marginThreshold := threshold.AddDate(0, 0, -1)
@@ -259,7 +264,8 @@ func (p plugin) mergeSources(ctx context.Context, sources []BundleSource, pages 
 
 	final := collectItems(states)
 	sort.Stable(newByDateDesc(final))
-	if len(final) > target {
+	truncated := len(final) > target
+	if truncated {
 		final = final[:target]
 	}
 	// genuinelyExhausted(states) here is rarely true in practice (as
@@ -278,7 +284,7 @@ func (p plugin) mergeSources(ctx context.Context, sources []BundleSource, pages 
 	// not actually exhausted from the caller's point of view, even if
 	// sourceState itself thinks it is.
 	failed, names := failedSources(states)
-	return final, genuinelyExhausted(states), failed, names, mergeError(states)
+	return final, genuinelyExhausted(states), failed, names, mergeError(states), stalledOnFailed(states, truncated)
 }
 
 // name is {st}'s "{account}/{mailbox}" for messages, its mailbox as
@@ -319,6 +325,33 @@ func genuinelyExhausted(states []*sourceState) bool {
 		}
 	}
 	return true
+}
+
+// stalledOnFailed reports whether asking for more could bring in nothing
+// until a source that failed answers again: at least one of {states} is
+// {failed}, every one that is not is {exhausted}, and nothing was cut
+// off the merged result ({truncated}: rows past the target are still to
+// be shown, so a bigger target does bring in more). A healthy source
+// with more to give makes this false however many others failed: the
+// caller's next load-more still has older mail to fetch from it.
+//
+// Not the same as genuinelyExhausted, which a failed source always makes
+// false: that one says "there is nothing more, for good", this one
+// "there is nothing more to be had right now". False when no source
+// failed, where genuinelyExhausted alone is the answer.
+func stalledOnFailed(states []*sourceState, truncated bool) bool {
+	if truncated {
+		return false
+	}
+	anyFailed := false
+	for _, st := range states {
+		if st.failed {
+			anyFailed = true
+		} else if !st.exhausted {
+			return false
+		}
+	}
+	return anyFailed
 }
 
 // mergeError reports what to put in bundleMoreResult's own

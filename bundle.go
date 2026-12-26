@@ -32,13 +32,19 @@ func bundleSourcesKey(sources []BundleSource) string {
 // load-more for this view until its next full reload. Failed and
 // FailedNames are mergeSources' own third and fourth return values: every
 // source that errored, whose rows Envelopes lacks or cuts short, by index
-// and by name (spelled as bundleNewResult's own Failed is).
+// and by name (spelled as bundleNewResult's own Failed is). Stalled is
+// mergeSources' own sixth return value: true when a load-more could bring
+// in nothing until one of those failed sources answers again, so the Vim
+// side holds its load-more off for a while instead of asking again on
+// every cursor movement. Unlike Exhausted it does not last: the next
+// answer that has it false lifts it.
 type bundleMoreResult struct {
 	Envelopes   []UnifiedEnvelope `json:"envelopes"`
 	Error       string            `json:"error"`
 	Exhausted   bool              `json:"exhausted"`
 	Failed      []int             `json:"failed"`
 	FailedNames []string          `json:"failedNames"`
+	Stalled     bool              `json:"stalled"`
 }
 
 // timedOutMoreResult is bundleMore's answer for a fetch that ran out of
@@ -101,12 +107,12 @@ func (p plugin) bundleMore(ctx context.Context, h sdk.Host, params []any) (any, 
 		// being superseded is not.
 		runCtx, cancel := withTimeout(reqCtx, timeout)
 		defer cancel()
-		envelopes, exhausted, failed, failedNames, errMsg := p.mergeSources(runCtx, sources, pages, pageSize, refresh, limit)
+		envelopes, exhausted, failed, failedNames, errMsg, stalled := p.mergeSources(runCtx, sources, pages, pageSize, refresh, limit)
 		if reqCtx.Err() != nil {
 			return // superseded; Vim has already moved on
 		}
 		result := bundleMoreResult{Envelopes: envelopes, Error: errMsg, Exhausted: exhausted,
-			Failed: failed, FailedNames: failedNames}
+			Failed: failed, FailedNames: failedNames, Stalled: stalled}
 		if timedOut(runCtx) {
 			result = timedOutMoreResult(timeout)
 		}
