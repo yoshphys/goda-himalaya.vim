@@ -452,12 +452,14 @@ function! s:render_line(envelope) abort
         \ a:envelope.sender, a:envelope.subject)
 endfunction
 
-" Where {envelope} is: its account, and its mailbox too unless that is
-" the inbox -- a global search reaches every indexed mailbox.
+" Where {envelope} is: its account, by its label
+" (goda_himalaya#account_label(), as a bundle's account column shows it),
+" and its mailbox too unless that is the inbox -- a global search reaches
+" every indexed mailbox.
 function! s:place(envelope) abort
+  let account = goda_himalaya#account_label(a:envelope.account)
   let mailbox = get(a:envelope, 'mailbox', '')
-  return empty(mailbox) || mailbox ==? 'INBOX'
-        \ ? a:envelope.account : a:envelope.account . '/' . mailbox
+  return empty(mailbox) || mailbox ==? 'INBOX' ? account : account . '/' . mailbox
 endfunction
 
 " Highlights (GodaHimalayaFinderMatch) each envelope's subjectMatch/

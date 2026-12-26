@@ -3231,8 +3231,9 @@ Two search modes, toggled with goda_himalaya#finder#toggle_global():
 				are unknowable from the index alone and show
 				as "?" rather than a guessed seen/unseen.
 
-Each row shows where the message is: its account, and its mailbox too
-unless that is the inbox.  The list's header also says how far the
+Each row shows where the message is: its account, by its display_name
+(|goda_himalaya#account_label()|), and its mailbox too unless that is the
+inbox.  The list's header also says how far the
 index reaches: "[index: 3 mailboxes]", or, while some are indexed only
 part way, "[index: 3 mailboxes, 1 partial (from 2024-03-02)]" -- the
 date the least covered of those reaches back to, before which a body

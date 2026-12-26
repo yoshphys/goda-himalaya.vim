@@ -484,13 +484,37 @@ function! s:case_browser_open() abort
   endtry
 endfunction
 
+" --------------------------------------------------------------------------
+" The finder's rows.
+
+" A row names its account by its display_name, and its mailbox unless that
+" is the inbox; an unregistered account by its name.
+function! s:case_finder_row_label() abort
+  call goda_himalaya#config(#{accounts: [#{name: 'work', display_name: 'Work Mail'}]})
+  try
+    runtime autoload/goda_himalaya/finder.vim
+    let sid = getscriptinfo(#{name: 'autoload/goda_himalaya/finder.vim'})[0].sid
+    let Render = function('<SNR>' . sid . '_render_line')
+    let row = #{date: '2026-12-14T10:00', sender: 'Alice', subject: 'Budget', flags: ['seen']}
+    for [account, mailbox, want] in [['work', 'INBOX', 'Work Mail '],
+          \ ['work', 'Archive', 'Work Mail/Archive '], ['home', 'INBOX', 'home ']]
+      let line = Render(extend(#{account: account, mailbox: mailbox}, row))
+      if stridx(line, '    ' . want) !=# 0
+        call s:fail('finder_row_label', string([account, mailbox]) . ': ' . string(line))
+      endif
+    endfor
+  finally
+    call goda_himalaya#config(#{accounts: []})
+  endtry
+endfunction
+
 function! s:main() abort
   let cases = ['preview_index_first', 'preview_index_late', 'preview_index_fetch_failed',
         \ 'preview_index_after_failed_fetch', 'preview_index_keeps_view',
         \ 'preview_index_none', 'compose_complete', 'compose_present',
         \ 'compose_omnifunc_at_column_one', 'sender_picker',
         \ 'sender_picker_unregistered', 'sender_picker_no_registry',
-        \ 'browser_command', 'browser_open']
+        \ 'browser_command', 'browser_open', 'finder_row_label']
   for name in cases
     try
       call call('s:case_' . name, [])
