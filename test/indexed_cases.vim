@@ -229,7 +229,7 @@ function! s:open_compose() abort
   let s:hold = []
   let s:answer = #{composeDraft: 'draft',
         \ formatDraft: #{lines: ['From: me@example.com', 'To: bob@example.com, al',
-        \   'Cc: ', 'Bcc: ', 'Subject: alice', '', 'alice in the body'], bodyLine: 7},
+        \   'Cc: ', 'Bcc: ', 'Subject: alice', 'Attach: ', '', 'alice in the body'], bodyLine: 8},
         \ contacts: #{complete: v:true, contacts: [
         \   #{address: 'alice@example.com', name: 'Alice', word: 'Alice <alice@example.com>', sentTo: 2, seen: 1},
         \   #{address: 'bob@example.com', name: 'Bob', word: 'Bob <bob@example.com>', sentTo: 0, seen: 4}]}}
@@ -321,6 +321,366 @@ function! s:case_compose_omnifunc_at_column_one() abort
     call s:fail('compose_omnifunc_at_column_one', 'start ' . start)
   endif
   call s:close_all()
+endfunction
+
+" Attach: its lines go to the draft as written, one path to a line;
+" sending makes them absolute against the current directory, and a path
+" that is no readable file stops the send. A path completes there.
+function! s:case_compose_attach() abort
+  let dir = fnamemodify(tempname(), ':p')
+  call mkdir(dir . '/sub', 'p')
+  call writefile([], dir . '/one.txt')
+  call writefile([], dir . '/sub/two, three.txt')
+  let cwd = getcwd()
+  try
+    execute 'cd' fnameescape(dir)
+    let h = s:open_compose()
+    let attach = h + 5
+    execute attach . 'normal! Aone.txt'
+    call append(attach, 'sub/two, three.txt')
+    " Completing a path: past the leading blanks, commas and all.
+    let r = goda_himalaya#draft#complete(attach + 1, 'sub/two, th')
+    if r.start != 0 || map(copy(r.items), 'v:val.word') !=# ['sub/two, three.txt']
+      call s:fail('compose_attach', 'complete ' . string(r))
+    endif
+    let r = goda_himalaya#draft#complete(attach + 1, '  su')
+    if r.start != 2 || map(copy(r.items), '[v:val.word, v:val.menu]') !=# [['sub/', 'dir']]
+      call s:fail('compose_attach', 'complete a directory ' . string(r))
+    endif
+    if goda_himalaya#draft#complete(h + 4, 'one').start != -1
+      call s:fail('compose_attach', 'completed a path in the subject')
+    endif
+    " A missing file: nothing is sent, the buffer stays.
+    let bufnr = bufnr('%')
+    let s:answer.parseDraft = #{to: ['bob@example.com'], cc: [], bcc: [], subject: 's',
+          \ body: '', attach: ['one.txt', 'missing.txt']}
+    let s:calls = []
+    silent! call goda_himalaya#draft#send()
+    if !empty(filter(copy(s:calls), 'v:val[0] ==# "send"')) || !bufexists(bufnr)
+      call s:fail('compose_attach', 'sent with a missing file')
+    endif
+    let lines = get(get(filter(copy(s:calls), 'v:val[0] ==# "parseDraft"'), 0, []), 1, [[]])[0]
+    if index(lines, 'Attach: one.txt') < 0 || index(lines, ' sub/two, three.txt') < 0
+      call s:fail('compose_attach', 'draft lines ' . string(lines))
+    endif
+    " Every file there: sent, the paths absolute.
+    let s:answer.parseDraft.attach = ['one.txt', 'sub/two, three.txt']
+    let s:calls = []
+    call goda_himalaya#draft#send()
+    let sent = filter(copy(s:calls), 'v:val[0] ==# "send"')
+    let want = [getcwd() . '/one.txt', getcwd() . '/sub/two, three.txt']
+    if empty(sent) || sent[0][1][0].attach !=# want
+      call s:fail('compose_attach', 'sent ' . string(sent) . ', want attach ' . string(want))
+    endif
+  finally
+    execute 'cd' fnameescape(cwd)
+    call delete(dir, 'rf')
+    call s:close_all()
+  endtry
+endfunction
+
+" A draft with nothing to attach is sent: the backend's answer has
+" {attach} v:null then (Go's empty list), which is no list to walk.
+function! s:case_compose_send_without_attach() abort
+  call s:open_compose()
+  let s:answer.parseDraft = #{to: ['bob@example.com'], cc: v:null, bcc: v:null, subject: 's',
+        \ body: '', attach: v:null}
+  let s:calls = []
+  call goda_himalaya#draft#send()
+  let sent = filter(copy(s:calls), 'v:val[0] ==# "send"')
+  if empty(sent) || sent[0][1][0].attach !=# []
+    call s:fail('compose_send_without_attach', 'sent ' . string(sent))
+  endif
+  call s:close_all()
+endfunction
+
+" A path is completed as it is written, not as a pattern: "[", "\" and a
+" backquote are a name's own characters (and no command is run), a hidden
+" file shows only once its dot is typed, and every word offered names its
+" file again when the draft reads it back.
+function! s:case_compose_attach_literal() abort
+  let dir = fnamemodify(tempname(), ':p')
+  call mkdir(dir . '/in`touch pwned`', 'p')
+  " "trail " cannot be written on a line: its last blank would be trimmed.
+  for name in ['a[1].txt', 'a1.txt', 'back\slash.txt', ' lead.txt', '.hidden', 'trail ',
+        \ 'in`touch pwned`/x.txt']
+    call writefile([], dir . '/' . name)
+  endfor
+  let cwd = getcwd()
+  try
+    execute 'cd' fnameescape(dir)
+    let h = s:open_compose()
+    let attach = h + 5
+    for [input, want] in [
+          \ ['a[1]', ['a[1].txt']],
+          \ ['a', ['a1.txt', 'a[1].txt']],
+          \ ['back\', ['back\slash.txt']],
+          \ ['.h', ['.hidden']],
+          \ ['in`touch pwned`/', ['in`touch pwned`/x.txt']],
+          \ ['`touch pwned`', []],
+          \ ['', ['./ lead.txt', 'a1.txt', 'a[1].txt', 'back\slash.txt', 'in`touch pwned`/']],
+          \ ['./', ['./ lead.txt', './a1.txt', './a[1].txt', './back\slash.txt', './in`touch pwned`/']],
+          \ ['nowhere/', []],
+          \ ]
+      let words = map(goda_himalaya#draft#complete(attach, input).items, 'v:val.word')
+      if words !=# want
+        call s:fail('compose_attach_literal', string(input) . ' completes to ' . string(words)
+              \ . ', want ' . string(want))
+      endif
+      " As s:draft_lines() and parseDraft hand a line on: trimmed.
+      for word in filter(words, 'v:val !~# "/$"')
+        if !filereadable(fnamemodify(trim(word), ':p'))
+          call s:fail('compose_attach_literal', string(word) . ' does not read back as its file')
+        endif
+      endfor
+    endfor
+    if !empty(glob('pwned*', 1, 1)) || !empty(glob('*/pwned*', 1, 1))
+      call s:fail('compose_attach_literal', 'completing ran a command')
+    endif
+  finally
+    execute 'cd' fnameescape(cwd)
+    call delete(dir, 'rf')
+    call s:close_all()
+  endtry
+endfunction
+
+" The Attach line is part of the structure: deleting it is undone, a line
+" opened under it is one more of its lines, and undo and redo keep both.
+function! s:case_compose_attach_structure() abort
+  let h = s:open_compose()
+  let attach = h + 5
+  let before = getline(1, '$')
+  execute attach . 'delete _'
+  redir => message
+  doautocmd <nomodeline> TextChanged
+  redir END
+  if getline(1, '$') !=# before || goda_himalaya#draft#complete(attach, '').start != 0
+    call s:fail('compose_attach_structure', 'deleting the Attach line: ' . string(getline(1, '$')))
+  endif
+  if message !~# 'the To, Cc, Bcc, Subject and Attach lines can be edited'
+    call s:fail('compose_attach_structure', 'said ' . string(message))
+  endif
+  execute attach . 'normal! ione.txt'
+  doautocmd <nomodeline> TextChanged
+  execute "normal! otwo.txt\<Esc>"
+  doautocmd <nomodeline> TextChanged
+  let with = getline(1, '$')
+  if goda_himalaya#draft#complete(attach + 1, 'tw').start != 0
+        \ || goda_himalaya#draft#complete(attach + 2, 'tw').start != -1
+    call s:fail('compose_attach_structure', 'a line opened under Attach is not its own')
+  endif
+  silent undo
+  doautocmd <nomodeline> TextChanged
+  if goda_himalaya#draft#complete(attach, '').start != 0
+        \ || goda_himalaya#draft#complete(attach + 1, '').start != -1
+    call s:fail('compose_attach_structure', 'after undo: ' . string(getline(1, '$')))
+  endif
+  silent redo
+  doautocmd <nomodeline> TextChanged
+  if getline(1, '$') !=# with || goda_himalaya#draft#complete(attach + 1, 'tw').start != 0
+        \ || goda_himalaya#draft#complete(attach + 2, 'tw').start != -1
+    call s:fail('compose_attach_structure', 'after redo: ' . string(getline(1, '$')))
+  endif
+  call s:close_all()
+endfunction
+
+" A script-local function of autoload/goda_himalaya/draft.vim.
+function! s:draft_function(name) abort
+  runtime autoload/goda_himalaya/draft.vim
+  let sid = getscriptinfo(#{name: 'autoload/goda_himalaya/draft.vim'})[0].sid
+  return function('<SNR>' . sid . '_' . a:name)
+endfunction
+
+" Runs {edit} (Ex commands) in the compose buffer without s:check()
+" seeing it, and returns what s:validate() makes of the buffer with the
+" labels and the rule at {marks} ({name: [lnum, col]}, the others where
+" Vim has them): where Neovim's extmarks would be after {edit}, which
+" Vim's text properties, going with their line, do not show. The buffer
+" is as it was afterwards.
+function! s:validate_as_neovim(edit, marks) abort
+  let saved = &eventignore
+  let lines = getline(1, '$')
+  set eventignore=all
+  try
+    for command in a:edit
+      execute command
+    endfor
+    let pos = extend(s:draft_function('positions')(bufnr('%')), a:marks)
+    return s:draft_function('validate')(bufnr('%'), pos)
+  finally
+    if getline(1, '$') !=# lines
+      silent undo
+    endif
+    let &eventignore = saved
+  endtry
+endfunction
+
+" Neovim keeps a deleted line's extmark, on the line that followed it or,
+" with none, past the buffer's end. So deleting the Attach line leaves
+" its label on the body's first line, beside the rule, and deleting it
+" with the whole body leaves both past the end: a broken structure
+" (undone) either way. Deleting only the body is none, whether its lines
+" went (the rule past the end) or the text from the end of the Attach
+" line on (the rule on that line).
+function! s:case_compose_last_field_deleted_on_neovim() abort
+  let h = s:open_compose()
+  let attach = h + 5
+  call append(line('$'), 'second body line')
+  doautocmd <nomodeline> TextChanged
+  try
+    for [what, edit, marks, want] in [
+          \ ['dd on Attach', [attach . 'delete _'],
+          \   #{attach: [attach, 1], body: [attach, 1]}, 'bad'],
+          \ ['dG on Attach', [attach . ',$delete _'],
+          \   #{attach: [attach, 1], body: [attach, 1]}, 'bad'],
+          \ ['dd on Subject', [(attach - 1) . 'delete _'],
+          \   #{subject: [attach - 1, 1], attach: [attach - 1, 1], body: [attach, 1]}, 'bad'],
+          \ ['J on Attach', [attach . 'join'],
+          \   #{body: [attach, 2]}, 'bad'],
+          \ ['dG on the body', [(attach + 1) . ',$delete _'],
+          \   #{body: [attach + 1, 1]}, 'body'],
+          \ ['vGd on the empty Attach line', [attach . 'normal! vG$d'],
+          \   #{body: [attach, 1]}, 'body'],
+          \ ]
+      let got = s:validate_as_neovim(edit, marks)
+      if got !=# want
+        call s:fail('compose_last_field_deleted_on_neovim', what . ': ' . got . ', want ' . want)
+      endif
+    endfor
+  finally
+    call s:close_all()
+  endtry
+endfunction
+
+" Joining the body's first line to the last field's is undone as joining
+" two fields is, not taken for a deleted body: the rule comes up to the
+" field's line with the text.
+function! s:case_compose_body_joined() abort
+  let h = s:open_compose()
+  let attach = h + 5
+  set backspace=indent,eol,start
+  try
+    execute attach . 'normal! Aone.txt'
+    doautocmd <nomodeline> TextChanged
+    let before = getline(1, '$')
+    for [what, keys] in [['J', attach . 'normal! J'], ['<BS>', (attach + 1) . "normal! i\<BS>"]]
+      execute keys
+      redir => message
+      doautocmd <nomodeline> TextChanged
+      redir END
+      if getline(1, '$') !=# before || message !~# 'can be edited but not removed or joined'
+            \ || s:draft_function('field_at')(bufnr('%'), attach + 1) !=# 'body'
+        call s:fail('compose_body_joined', what . ': ' . string(getline(1, '$')) . ', said ' . string(message))
+      endif
+    endfor
+    " An undone change leaves the cursor known: a line opened above the
+    " body is the body's still.
+    call s:go(attach + 1)
+    execute "normal! Onew\<Esc>"
+    doautocmd <nomodeline> TextChanged
+    if s:fields_from(attach) !=# ['attach', 'body', 'body']
+      call s:fail('compose_body_joined', 'O on the body afterwards: ' . string(s:fields_from(attach)))
+    endif
+    execute (attach + 1) . 'delete _'
+    doautocmd <nomodeline> TextChanged
+    " The body itself deleted: an empty one.
+    execute (attach + 1) . ',$delete _'
+    doautocmd <nomodeline> TextChanged
+    if getline(1, '$') !=# before[: attach - 1] + ['']
+          \ || s:draft_function('field_at')(bufnr('%'), attach + 1) !=# 'body'
+      call s:fail('compose_body_joined', 'deleting the body: ' . string(getline(1, '$')))
+    endif
+  finally
+    set backspace&
+    call s:close_all()
+  endtry
+endfunction
+
+" The fields of the compose buffer's lines from {first} on.
+function! s:fields_from(first) abort
+  let Field = s:draft_function('field_at')
+  return map(range(a:first, line('$')), {_, lnum -> Field(bufnr('%'), lnum)})
+endfunction
+
+" Moves to line {lnum} of the compose buffer as a user would: the plugin
+" hears of it.
+function! s:go(lnum) abort
+  call cursor(a:lnum, 1)
+  doautocmd <nomodeline> CursorMoved
+endfunction
+
+" A line opened from the line above it (o, p) is one more of that
+" line's field, and one opened from the body's first line (O, P, <CR> at
+" its start) is the body's: wherever the editor leaves the mark the new
+" line took the place of. Vim moves it down with its line, so there the
+" body's case is the one to mend; Neovim leaves it on the new line, which
+" is set up here by placing the marks as it would have them.
+function! s:case_compose_opened_lines() abort
+  let h = s:open_compose()
+  let [subject, attach, body] = [h + 4, h + 5, h + 6]
+  let Place = s:draft_function('place')
+  let Positions = s:draft_function('positions')
+  try
+    for [what, from, keys, want] in [
+          \ ['O on the body', body, "Onew\<Esc>", ['subject', 'attach', 'body', 'body']],
+          \ ['P on the body', body, 'yyP', ['subject', 'attach', 'body', 'body']],
+          \ ['<CR> at the start of the body', body, "0i\<CR>\<Esc>", ['subject', 'attach', 'body', 'body']],
+          \ ['o on Attach', attach, "onew\<Esc>", ['subject', 'attach', 'attach', 'body']],
+          \ ['p on Attach', attach, 'yyp', ['subject', 'attach', 'attach', 'body']],
+          \ ['o on Subject', subject, "onew\<Esc>", ['subject', 'subject', 'attach', 'body']],
+          \ ]
+      for neovim in [v:false, v:true]
+        call s:go(from)
+        let rows = map(Positions(bufnr('%')), {_, p -> p[0]})
+        let saved = &eventignore
+        set eventignore=all
+        try
+          execute 'normal! ' . keys
+          if neovim
+            " The marks after the new line a line down, the one on it
+            " left there.
+            let new = keys =~# '^o\|^yyp' ? from + 1 : from
+            call map(rows, {_, row -> row > new ? row + 1 : row})
+            call Place(bufnr('%'), rows)
+          endif
+        finally
+          let &eventignore = saved
+        endtry
+        doautocmd <nomodeline> TextChanged
+        let got = s:fields_from(subject)[: 3]
+        let with = getline(1, '$')
+        silent undo
+        doautocmd <nomodeline> TextChanged
+        let undone = s:fields_from(subject)[: 2]
+        " Redone from elsewhere: the lines are whose they were.
+        call s:go(from == body ? attach : body)
+        silent redo
+        if neovim
+          call Place(bufnr('%'), rows)
+        endif
+        doautocmd <nomodeline> TextChanged
+        if got !=# want || undone !=# ['subject', 'attach', 'body']
+              \ || getline(1, '$') !=# with || s:fields_from(subject)[: 3] !=# want
+          call s:fail('compose_opened_lines', printf('%s%s: %s, undone %s, redone %s, want %s', what,
+                \ neovim ? ' (Neovim''s marks)' : '', string(got), string(undone),
+                \ string(s:fields_from(subject)[: 3]), string(want)))
+        endif
+        silent undo
+        doautocmd <nomodeline> TextChanged
+      endfor
+    endfor
+    " An empty line put in above the empty Attach line reads the same as
+    " one put in under it, above the body, but for where the labels are:
+    " the body's first line is not taken for the place it went in.
+    call s:go(body)
+    call append(subject, '')
+    doautocmd <nomodeline> TextChanged
+    if s:fields_from(subject)[: 3] !=# ['subject', 'subject', 'attach', 'body']
+      call s:fail('compose_opened_lines', 'a line under Subject: ' . string(s:fields_from(subject)))
+    endif
+  finally
+    call s:close_all()
+  endtry
 endfunction
 
 " --------------------------------------------------------------------------
@@ -512,7 +872,10 @@ function! s:main() abort
   let cases = ['preview_index_first', 'preview_index_late', 'preview_index_fetch_failed',
         \ 'preview_index_after_failed_fetch', 'preview_index_keeps_view',
         \ 'preview_index_none', 'compose_complete', 'compose_present',
-        \ 'compose_omnifunc_at_column_one', 'sender_picker',
+        \ 'compose_omnifunc_at_column_one', 'compose_attach',
+        \ 'compose_send_without_attach', 'compose_attach_literal',
+        \ 'compose_attach_structure', 'compose_last_field_deleted_on_neovim',
+        \ 'compose_body_joined', 'compose_opened_lines', 'sender_picker',
         \ 'sender_picker_unregistered', 'sender_picker_no_registry',
         \ 'browser_command', 'browser_open', 'finder_row_label']
   for name in cases

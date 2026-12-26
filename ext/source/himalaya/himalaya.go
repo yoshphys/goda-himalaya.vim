@@ -1,10 +1,10 @@
-// Package himalaya is a goda-cmp source completing a recipient in a
-// goda-himalaya compose buffer (filetype goda-himalaya-compose): in its
-// To, Cc and Bcc fields, the addresses of the mail goda-himalaya's
-// full-text index holds, those one has written to first. It asks the Vim
-// side, goda_himalaya#draft#complete_addresses(), which also backs the
-// compose buffer's own 'omnifunc'; goda-himalaya.vim must be on
-// 'runtimepath', and its index built (auto_index, or gI).
+// Package himalaya is a goda-cmp source for a goda-himalaya compose
+// buffer (filetype goda-himalaya-compose): in its To, Cc and Bcc fields
+// it completes a recipient from the addresses of the mail goda-himalaya's
+// full-text index holds, those one has written to first, and in Attach a
+// path. It asks the Vim side, goda_himalaya#draft#complete(), which also
+// backs the compose buffer's own 'omnifunc'; goda-himalaya.vim must be on
+// 'runtimepath', and for addresses its index built (auto_index, or gI).
 //
 // The items are asked for again on every keystroke (Incomplete): the
 // addresses are found by what is typed so far -- anywhere in the address
@@ -29,10 +29,10 @@ import (
 // Filetype is the compose buffer's filetype, the only one completed in.
 const Filetype = "goda-himalaya-compose"
 
-// answer is goda_himalaya#draft#complete_addresses()'s result.
+// answer is goda_himalaya#draft#complete()'s result.
 type answer struct {
 	// Start is the byte offset in the input where the completed text
-	// begins, -1 when the cursor is not in an address field.
+	// begins, -1 when the cursor is in no field completed.
 	Start int `json:"start"`
 	Items []struct {
 		Word string `json:"word"`
@@ -52,14 +52,14 @@ func New() cmp.Source { return source{} }
 func (source) Name() string { return "himalaya" }
 
 // applies reports whether c is insert mode in a compose buffer, the only
-// place a recipient is completed.
+// place anything is completed.
 func applies(c *cmp.Context) bool {
 	return c.Filetype == Filetype && (c.Mode == "" || c.Mode == "i")
 }
 
 // addressStart is where the address being typed starts in input, the
 // text of a line before the cursor: past the last comma and the blanks
-// after it, as the Vim side's own s:address_start() has it.
+// after it, as the Vim side's own s:completion() has it.
 func addressStart(input string) int {
 	i := strings.LastIndexByte(input, ',') + 1
 	for i < len(input) && (input[i] == ' ' || input[i] == '\t') {
@@ -71,8 +71,12 @@ func addressStart(input string) int {
 // CompletePosition makes the engine count the whole address typed so
 // far as the completed text (cmp.CompletePositioner), where its default,
 // the word under the cursor, ends at every "@" and ".": -1 outside a
-// compose buffer, so that Gather is not asked there. Whether the line is
-// an address field at all is left to Gather, which has to ask Vim.
+// compose buffer, so that Gather is not asked there. Which field the line
+// is in is left to Gather, which has to ask Vim, and whose start wins: in
+// Attach, where a path may hold a comma, it is past the leading blanks.
+// The engine still measures what is typed from here to decide whether to
+// ask at all, so right after a comma in a path it waits for one more
+// character.
 func (source) CompletePosition(_ context.Context, _ sdk.Host, c *cmp.Context) int {
 	if !applies(c) {
 		return -1
@@ -80,15 +84,15 @@ func (source) CompletePosition(_ context.Context, _ sdk.Host, c *cmp.Context) in
 	return addressStart(c.Input)
 }
 
-// Gather asks goda_himalaya#draft#complete_addresses() for the addresses
-// matching what is typed in an address field, and answers nothing
-// anywhere else.
+// Gather asks goda_himalaya#draft#complete() for the addresses matching
+// what is typed in an address field, or the paths in Attach, and answers
+// nothing anywhere else.
 func (source) Gather(ctx context.Context, h sdk.Host, c *cmp.Context) (cmp.Gathered, error) {
 	none := cmp.Gathered{Start: c.KeywordStart()}
 	if !applies(c) {
 		return none, nil
 	}
-	v, err := h.Call(ctx, "goda_himalaya#draft#complete_addresses", c.Lnum, c.Input)
+	v, err := h.Call(ctx, "goda_himalaya#draft#complete", c.Lnum, c.Input)
 	if err != nil {
 		return none, err
 	}

@@ -266,7 +266,7 @@ func (c *Client) draft(ctx context.Context, args []string) (DraftFields, error) 
 // none` so the CLI does not quote the source a second time (d.Body
 // already carries the quote ReplyDraft/ForwardDraft prefilled, as the
 // user edited it); d.To/Cc/Bcc/Subject override the CLI's own derived
-// ones.
+// ones; each of d.Attach is attached.
 func draftArgs(d DraftSend, verb string) (args []string, cleanup func(), err error) {
 	cleanup = func() {}
 	switch d.Mode {
@@ -313,6 +313,9 @@ func draftArgs(d DraftSend, verb string) (args []string, cleanup func(), err err
 	}
 	if d.Subject != "" {
 		args = append(args, "--subject="+d.Subject)
+	}
+	for _, path := range d.Attach {
+		args = append(args, "--attach="+path)
 	}
 	args = append(args, "--body-file", tmp.Name())
 	return args, cleanup, nil

@@ -181,6 +181,9 @@ type DraftSend struct {
 	Cc            []string `json:"cc"`
 	Bcc           []string `json:"bcc"`
 	Subject       string   `json:"subject"`
+	// Attach is the paths of the files to attach, absolute (the Vim
+	// side resolves them against its own working directory).
+	Attach []string `json:"attach"`
 	// Body is the whole body as sent, already carrying any quoted source
 	// text (as ReplyDraft/ForwardDraft prefilled it): SendDraft never
 	// quotes the source again.

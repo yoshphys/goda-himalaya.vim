@@ -941,16 +941,21 @@ goda_himalaya#format_draft({draft})			*goda_himalaya#format_draft()*
 
 goda_himalaya#parse_draft({lines})			*goda_himalaya#parse_draft()*
 	Compose-buffer text {lines} (a list of strings) parsed back into a
-	dict {to, cc, bcc, subject, body}, address lists split on commas
-	outside quotes/angle brackets/comments. {} (the error reported) when
+	dict {to, cc, bcc, subject, attach, body}, address lists split on
+	commas outside quotes/angle brackets/comments, {attach} one path
+	to a line of the Attach header, as written (a list, empty when
+	there is none). {} (the error reported) when
 	{lines} has no blank line after the headers, an unknown or repeated
 	header, or a line that is not a header.
 
 goda_himalaya#send({draft})				*goda_himalaya#send()*
 	Sends {draft}: a dict {account, mode, sourceId, sourceMailbox, to, cc,
-	bcc, subject, body, save}, {mode} one of 'compose'|'reply'|'forward'
-	({sourceId}/{sourceMailbox} only matter for the latter two; {save} may
-	be '' to keep himalaya's own message.send.save-copy config in charge).
+	bcc, subject, attach, body, save}, {mode} one of
+	'compose'|'reply'|'forward' ({sourceId}/{sourceMailbox} only matter
+	for the latter two; {save} may be '' to keep himalaya's own
+	message.send.save-copy config in charge).  {attach} is a list of
+	paths of files to attach (himalaya's --attach), absolute: the
+	backend's working directory need not be Vim's.
 	{body} is sent as is: for a reply/forward it must already carry
 	whatever quote of the source it should, as
 	|goda_himalaya#reply_draft()|'s does. Returns true on success. Waits
@@ -1587,14 +1592,29 @@ line, so none of them can be edited or deleted: >
 	     Cc:                          <- an empty line
 	    Bcc:                          <- an empty line
 	Subject: Re: hello                <- "Re: hello"
+	 Attach: ~/report.pdf             <- "~/report.pdf"
+	         ~/chart.png              <- a second file
 	──────────────────────────        <- no line
 	> quoted...                       <- the body
 <
 Text typed at the start of a field's line goes after its label.  A line
-opened under a field (o, or <CR> in it) continues that field, e.g. a long To
-list over several lines; it is indented to line up with the value.
+opened under a field (o, p, or <CR> in it) continues that field, e.g. a long
+To list over several lines; it is indented to line up with the value.  A
+line opened above the body's first line (O, P, or <CR> at its start) is the
+body's.
 Addresses are comma-separated; a comma inside a quoted name ("Doe, John"
 <john@example.com>) is kept.
+
+						*goda-himalaya-compose-attach*
+Attach takes the files to attach, one path to a line (a line opened under
+it adds one more); commas and blanks inside a path are its own, and "~"
+is expanded.  A relative path is taken from the current directory when
+the draft is sent or saved, and a path that is not a readable file stops
+it, with a message, the buffer left as it was.  Blanks around a line are
+not the path's: a name starting with one is written "./ name".  Nothing
+else in a path is special: no wildcard, no "$VAR", and "\" is the name's
+own.  A forward carries only these: himalaya (as of v2.2.1) does not take
+the source's own attachments over.
 
 						*goda-himalaya-compose-complete*
 In the To, Cc and Bcc fields, a recipient can be completed from the
@@ -1603,7 +1623,10 @@ addresses of the mail the full-text index holds
 |goda_himalaya#draft#omnifunc()|, so i_CTRL-X_CTRL-O completes the address
 typed after the last comma, matching it anywhere in the address or the
 name.  Addresses one has written to come first, then those that only
-wrote, or were copied; addresses already in a field are left out.  For
+wrote, or were copied; addresses already in a field are left out.  In
+Attach, the same completes a path, from the line's first non-blank: the
+entries of the directory typed so far whose names start with the rest,
+hidden ones once their dot is typed.  For
 goda-cmp, a source is in this repository's own Go module
 github.com/yoshphys/goda-himalaya.vim/ext: >
 	import "github.com/yoshphys/goda-himalaya.vim/ext/source/himalaya"
@@ -1616,15 +1639,21 @@ github.com/yoshphys/goda-himalaya.vim/ext: >
 		},
 	})
 <
-It completes only in those fields, and asks again on every key typed,
-for everything typed after the last comma.  The addresses come matched
+It completes only in those fields and Attach, and asks again on every key
+typed, for everything typed after the last comma (in Attach, on the
+line; there the popup is only asked for again once something follows a
+comma, and not past maxAutoCompleteLength, 80 by default, which a long
+path may reach).  The addresses come matched
 (anywhere in the address or the name) and ranked already, hence no
 matchers and no sorters for it: one matching the start of the word would
 drop "Alice <alice@example.com>" for "alice@".
 
 An edit that would break this structure -- deleting a field's line, joining
-two fields' lines, or, in "buffer" header mode, editing the header line -- is
-undone at once, with a message, joined to the edit's own undo step.
+two fields' lines or the body's first line to the last field's, or, in
+"buffer" header mode, editing the header line -- is undone at once, with a
+message, joined to the edit's own undo step.  (Of a field's several lines,
+Vim takes the first for the field's own and undoes deleting it; on Neovim
+the next one takes its place.)
 Deleting the whole body leaves an empty one.  Undo and redo put the labels
 back where they were in that state.  On send or save, the draft is read back
 from where the labels are, in draft.go's own "Name: value" text format.
@@ -1701,17 +1730,26 @@ goda_himalaya#draft#omnifunc({findstart}, {base})
 	the addresses |goda_himalaya#contacts()| finds for {base}, less
 	those already in one of the three fields, as complete-items:
 	{word} the header text, {menu} "sent N" for an address written to
-	N times, {info} the address and its counts.  Anywhere else, -3
-	(no completion).
+	N times, {info} the address and its counts.  In Attach, starts
+	after the line's leading blanks and offers the files and
+	directories {base} starts the path of ({menu} "file" or "dir", a
+	directory's {word} ending in "/"), {base} taken as written but for
+	a leading "~": see |goda-himalaya-compose-attach|.  Anywhere else,
+	-3 (no completion).
 
-goda_himalaya#draft#complete_addresses({lnum}, {input})
-					*goda_himalaya#draft#complete_addresses()*
+goda_himalaya#draft#complete({lnum}, {input})	*goda_himalaya#draft#complete()*
 	The same for a completion plugin, in the current buffer: for line
 	{lnum} and {input}, its text before the cursor, a dict {start,
 	items, complete}.  {start} is the 0-based byte index in {input}
-	the completion replaces from, -1 off the address fields (or in
-	another buffer); {items} as |goda_himalaya#draft#omnifunc()| gives
-	them; {complete} as |goda_himalaya#contacts()| has it.
+	the completion replaces from, -1 off the address fields and Attach
+	(or in another buffer); {items} as |goda_himalaya#draft#omnifunc()|
+	gives them; {complete} as |goda_himalaya#contacts()| has it (always
+	true for a path).
+
+goda_himalaya#draft#complete_addresses({lnum}, {input})
+					*goda_himalaya#draft#complete_addresses()*
+	|goda_himalaya#draft#complete()|'s first name, kept for a goda-cmp
+	source built against it.
 
 ------------------------------------------------------------------------------
 Search query builder				*goda-himalaya-search*

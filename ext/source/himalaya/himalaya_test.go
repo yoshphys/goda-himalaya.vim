@@ -9,11 +9,11 @@ import (
 	"github.com/Shougo/goda-cmp.vim/cmp/cmptest"
 )
 
-// host answers goda_himalaya#draft#complete_addresses() with {reply},
+// host answers goda_himalaya#draft#complete() with {reply},
 // recording what it was asked.
 func host(reply any, asked *[]any) *cmptest.Host {
 	return &cmptest.Host{Funcs: map[string]func(...any) (any, error){
-		"goda_himalaya#draft#complete_addresses": func(a ...any) (any, error) {
+		"goda_himalaya#draft#complete": func(a ...any) (any, error) {
 			*asked = a
 			return reply, nil
 		},

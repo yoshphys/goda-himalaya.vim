@@ -1440,17 +1440,19 @@ endfunction
 
 " Compose-buffer text {lines} (a list of strings, as
 " goda_himalaya#format_draft() laid them out, then edited) parsed back: a dict
-" {to, cc, bcc, subject, body}, ready to extend into a goda_himalaya#send()
-" draft. {} (the error reported) if {lines} is malformed, e.g. no blank
+" {to, cc, bcc, subject, attach, body}, ready to extend into a
+" goda_himalaya#send() draft once {attach}'s paths, one to a line of the
+" Attach header as written, are made absolute. {} (the error reported) if {lines} is malformed, e.g. no blank
 " line after the headers or an unknown header.
 function! goda_himalaya#parse_draft(lines) abort
   return s:request({}, 'parseDraft', a:lines)
 endfunction
 
 " Sends {draft}: a dict {account, mode, sourceId, sourceMailbox, to, cc,
-" bcc, subject, body, save}, mode one of 'compose'|'reply'|'forward'
+" bcc, subject, attach, body, save}, mode one of 'compose'|'reply'|'forward'
 " ('sourceId'/'sourceMailbox' only matter for the latter two; 'save' may be
 " left '' to keep himalaya's own message.send.save-copy config in charge).
+" {attach} is a list of absolute paths of files to attach.
 " {body} is sent as is: for a reply/forward it must already carry
 " whatever quote of the source it should (goda_himalaya#reply_draft()'s does).
 " Returns true on success. Waits as long as it takes (see

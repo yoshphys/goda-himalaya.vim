@@ -32,7 +32,7 @@ between the Vim and Go sides may still change between releases.
 - A read buffer (showing a decoded, user-level view by default, with a
   raw-detail toggle), and a compose/reply/forward buffer whose field
   labels (`To:`, `Subject:`, ...) are virtual text, so only the values
-  can be edited.
+  can be edited, with an `Attach:` field for the files to attach.
 - A full-screen finder combining Go-side fuzzy matching
   (subject/sender) with a persistent background full-text index of
   message bodies in one live search (triggered manually per mailbox,

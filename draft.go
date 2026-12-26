@@ -20,12 +20,16 @@ import (
 //	Cc:
 //	Bcc:
 //	Subject: Hello
+//	Attach: ~/report.pdf
+//	 ~/chart.png
 //
 //	body...
 //
 // From is shown for information only and never read back (the account's
 // own identity always sends). A header line starting with a space or tab
-// continues the one before it, so a long To: may be wrapped.
+// continues the one before it, so a long To: may be wrapped. Attach is
+// the files to attach, one path to a line, its own or a continuation:
+// a path may hold commas and blanks, so it is neither split nor joined.
 
 // draftLayout is formatDraft's result: the buffer lines, and the 1-based
 // line the body starts on (where the cursor goes once they are shown).
@@ -40,7 +44,11 @@ type draftEdit struct {
 	Cc      []string `json:"cc"`
 	Bcc     []string `json:"bcc"`
 	Subject string   `json:"subject"`
-	Body    string   `json:"body"`
+	// Attach is the paths of the files to attach, as written: resolving
+	// them is the Vim side's, whose working directory they are relative
+	// to.
+	Attach []string `json:"attach"`
+	Body   string   `json:"body"`
 }
 
 func formatDraft(d himalayacli.DraftFields) draftLayout {
@@ -50,6 +58,7 @@ func formatDraft(d himalayacli.DraftFields) draftLayout {
 		"Cc: " + strings.Join(d.Cc, ", "),
 		"Bcc: " + strings.Join(d.Bcc, ", "),
 		"Subject: " + d.Subject,
+		"Attach: ",
 		"",
 	}
 	bodyLine := len(lines) + 1
@@ -72,16 +81,27 @@ func parseDraft(lines []string) (draftEdit, error) {
 	}
 
 	var (
-		d      draftEdit
+		// Attach is a list even when empty: the Vim side walks it.
+		d      = draftEdit{Attach: []string{}}
 		name   string // the header the last line belonged to
 		values = map[string]string{}
 	)
+	// attach adds the path a line of the Attach field holds, if any.
+	attach := func(v string) {
+		if p := strings.TrimSpace(v); p != "" {
+			d.Attach = append(d.Attach, p)
+		}
+	}
 	for i, l := range lines[:sep] {
 		if l[0] == ' ' || l[0] == '\t' {
 			if name == "" {
 				return draftEdit{}, fmt.Errorf("draft: line %d: continuation line with no header before it", i+1)
 			}
-			values[name] += " " + strings.TrimSpace(l)
+			if name == "attach" {
+				attach(l)
+			} else {
+				values[name] += " " + strings.TrimSpace(l)
+			}
 			continue
 		}
 		k, v, ok := strings.Cut(l, ":")
@@ -90,15 +110,18 @@ func parseDraft(lines []string) (draftEdit, error) {
 		}
 		name = strings.ToLower(k)
 		switch name {
-		case "from", "to", "cc", "bcc", "subject":
+		case "from", "to", "cc", "bcc", "subject", "attach":
 		default:
 			// Better than silently dropping, e.g., a misspelt "Too:".
-			return draftEdit{}, fmt.Errorf("draft: line %d: unknown header %q (want To, Cc, Bcc or Subject)", i+1, k)
+			return draftEdit{}, fmt.Errorf("draft: line %d: unknown header %q (want To, Cc, Bcc, Subject or Attach)", i+1, k)
 		}
 		if _, dup := values[name]; dup {
 			return draftEdit{}, fmt.Errorf("draft: line %d: header %q given twice", i+1, k)
 		}
 		values[name] = strings.TrimSpace(v)
+		if name == "attach" {
+			attach(v)
+		}
 	}
 
 	d.To = splitAddresses(values["to"])

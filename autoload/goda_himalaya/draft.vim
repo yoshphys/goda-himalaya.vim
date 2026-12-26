@@ -9,6 +9,7 @@
 "        Cc:                            line: (empty)
 "       Bcc:                            line: (empty)
 "   Subject: Re: hello                  line: Re: hello
+"    Attach: ~/report.pdf               line: ~/report.pdf
 "   ──────────────────────────          (no line)
 "   > quoted...                         line: > quoted...
 "
@@ -16,12 +17,15 @@
 " inline extmark on Neovim, a text property on Vim) and the rule above the
 " body a virtual line, so none of them can be edited or deleted. A line
 " opened under a field (o, or <CR> in it) continues that field, e.g. a
-" long To list over several lines. From is shown in the header's tag
+" long To list over several lines, or one more file in Attach, which
+" takes one path to a line; one opened above the body's first line (O) is
+" the body's (see s:settle()). From is shown in the header's tag
 " only: it is never read back on send (the account's own identity is
 " always the sender).
 "
 " Edits that would break this structure -- deleting a field's line,
-" joining two fields, deleting the header line in 'buffer' header mode --
+" joining two fields or the body to the last one, deleting the header
+" line in 'buffer' header mode --
 " are undone at once, with a message: s:check() runs after every change.
 " Deleting the whole body just leaves an empty one. The structure is kept
 " per undo state (b:himalaya_draft_layouts), so undo and redo bring the
@@ -42,10 +46,12 @@
 " b:himalaya_draft_source_mailbox (reply/forward only, '' for compose),
 " b:himalaya_draft_ready (the draft has been laid in), b:himalaya_draft_snapshot
 " (the last valid state, what a breaking edit is undone to),
-" b:himalaya_draft_layouts (undo sequence number -> where the fields were).
+" b:himalaya_draft_layouts (undo sequence number -> where the fields were),
+" b:himalaya_draft_at (the line the cursor was on before the change being
+" checked, see s:moved()).
 
-let s:fields = ['to', 'cc', 'bcc', 'subject']
-let s:labels = #{to: 'To', cc: 'Cc', bcc: 'Bcc', subject: 'Subject'}
+let s:fields = ['to', 'cc', 'bcc', 'subject', 'attach']
+let s:labels = #{to: 'To', cc: 'Cc', bcc: 'Bcc', subject: 'Subject', attach: 'Attach'}
 let s:width = max(map(values(s:labels), {_, l -> len(l)}))
 let s:ns = has('nvim') ? nvim_create_namespace('goda_himalaya_draft') : 0
 let s:pad_ns = has('nvim') ? nvim_create_namespace('goda_himalaya_draft_pad') : 0
@@ -79,8 +85,9 @@ function! s:define() abort
   endif
 endfunction
 
-" Draws the labels and the rule at {rows} ({to, cc, bcc, subject, body}:
-" each field's first line and the body's) in {bufnr}, replacing any.
+" Draws the labels and the rule at {rows} ({to, cc, bcc, subject, attach,
+" body}: each field's first line and the body's) in {bufnr}, replacing
+" any.
 function! s:place(bufnr, rows) abort
   call s:define()
   if has('nvim')
@@ -162,10 +169,16 @@ endfunction
 
 " 'ok' if {pos} is a whole, ordered structure; 'body' if only the rule is
 " lost or out of place (the body was deleted); 'bad' otherwise.
+"
+" Vim drops a text property with its line, so a deleted field is a
+" missing label there. Neovim keeps the extmark of a deleted line: on the
+" line that came after it, or past the buffer's end when none did. A
+" deleted field is then a label on the next one's line, or on no line.
 function! s:validate(bufnr, pos) abort
   if a:pos is v:null
     return 'bad'
   endif
+  let last = len(getbufline(a:bufnr, 1, '$'))
   let h = goda_himalaya#header#lines()
   if h > 0 && get(getbufline(a:bufnr, 1), 0, v:null) isnot#
         \ goda_himalaya#header#text(goda_himalaya#header#tag(a:bufnr))
@@ -174,21 +187,43 @@ function! s:validate(bufnr, pos) abort
   let prev = h
   for field in s:fields
     let p = get(a:pos, field, [])
-    if empty(p) || p[1] !=# 1 || p[0] <= prev || (field ==# 'to' && p[0] !=# h + 1)
+    if empty(p) || p[1] !=# 1 || p[0] <= prev || p[0] > last
+          \ || (field ==# 'to' && p[0] !=# h + 1)
       return 'bad'
     endif
     let prev = p[0]
   endfor
   let body = get(a:pos, 'body', [])
-  if empty(body) || body[0] <= prev || body[0] > len(getbufline(a:bufnr, 1, '$'))
+  if empty(body) || body[0] > last
     return 'body'
+  elseif body[0] > prev
+    return 'ok'
   endif
-  return 'ok'
+  " The rule is on the last field's line. Either the body was deleted
+  " from the end of that line on (a characterwise delete: the rule comes
+  " up to where it began), or the body's first line was joined to it (J,
+  " <BS>: the rule comes with it), or, on Neovim, that field's first line
+  " was deleted and its label is on the body's first line now. The marks
+  " are the same in all three; only the first is no loss.
+  return s:cut_from_end(a:bufnr) ? 'body' : 'bad'
+endfunction
+
+" Whether the last change to {bufnr} only cut lines off its end, as
+" deleting the body does: its lines are the first lines of the last valid
+" state (b:himalaya_draft_snapshot), fewer of them. True with no state to
+" compare with yet.
+function! s:cut_from_end(bufnr) abort
+  let snapshot = getbufvar(a:bufnr, 'himalaya_draft_snapshot', {})
+  if empty(snapshot)
+    return v:true
+  endif
+  let lines = getbufline(a:bufnr, 1, '$')
+  return len(lines) < len(snapshot.lines) && lines ==# snapshot.lines[: len(lines) - 1]
 endfunction
 
 " The field line {lnum} of {bufnr} belongs to: 'to', 'cc', 'bcc',
-" 'subject', or 'body' past the rule; '' above the fields (the header
-" line) or when the structure is broken.
+" 'subject', 'attach', or 'body' past the rule; '' above the fields (the
+" header line) or when the structure is broken.
 function! s:field_at(bufnr, lnum) abort
   let pos = s:positions(a:bufnr)
   if pos is v:null
@@ -212,16 +247,67 @@ endfunction
 " The address fields, where a recipient is completed.
 let s:address_fields = ['to', 'cc', 'bcc']
 
-" Where the address being typed starts in {input}, the text of line
-" {lnum} before the cursor (a 0-based byte index): past the last comma
-" and the blanks after it. -1 when the cursor is not in an address field
-" of the current buffer, a compose buffer.
-function! s:address_start(lnum, input) abort
+" What is completed on line {lnum} of the current buffer, {input} its
+" text before the cursor: [start, kind], {start} the 0-based byte index
+" in {input} the completed text starts at and {kind} 'address' in an
+" address field (past the last comma and the blanks after it) or 'file'
+" in Attach (past the line's leading blanks: a path may hold commas);
+" [-1, ''] anywhere else, or outside a compose buffer.
+function! s:completion(lnum, input) abort
   if &filetype !=# 'goda-himalaya-compose'
-        \ || index(s:address_fields, s:field_at(bufnr('%'), a:lnum)) < 0
-    return -1
+    return [-1, '']
   endif
-  return len(matchstr(a:input, '^\%(.*,\)\=\s*'))
+  let field = s:field_at(bufnr('%'), a:lnum)
+  if index(s:address_fields, field) >= 0
+    return [len(matchstr(a:input, '^\%(.*,\)\=\s*')), 'address']
+  elseif field ==# 'attach'
+    return [len(matchstr(a:input, '^\s*')), 'file']
+  endif
+  return [-1, '']
+endfunction
+
+" Completion items for a path starting with {base}, as complete-items:
+" the entries of the directory {base} names up to its last "/" (the
+" current one when it has none) whose names start with the rest, a
+" directory's {word} ending in "/" so that completing goes on into it.
+" {base} is taken as written, as s:draft() takes a path: "~" is expanded,
+" nothing in it is a wildcard, a variable or a command (which
+" getcompletion() would expand, and run). A hidden entry shows once its
+" dot is typed. A name the draft could not read back is left out, or
+" written so that it can be: blanks around a line are not the path's.
+function! s:file_items(base) abort
+  let dir = matchstr(a:base, '^.*/')
+  let head = a:base[len(dir) :]
+  let full = fnamemodify(empty(dir) ? '.' : dir, ':p')
+  try
+    let names = readdir(full)
+  catch
+    return []
+  endtry
+  let items = []
+  for name in names
+    let start = strpart(name, 0, len(head))
+    if (&fileignorecase ? start !=? head : start !=# head)
+          \ || (name[0] ==# '.' && head[0] !=# '.')
+      continue
+    endif
+    let isdir = isdirectory(full . '/' . name)
+    if !isdir && name =~# '\s$'
+      continue
+    endif
+    let word = (empty(dir) && name =~# '^\s' ? './' : dir) . name . (isdir ? '/' : '')
+    call add(items, #{word: word, abbr: word, menu: isdir ? 'dir' : 'file', dup: 1})
+  endfor
+  return items
+endfunction
+
+" The completion items of {kind} (see s:completion()) for {base}: a dict
+" {items, complete}, {complete} false while more addresses may come.
+function! s:items(kind, base) abort
+  if a:kind ==# 'address'
+    return s:address_items(a:base)
+  endif
+  return #{items: a:kind ==# 'file' ? s:file_items(a:base) : [], complete: v:true}
 endfunction
 
 " The addresses in the address fields of the current buffer, a compose
@@ -260,29 +346,35 @@ endfunction
 
 " 'omnifunc' of a compose buffer: completes a recipient in the To, Cc
 " and Bcc fields from the addresses of the full-text index's mail (see
-" goda_himalaya#contacts()); nothing anywhere else.
+" goda_himalaya#contacts()), and a path in Attach; nothing anywhere else.
 function! goda_himalaya#draft#omnifunc(findstart, base) abort
   if a:findstart
     " strpart(), not [: col - 2]: at column 1 that index is -1, the whole
     " line.
-    let start = s:address_start(line('.'), strpart(getline('.'), 0, col('.') - 1))
+    let start = s:completion(line('.'), strpart(getline('.'), 0, col('.') - 1))[0]
     return start < 0 ? -3 : start
   endif
-  return s:address_items(a:base).items
+  return s:items(s:completion(line('.'), '')[1], a:base).items
 endfunction
 
 " The same for a completion plugin: for line {lnum} of the current buffer
 " and {input}, its text before the cursor, a dict {start, items,
 " complete}: {start} the 0-based byte index in {input} the completed
 " text replaces from (-1 when there is nothing to complete there), and
-" {items} and {complete} as s:address_items() has them. goda-cmp's
-" "himalaya" source (ext/source/himalaya) calls this.
-function! goda_himalaya#draft#complete_addresses(lnum, input) abort
-  let start = s:address_start(a:lnum, a:input)
+" {items} and {complete} as s:items() has them. goda-cmp's "himalaya"
+" source (ext/source/himalaya) calls this.
+function! goda_himalaya#draft#complete(lnum, input) abort
+  let [start, kind] = s:completion(a:lnum, a:input)
   if start < 0
     return #{start: -1, items: [], complete: v:true}
   endif
-  return extend(#{start: start}, s:address_items(a:input[start :]))
+  return extend(#{start: start}, s:items(kind, a:input[start :]))
+endfunction
+
+" goda_himalaya#draft#complete()'s first name, kept for a goda-cmp
+" source built against it.
+function! goda_himalaya#draft#complete_addresses(lnum, input) abort
+  return goda_himalaya#draft#complete(a:lnum, a:input)
 endfunction
 
 function! s:rows(pos) abort
@@ -297,6 +389,59 @@ function! s:hash(bufnr) abort
   return sha256(join(getbufline(a:bufnr, 1, '$'), "\n"))
 endfunction
 
+" Lines put in right where a label or the rule was (o, O, p, P, <CR> at
+" the start of the line) are the field's above or the one's below by
+" where the marks went, and Neovim and Vim differ: an extmark stays, on
+" the first new line, a text property goes down with its own line. Whose
+" they are is settled here instead, in {rows}, by where the cursor was
+" (b:himalaya_draft_at): lines opened from the line above are one more
+" of that field's, whatever follows; lines opened from the body's first
+" line are the body's. Anything else stays as the marks have it. Returns
+" whether {rows} was changed.
+function! s:settle(rows) abort
+  let old = b:himalaya_draft_snapshot
+  let lines = getline(1, '$')
+  let added = len(lines) - len(old.lines)
+  if added <= 0
+    return v:false
+  endif
+  let from = get(b:, 'himalaya_draft_at', #{lnum: 0}).lnum
+  let names = s:fields + ['body']
+  " Not To: its label is on the first line under the header, always.
+  for i in range(1, len(names) - 1)
+    let row = old.rows[names[i]]
+    " The new lines are [row, row + added - 1], nothing else changed, and
+    " every other mark is where that leaves it. (Text alone does not tell
+    " where lines went in among equal ones, e.g. empty Cc and Bcc.)
+    if lines[: row - 2] !=# old.lines[: row - 2] || lines[row + added - 1 :] !=# old.lines[row - 1 :]
+          \ || index([row, row + added], a:rows[names[i]]) < 0
+          \ || !empty(filter(range(len(names)), {_, j -> j != i
+          \   && a:rows[names[j]] != old.rows[names[j]] + (j > i ? added : 0)}))
+      continue
+    endif
+    let want = from == row - 1 ? row + added
+          \ : names[i] ==# 'body' && from == row ? row : a:rows[names[i]]
+    if want != a:rows[names[i]]
+      let a:rows[names[i]] = want
+      return v:true
+    endif
+  endfor
+  return v:false
+endfunction
+
+" Keeps the line the cursor is on while no change waits to be checked:
+" by the time s:check() runs, the line it was on before the change.
+function! s:moved() abort
+  let at = get(b:, 'himalaya_draft_at', {})
+  if !empty(at) && at.tick ==# b:changedtick
+    let at.lnum = line('.')
+  endif
+endfunction
+
+function! s:note_cursor() abort
+  let b:himalaya_draft_at = #{lnum: line('.'), tick: b:changedtick}
+endfunction
+
 " Runs after every change to the current (compose) buffer: keeps the
 " structure whole (see the file header).
 function! s:check() abort
@@ -306,18 +451,17 @@ function! s:check() abort
   let bufnr = bufnr('%')
   let pos = s:positions(bufnr)
   let state = s:validate(bufnr, pos)
-  if state ==# 'bad'
-    " Undo/redo back to a state seen before: put the labels back where
-    " they were in it.
-    let known = get(b:himalaya_draft_layouts, undotree().seq_cur, {})
-    if !empty(known) && known.hash ==# s:hash(bufnr)
-      call s:place(bufnr, known.rows)
-      if goda_himalaya#header#lines() > 0
-        call goda_himalaya#header#draw(bufnr)
-      endif
-      let pos = s:positions(bufnr)
-      let state = s:validate(bufnr, pos)
+  " Undo/redo back to a state seen before: put the labels back where
+  " they were in it, wherever the marks came out.
+  let known = get(b:himalaya_draft_layouts, undotree().seq_cur, {})
+  let seen = !empty(known) && known.hash ==# s:hash(bufnr)
+  if seen && (state !=# 'ok' || s:rows(pos) !=# known.rows)
+    call s:place(bufnr, known.rows)
+    if goda_himalaya#header#lines() > 0
+      call goda_himalaya#header#draw(bufnr)
     endif
+    let pos = s:positions(bufnr)
+    let state = s:validate(bufnr, pos)
   endif
   if state ==# 'bad'
     call s:revert()
@@ -326,11 +470,13 @@ function! s:check() abort
   let rows = s:rows(pos)
   if state ==# 'body'
     let body = b:himalaya_draft_snapshot.rows.body
-    if body <= rows.subject || body > line('$')
+    if body <= rows[s:fields[-1]] || body > line('$')
       call append('$', '')
       let body = line('$')
     endif
     let rows.body = body
+    call s:place(bufnr, rows)
+  elseif !seen && s:settle(rows)
     call s:place(bufnr, rows)
   else
     call s:pad(bufnr, rows)
@@ -341,6 +487,7 @@ endfunction
 function! s:remember(bufnr, rows) abort
   let b:himalaya_draft_layouts[undotree().seq_cur] = #{rows: copy(a:rows), hash: s:hash(a:bufnr)}
   let b:himalaya_draft_snapshot = #{lines: getline(1, '$'), rows: copy(a:rows), cursor: getcurpos()}
+  call s:note_cursor()
 endfunction
 
 " Undoes the change that broke the structure, by going back to the last
@@ -360,8 +507,11 @@ function! s:revert() abort
     call goda_himalaya#header#draw(bufnr)
   endif
   call setpos('.', snapshot.cursor)
+  call s:note_cursor()
   echohl WarningMsg
-  echo 'himalaya: the To, Cc, Bcc and Subject lines can be edited but not removed or joined'
+  let names = map(copy(s:fields), {_, f -> s:labels[f]})
+  echo printf('himalaya: the %s and %s lines can be edited but not removed or joined',
+        \ join(names[: -2], ', '), names[-1])
   echohl None
 endfunction
 
@@ -404,12 +554,29 @@ function! s:draft_lines() abort
 endfunction
 
 " This buffer parsed into what goda_himalaya#send()/save_draft() take, or {}
-" (the error already reported).
+" (the error already reported). Attach's paths are made absolute here,
+" against the current directory (this window's, as completing them
+" was), "~" expanded and nothing else; one that is not a readable file
+" stops it, so that nothing goes out without what it was meant to carry.
 function! s:draft(extra) abort
   let fields = goda_himalaya#parse_draft(s:draft_lines())
   if empty(fields)
     return {}
   endif
+  " No list when there is none: Go's empty one may come as v:null.
+  let attach = get(fields, 'attach', [])
+  let paths = []
+  for path in type(attach) == v:t_list ? attach : []
+    let full = fnamemodify(path, ':p')
+    if !filereadable(full)
+      echohl ErrorMsg
+      echomsg 'himalaya: cannot attach ' . path . ': not a readable file'
+      echohl None
+      return {}
+    endif
+    call add(paths, full)
+  endfor
+  let fields.attach = paths
   return extend(extend(fields, #{
         \ account: b:himalaya_account,
         \ mode: b:himalaya_draft_mode,
@@ -572,6 +739,7 @@ function! s:open(account, mode, mailbox, id, method, args) abort
   augroup goda_himalaya_draft
     autocmd! * <buffer>
     autocmd TextChanged,TextChangedI <buffer> call s:check()
+    autocmd CursorMoved,CursorMovedI <buffer> call s:moved()
   augroup END
   setlocal omnifunc=goda_himalaya#draft#omnifunc
   setlocal nomodifiable

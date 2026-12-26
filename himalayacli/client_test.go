@@ -62,6 +62,7 @@ func TestDraftArgsJoinsToCcBccSubject(t *testing.T) {
 		Cc:      []string{"-cc@example.com"},
 		Bcc:     []string{"-bcc@example.com"},
 		Subject: "-1 on this",
+		Attach:  []string{"/tmp/-a, b.pdf", "/tmp/c.png"},
 		Body:    "hello",
 	}
 	args, cleanup, err := draftArgs(d, "sending")
@@ -75,6 +76,8 @@ func TestDraftArgsJoinsToCcBccSubject(t *testing.T) {
 		"--cc=-cc@example.com",
 		"--bcc=-bcc@example.com",
 		"--subject=-1 on this",
+		"--attach=/tmp/-a, b.pdf",
+		"--attach=/tmp/c.png",
 	} {
 		if !containsArg(args, want) {
 			t.Errorf("args %q: missing %q", args, want)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
@@ -51,6 +52,7 @@ func TestFormatParseRoundTrip(t *testing.T) {
 		To:      d.To,
 		Cc:      d.Cc,
 		Subject: d.Subject,
+		Attach:  []string{},
 		Body:    "\n\n> quoted\n> more",
 	}
 	if !reflect.DeepEqual(edit, want) {
@@ -65,14 +67,34 @@ func TestFormatDraftEmptyBody(t *testing.T) {
 	}
 }
 
+// A draft with nothing to attach still answers a list for Attach, not
+// JSON's null: the Vim side walks it.
+func TestParseDraftNoAttachIsAnEmptyList(t *testing.T) {
+	for _, in := range []string{"To: a@example.com\n\nbody", "To: a@example.com\nAttach: \n \t\n\nbody"} {
+		edit, err := parseDraft(strings.Split(in, "\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := json.Marshal(edit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(b), `"attach":[]`) {
+			t.Errorf("parseDraft(%q) = %s, want \"attach\":[]", in, b)
+		}
+	}
+}
+
 func TestParseDraft(t *testing.T) {
-	edit, err := parseDraft(strings.Split("to: a@example.com,\n  b@example.com\nSUBJECT:  hi \n\nbody\n\nend", "\n"))
+	edit, err := parseDraft(strings.Split("to: a@example.com,\n  b@example.com\nSUBJECT:  hi \n"+
+		"Attach: ~/My Files/a, b.pdf \n\t/tmp/c.png\n\nbody\n\nend", "\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := draftEdit{
 		To:      []string{"a@example.com", "b@example.com"},
 		Subject: "hi",
+		Attach:  []string{"~/My Files/a, b.pdf", "/tmp/c.png"},
 		Body:    "body\n\nend",
 	}
 	if !reflect.DeepEqual(edit, want) {
