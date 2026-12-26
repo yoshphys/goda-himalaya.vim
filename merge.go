@@ -93,6 +93,12 @@ const defaultMailboxPageSize = 25
 // Thirty seconds is far longer than a healthy server takes for one page
 // or one search, and well inside the 120 seconds an automatic fetch is
 // given.
+//
+// A page or a search is one call here but may be several himalaya
+// processes: after the listing itself, one read for every message of it
+// that has no date (himalayacli.Client.fillMissingDates). All of them
+// share the one bound, and a page cut short among them fails as a whole
+// rather than answering with dates missing.
 const sourceCallTimeout = 30 * time.Second
 
 // sourceBound is how long one himalaya call for one source may take:
@@ -380,11 +386,20 @@ func genuinelyExhausted(states []*sourceState) bool {
 
 // stalledOnFailed reports whether asking for more could bring in nothing
 // until a source that failed answers again: at least one of {states} is
-// {failed}, every one that is not is {exhausted}, and nothing was cut
-// off the merged result ({truncated}: rows past the target are still to
-// be shown, so a bigger target does bring in more). A healthy source
-// with more to give makes this false however many others failed: the
-// caller's next load-more still has older mail to fetch from it.
+// {failed}, every one of them is {exhausted}, and nothing was cut off the
+// merged result ({truncated}: rows past the target are still to be
+// shown, so a bigger target does bring in more).
+//
+// A source that is not {exhausted} makes this false, whether it is
+// healthy or {failed}: a bigger target has round 1 ask it for its next
+// page. A healthy one with more to give does so however many others
+// failed. So does one that failed only while being verified
+// (verifySources sets {failed} alone): its listing answered, its rows
+// are in the result, and its next page may well answer too. Should that
+// page fail instead, the source is {exhausted} from then on and the
+// answer after that says stalled; were it counted stalled already, a view
+// whose source lists but cannot be searched would load one page per
+// pause.
 //
 // Not the same as genuinelyExhausted, which a failed source always makes
 // false: that one says "there is nothing more, for good", this one
@@ -396,10 +411,11 @@ func stalledOnFailed(states []*sourceState, truncated bool) bool {
 	}
 	anyFailed := false
 	for _, st := range states {
+		if !st.exhausted {
+			return false
+		}
 		if st.failed {
 			anyFailed = true
-		} else if !st.exhausted {
-			return false
 		}
 	}
 	return anyFailed

@@ -768,7 +768,9 @@ goda_himalaya#bundle_more({callback}, {token}, {sources}, {pages} [, {refresh} [
 	lets the caller skip even trying another load-more until an
 	explicit reload. {stalled} is true when asking for more could bring
 	in nothing until a source in {failed} answers again: at least one
-	source failed and every other one has nothing left.  {exhausted}
+	source failed and none, failed or not, has another page it could
+	be asked for (a source that failed only the search verifying its
+	rows still has: its listing answered).  {exhausted}
 	is never true then (the failure may pass), so this is what tells
 	the caller to hold its load-more off for a while rather than ask
 	again at once. {result.envelopes} is a list of dicts {id, subject, from, to,
@@ -783,8 +785,10 @@ goda_himalaya#bundle_more({callback}, {token}, {sources}, {pages} [, {refresh} [
 	or whose request errors outright, is left out rather than failing
 	the whole thing.
 
-	Each himalaya call made for one source (a page, a search, a listing
-	of its mailboxes) may take 30 seconds.  One that takes longer is
+	Each call made for one source (a page, a search, a listing of its
+	mailboxes) may take 30 seconds, which for a page or a search
+	includes reading every message of it that has no date to find it
+	one.  One that takes longer is
 	given up on and the source counts as failed for this fetch ("no
 	answer within 30s"), alone: a server that accepts the connection
 	and then never answers does not hold back the rows the other
@@ -2694,7 +2698,7 @@ goda_himalaya#bundle#open({name} [, {pages}])	*goda_himalaya#bundle#open()*
 	Load-more is paused while it could not get anywhere: when the last
 	open, refresh or load-more found that only a source it could not
 	reach has more to give (an account whose server is down, say, next
-	to others already loaded to their end), or when a load-more failed
+	to others already loaded to their end), or when one of them failed
 	outright.  The cursor of a short view is always near its last row,
 	so every cursor movement would otherwise start another round against
 	every server the view reads from.  The pause is 30 seconds, then
@@ -2711,7 +2715,8 @@ goda_himalaya#bundle#open({name} [, {pages}])	*goda_himalaya#bundle#open()*
 	even with load-more going on, the header names the sources that
 	could not be reached after its tag ("unreachable: work/INBOX", see
 	|goda_himalaya#header#note()|): their rows are missing from the
-	view.
+	view.  An answer that fails without naming any source (none came
+	in time) leaves what the header says as it is.
 
 	Also warms the message-body cache in the background for every
 	envelope within |goda-himalaya-config-read_prefetch_radius| lines of the

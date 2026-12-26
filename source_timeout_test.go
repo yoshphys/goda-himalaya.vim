@@ -33,7 +33,9 @@ const (
 //
 //   - any call for an account in {hang}["all"];
 //   - an `envelope search` for an account in {hang}["search"];
-//   - page 2 or later for an account in {hang}["later"].
+//   - page 2 or later for an account in {hang}["later"];
+//   - a `message read` (what fills in a date the listing lacks) for an
+//     account in {hang}["read"].
 //
 // The plugin gives each call for one source hangBound.
 func newHangPlugin(t *testing.T, pages map[string]string, hang map[string][]string) plugin {
@@ -71,6 +73,7 @@ d="` + dir + `"
 if [ -f "$d/$account.hang-all" ]; then exec sleep ` + hangFor + `; fi
 if [ "$what" = "envelope search" ] && [ -f "$d/$account.hang-search" ]; then exec sleep ` + hangFor + `; fi
 if [ "$page" -gt 1 ] && [ -f "$d/$account.hang-later" ]; then exec sleep ` + hangFor + `; fi
+if [ "$what" = "message read" ] && [ -f "$d/$account.hang-read" ]; then exec sleep ` + hangFor + `; fi
 if [ "$what" = "mailbox list" ]; then echo '{"mailboxes":[{"name":"INBOX","role":"inbox"}]}'; exit 0; fi
 f="$d/$account-$page.json"
 if [ -f "$f" ]; then cat "$f"; else echo '{"envelopes":[]}'; fi
@@ -274,5 +277,65 @@ func TestMergeSourcesGivesUpOnALaterPage(t *testing.T) {
 	}
 	if len(failed) != 1 || exhausted || !stalled || errMsg != "" {
 		t.Errorf("got failed %v, exhausted %v, stalled %v, error %q", failed, exhausted, stalled, errMsg)
+	}
+}
+
+// A page that answers but whose missing dates cannot be filled in within
+// the bound is no answer: the source is failed like any other that did
+// not answer in time, rather than its rows shown undated (sorting last),
+// and the page is not kept for the next fetch to find in the cache.
+func TestMergeSourcesFailsASourceWhoseDatesCouldNotBeFilledIn(t *testing.T) {
+	p := newHangPlugin(t, map[string]string{
+		"slow-1": `{"envelopes":[{"id":"d1","subject":"s","from":[],"to":[],"date":null,"flags":[]}]}`,
+		"up-1":   `{"envelopes":[` + walkEnv("u1", "2026-01-02T02:00:00+09:00") + `]}`,
+	}, map[string][]string{"read": {"slow"}})
+	src := []BundleSource{
+		{Account: "slow", Mailbox: "INBOX"},
+		{Account: "up", Mailbox: "INBOX"},
+	}
+	start := time.Now()
+	got, _, failed, names, _, _ := p.mergeSources(context.Background(), src, 1, 25, false, 2)
+	within(t, start)
+	if ids := walkIDs(got); !reflect.DeepEqual(ids, []string{"u1"}) {
+		t.Errorf("rows: got %v, want [u1]", ids)
+	}
+	if !reflect.DeepEqual(failed, []int{0}) || !reflect.DeepEqual(names, []string{"slow/INBOX"}) {
+		t.Errorf("failed: got %v %v, want [0] [slow/INBOX]", failed, names)
+	}
+	if page, ok := p.cache.get("slow", "INBOX", 1, 0); ok {
+		t.Errorf("the page was cached with its dates missing: %v", page)
+	}
+}
+
+// A source whose listing answers but whose verifying search does not is
+// failed, yet the view is not stalled: asking for more has the listing
+// give its next page. Here that page is the one showing it has no more,
+// and the view then holds all there is.
+func TestMergeSourcesNotStalledByAFailedVerification(t *testing.T) {
+	p := newHangPlugin(t, map[string]string{
+		"half-1": `{"envelopes":[` + walkEnv("h2", "2026-01-05T03:00:00+09:00") + `,` +
+			walkEnv("h1", "2026-01-05T02:00:00+09:00") + `]}`,
+	}, map[string][]string{"search": {"half"}})
+	src := []BundleSource{{Account: "half", Mailbox: "INBOX"}}
+	start := time.Now()
+	// A target of exactly the first page: reached, so the source is
+	// verified, and nothing is cut off.
+	got, exhausted, failed, _, errMsg, stalled := p.mergeSources(context.Background(), src, 1, 2, false, 1)
+	within(t, start)
+	if ids := walkIDs(got); !reflect.DeepEqual(ids, []string{"h2", "h1"}) {
+		t.Errorf("rows: got %v, want [h2 h1]", ids)
+	}
+	if !reflect.DeepEqual(failed, []int{0}) || exhausted || errMsg != "" {
+		t.Errorf("got failed %v, exhausted %v, error %q; want [0], false, none", failed, exhausted, errMsg)
+	}
+	if stalled {
+		t.Error("stalled: want false, the listing has not been asked for its next page")
+	}
+	// The load-more that follows: the next page is empty, nothing is left
+	// to verify, and no source failed.
+	got, exhausted, failed, _, _, stalled = p.mergeSources(context.Background(), src, 2, 2, false, 1)
+	if len(got) != 2 || !exhausted || len(failed) != 0 || stalled {
+		t.Errorf("one page on: got %d rows, exhausted %v, failed %v, stalled %v; want 2, true, none, false",
+			len(got), exhausted, failed, stalled)
 	}
 }

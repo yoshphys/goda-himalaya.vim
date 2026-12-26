@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/yoshphys/goda-himalaya.vim/mailmime"
 )
@@ -28,13 +29,49 @@ func (c *Client) bin() string {
 	return "himalaya"
 }
 
-func (c *Client) run(ctx context.Context, args []string, out any) error {
+// waitDelay is how long a himalaya process's output is still waited for
+// once the process is gone, whether it exited or was killed because its
+// context ended (exec.Cmd.WaitDelay).
+//
+// Reading that output ends only when everything holding the other end of
+// its pipe has let go, and that can be a process himalaya started and
+// left behind (a command run for a password, a helper that stays up): a
+// call would then go on waiting on a himalaya already killed, for as long
+// as that process lives, and no bound put on the context would hold. The
+// himalaya process is the only one whose output is wanted, and it has
+// written all it will by then, so a second is ample.
+const waitDelay = time.Second
+
+// command is the himalaya invocation for {args} under {ctx}, which kills
+// the process when it ends: the binary, the config path if one is set,
+// and waitDelay.
+func (c *Client) command(ctx context.Context, args []string) *exec.Cmd {
 	full := args
 	if c.ConfigPath != "" {
 		full = append([]string{"-c", c.ConfigPath}, full...)
 	}
 	cmd := exec.CommandContext(ctx, c.bin(), full...)
-	stdout, err := cmd.Output()
+	cmd.WaitDelay = waitDelay
+	return cmd
+}
+
+// output runs {cmd} and returns what it wrote to its standard output, as
+// cmd.Output() does, except that a himalaya which exited successfully is
+// not failed for something else having kept its output open past
+// waitDelay (exec.ErrWaitDelay): what it wrote is its whole answer.
+func output(cmd *exec.Cmd) ([]byte, error) {
+	out, err := cmd.Output()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil
+	}
+	return out, err
+}
+
+// run runs himalaya with {args} under {ctx} and decodes the JSON it
+// answers with into {out}, unless that is nil. An error names the
+// arguments and carries whatever himalaya itself said.
+func (c *Client) run(ctx context.Context, args []string, out any) error {
+	stdout, err := output(c.command(ctx, args))
 	if err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
@@ -122,7 +159,9 @@ func (c *Client) Envelopes(ctx context.Context, account, mailbox string, page, p
 		return nil, err
 	}
 	out := envelopes(res.Envelopes)
-	c.fillMissingDates(ctx, account, mailbox, out)
+	if err := c.fillMissingDates(ctx, account, mailbox, out); err != nil {
+		return nil, fmt.Errorf("himalaya %v: filling in dates: %w", args, err)
+	}
 	return out, nil
 }
 
@@ -148,7 +187,9 @@ func (c *Client) Search(ctx context.Context, account, mailbox, query string, pag
 		return nil, err
 	}
 	out := envelopes(res.Envelopes)
-	c.fillMissingDates(ctx, account, mailbox, out)
+	if err := c.fillMissingDates(ctx, account, mailbox, out); err != nil {
+		return nil, fmt.Errorf("himalaya %v: filling in dates: %w", args, err)
+	}
 	return out, nil
 }
 
@@ -158,17 +199,27 @@ func (c *Client) Search(ctx context.Context, account, mailbox, query string, pag
 // script-driven client) from their raw bytes' topmost Received header
 // (mailmime.FallbackDate), best effort: one that still yields nothing is
 // left empty rather than failing the whole list.
-func (c *Client) fillMissingDates(ctx context.Context, account, mailbox string, envelopes []Envelope) {
+//
+// Not so once {ctx} has ended, whose error is returned instead: every
+// read from then on fails without having been tried, so the dates left
+// empty say nothing about the messages. A caller taking such a list for
+// an answer would sort those rows last, and keep doing so for as long as
+// it kept the list.
+func (c *Client) fillMissingDates(ctx context.Context, account, mailbox string, envelopes []Envelope) error {
 	for i := range envelopes {
 		if envelopes[i].Date != "" {
 			continue
 		}
 		raw, err := c.Read(ctx, account, mailbox, envelopes[i].ID, false)
 		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
 			continue
 		}
 		envelopes[i].Date = mailmime.FallbackDate(raw)
 	}
+	return nil
 }
 
 type rawMessageWire struct {

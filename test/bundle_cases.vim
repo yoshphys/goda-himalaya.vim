@@ -1316,6 +1316,43 @@ function! s:case_stall_note() abort
   call s:cleanup(bufnr)
 endfunction
 
+" (h) An error naming no source (no answer in time) says nothing about
+" which sources can be reached, so it leaves the header's note as it is:
+" here the one a load-more that did not pause anything had put there.
+function! s:case_stall_note_kept() abort
+  let rows = map(range(40, 1, -1), {_, n -> s:envelope('a' . n, 'a', 'INBOX', '2026-01-02T00:00:00Z', n)})
+  let bufnr = s:open_two(#{envelopes: rows[: 19], failed: [1], failedNames: ['b/INBOX']})
+  if b:himalaya_bundle_stall_retry_at != 0 || goda_himalaya#header#status(bufnr) !=# 'unreachable: b/INBOX'
+    call s:fail('stall_note_kept', printf('to begin with: retry at %d, the header says %s',
+          \ b:himalaya_bundle_stall_retry_at, string(goda_himalaya#header#status(bufnr))))
+  endif
+  let s:answer = #{bundleMore: #{envelopes: [], error: 'no answer within 120s',
+        \ exhausted: v:false, failed: [], failedNames: []}}
+  call s:nudge()
+  if s:merges() != 1 || b:himalaya_bundle_stall_retry_at != s:clock + 30
+    call s:fail('stall_note_kept', printf('%d load-more(s), retry in %ds; want 1 and 30',
+          \ s:merges(), b:himalaya_bundle_stall_retry_at - s:clock))
+  elseif goda_himalaya#header#status(bufnr) !=# 'unreachable: b/INBOX'
+    call s:fail('stall_note_kept', 'after a load-more that got no answer the header says '
+          \ . string(goda_himalaya#header#status(bufnr)))
+  endif
+  " A refresh that gets no answer leaves it too.
+  silent call goda_himalaya#bundle#refresh_all()
+  if goda_himalaya#header#status(bufnr) !=# 'unreachable: b/INBOX'
+    call s:fail('stall_note_kept', 'after a refresh that got no answer the header says '
+          \ . string(goda_himalaya#header#status(bufnr)))
+  endif
+  " An error that does name sources replaces it.
+  let s:answer = #{bundleMore: #{envelopes: [], error: 'a/INBOX: down; b/INBOX: down',
+        \ exhausted: v:false, failed: [0, 1], failedNames: ['a/INBOX', 'b/INBOX'], stalled: v:true}}
+  silent call goda_himalaya#bundle#refresh_all()
+  if goda_himalaya#header#status(bufnr) !=# 'unreachable: a/INBOX, b/INBOX'
+    call s:fail('stall_note_kept', 'after a refresh every source failed the header says '
+          \ . string(goda_himalaya#header#status(bufnr)))
+  endif
+  call s:cleanup(bufnr)
+endfunction
+
 " An envelope list's load-more that fails is held off the same way: not
 " asked for again on every cursor movement, said once, and let go by an
 " answer or by a refresh by hand.
@@ -1407,14 +1444,14 @@ function! s:main() abort
   " Nor is the real time: a load-more held off is waited out by s:clock.
   call goda_himalaya#backoff#_set_clock(function('s:tell_time'))
   for name in ['order', 'cursor', 'failed', 'unbounded', 'hidden', 'gone', 'auto', 'heartbeat', 'watchdog', 'prepend', 'put_off', 'prefetch', 'refetch', 'refetch_edges', 'refetch_quiet', 'refetch_whole', 'envelope_refetch',
-        \ 'stall_open', 'stall_retry', 'stall_error', 'stall_cleared', 'stall_manual', 'stall_growing', 'stall_note', 'envelope_hold']
+        \ 'stall_open', 'stall_retry', 'stall_error', 'stall_cleared', 'stall_manual', 'stall_growing', 'stall_note', 'stall_note_kept', 'envelope_hold']
     try
       call call('s:case_' . name, [])
     catch
       call s:fail(name, 'EXCEPTION ' . v:exception . ' at ' . v:throwpoint)
     endtry
   endfor
-  call add(s:out, printf('25 cases, %d failed', s:failed))
+  call add(s:out, printf('26 cases, %d failed', s:failed))
   call writefile(s:out, $GH_CASES_OUT ==# '' ? '/dev/stdout' : $GH_CASES_OUT)
   return s:failed
 endfunction

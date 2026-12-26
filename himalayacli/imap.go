@@ -117,15 +117,11 @@ func (c *Client) IMAPRaw(ctx context.Context, account, commands string) ([]byte,
 	if account != "" {
 		args = append(args, "--account="+account)
 	}
-	full := args
-	if c.ConfigPath != "" {
-		full = append([]string{"-c", c.ConfigPath}, full...)
-	}
-	cmd := exec.CommandContext(ctx, c.bin(), full...)
+	cmd := c.command(ctx, args)
 	cmd.Stdin = strings.NewReader(commands)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	out, err := output(cmd)
 	if err != nil {
 		var exitErr *exec.ExitError
 		detail := strings.TrimSpace(stderr.String())

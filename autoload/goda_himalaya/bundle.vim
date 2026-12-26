@@ -324,26 +324,27 @@ endfunction
 "
 " Either way the header's note names the sources that failed in {result}
 " ("unreachable: work/INBOX"), paused or not: their rows are missing from
-" the view, which nothing else on screen says. An error naming none
-" keeps the names already there.
+" the view, which nothing else on screen says. An error naming none (no
+" answer came in time) says nothing about which sources can be reached:
+" the note stays as it is, and so do the names kept for the pause.
 function! s:note_stall(bufnr, result) abort
   let names = get(a:result, 'failedNames', [])
   if type(names) != v:t_list
     let names = []
   endif
-  if empty(get(a:result, 'error', '')) && !get(a:result, 'stalled', v:false)
+  let failed = !empty(get(a:result, 'error', ''))
+  if !failed && !get(a:result, 'stalled', v:false)
     call s:clear_stall(a:bufnr)
     call s:note_unreachable(a:bufnr, names)
     return v:false
   endif
-  if empty(names)
-    let names = getbufvar(a:bufnr, 'himalaya_bundle_stalled', [])
-  endif
   let delay = goda_himalaya#backoff#next(getbufvar(a:bufnr, 'himalaya_bundle_stall_delay', 0))
-  call setbufvar(a:bufnr, 'himalaya_bundle_stalled', copy(names))
   call setbufvar(a:bufnr, 'himalaya_bundle_stall_delay', delay)
   call setbufvar(a:bufnr, 'himalaya_bundle_stall_retry_at', goda_himalaya#backoff#now() + delay)
-  call s:note_unreachable(a:bufnr, names)
+  if !failed || !empty(names)
+    call setbufvar(a:bufnr, 'himalaya_bundle_stalled', copy(names))
+    call s:note_unreachable(a:bufnr, names)
+  endif
   return v:true
 endfunction
 
