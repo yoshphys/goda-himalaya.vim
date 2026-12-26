@@ -58,9 +58,9 @@
 "
 " Buffer-local state: b:himalaya_bundle_name, b:himalaya_bundle_sources
 " (resolved from goda_himalaya#bundle_registry() at open time, each
-" source additionally tagged with its own fetch granularity by
-" s:resolve_sources(); a later goda_himalaya#config() call needs a fresh
-" open to take effect), b:himalaya_bundle_page_size (that entry's own
+" source additionally tagged with its own fetch granularity and its
+" own call_timeout by s:resolve_sources(); a later goda_himalaya#config()
+" call needs a fresh open to take effect), b:himalaya_bundle_page_size (that entry's own
 " "page_size" above, likewise resolved only at open time),
 " b:himalaya_page_count (how many {page_size}-sized pages of the WHOLE
 " merged view are currently targeted; grows as more loads),
@@ -140,9 +140,15 @@ endfunction
 " the bundles spec's own "page_size" (b:himalaya_bundle_page_size
 " below) for that; the two are unrelated (see mergeSources' own doc
 " comment, Go side).
+"
+" Each is tagged the same way with call_timeout, its account's own
+" goda_himalaya#account_call_timeout(): how many seconds each himalaya
+" process run for that source may take before the source is given up on
+" for the fetch (see sourceBound, Go side).
 function! s:resolve_sources(sources) abort
   return map(copy(a:sources), {_, src -> extend(copy(src), #{
-        \ page_size: goda_himalaya#account_page_size(src.account)
+        \ page_size: goda_himalaya#account_page_size(src.account),
+        \ call_timeout: goda_himalaya#account_call_timeout(src.account)
         \ })})
 endfunction
 

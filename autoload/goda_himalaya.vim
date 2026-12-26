@@ -41,6 +41,7 @@ let s:config = #{
       \ fetch_new_mail_max_pages: 10,
       \ auto_fetch_interval: 0,
       \ read_prefetch_radius: 3,
+      \ call_timeout: 30,
       \ }
 
 " (Re-)configures this plugin. {opts} is merged into whatever was set
@@ -50,7 +51,8 @@ let s:config = #{
 " per-entry merging):
 "   accounts          goda_himalaya#accounts_registry()'s own shape: a list
 "                      of {name, display_name, default_action,
-"                      auto_index, page_size}, {name} the account's own name (as
+"                      auto_index, page_size, call_timeout}, {name} the
+"                      account's own name (as
 "                      goda_himalaya#accounts() itself names it) -- there is
 "                      no further indirection, registering one just
 "                      makes it show up in the account picker (see
@@ -92,6 +94,12 @@ let s:config = #{
 "                      uses it, but only as that one source's own fetch
 "                      granularity -- see a bundle's own page_size
 "                      below for what actually ends up displayed.
+"                      {call_timeout} (default: the call_timeout option
+"                      below) is that option for this account alone:
+"                      how many seconds each himalaya process run for a
+"                      bundle source of this account may take. Raise it
+"                      for an account whose server is slow but does
+"                      answer (see goda_himalaya#account_call_timeout()).
 "   bundles     goda_himalaya#bundle_registry()'s own shape: a
 "                      list of {name, display_name, sources, pages,
 "                      default_action, page_size} (see autoload/goda_himalaya/
@@ -199,8 +207,23 @@ let s:config = #{
 "                     the cursor have their message read ahead in the
 "                     background; new mail's newest 2 * this + 1 are
 "                     read ahead as it arrives.
+"   call_timeout      (default 30) How many seconds each himalaya process
+"                     run for one source of a bundle may take -- a page,
+"                     a search, a listing of its mailboxes, and each read
+"                     of a message that has no date to find it one --
+"                     before the source is given up on for that fetch
+"                     ("no answer within 30s") and the others' rows are
+"                     shown without it. A whole number of 1 or more; an
+"                     accounts entry's own call_timeout replaces it for
+"                     that account. It bounds each process, not the
+"                     fetch: an automatic fetch as a whole still ends
+"                     after goda_himalaya#auto#timeout() seconds, so a
+"                     value near or over that has the whole fetch fail
+"                     first, rows of the other sources included.
 " Unknown keys, and a header value that is none of the three, are warned
-" about and ignored.
+" about and ignored. So is a call_timeout that is not a whole number of 1
+" or more; an accounts entry with such a call_timeout is warned about and
+" kept, that key of it counting as not given.
 " s:config.index_dir, resolved to an absolute path (the Go side's own
 " fulltext.Store refuses a relative one outright -- see its own doc
 " comment -- rather than risk resolving against whatever its process'
@@ -236,6 +259,21 @@ function! goda_himalaya#config(opts) abort
     call s:warn(printf('goda_himalaya#config(): auto_fetch_interval must be a number of seconds'
           \ . ' (0 to turn it off), not %s; ignored', string(opts.auto_fetch_interval)))
     call remove(opts, 'auto_fetch_interval')
+  endif
+  if has_key(opts, 'call_timeout') && !s:valid_call_timeout(opts.call_timeout)
+    call s:warn(printf('goda_himalaya#config(): call_timeout must be a whole number of seconds,'
+          \ . ' 1 or more, not %s; ignored', string(opts.call_timeout)))
+    call remove(opts, 'call_timeout')
+  endif
+  if has_key(opts, 'accounts') && type(opts.accounts) == v:t_list
+    for spec in opts.accounts
+      if type(spec) == v:t_dict && has_key(spec, 'call_timeout')
+            \ && !s:valid_call_timeout(spec.call_timeout)
+        call s:warn(printf('goda_himalaya#config(): call_timeout of account %s must be a whole'
+              \ . ' number of seconds, 1 or more, not %s; the call_timeout option is used instead',
+              \ string(get(spec, 'name', '')), string(spec.call_timeout)))
+      endif
+    endfor
   endif
   if has_key(opts, 'header')
     if index(['winbar', 'buffer', 'none'], opts.header) < 0
@@ -475,6 +513,27 @@ endfunction
 " own.
 function! goda_himalaya#account_page_size(account) abort
   return max([0, get(goda_himalaya#account_spec(a:account), 'page_size', 0)])
+endfunction
+
+" Whether {value} can be a call_timeout, goda_himalaya#config()'s own or
+" an accounts entry's: a whole number of seconds, 1 or more. There is no
+" value for "no bound": a source that never answers would then hold back
+" every other source of its bundle for as long as himalaya took to give
+" up.
+function! s:valid_call_timeout(value) abort
+  return type(a:value) == v:t_number && a:value >= 1
+endfunction
+
+" How many seconds each himalaya process run for a bundle source of
+" {account} may take: its accounts_registry() entry's call_timeout, or
+" goda_himalaya#config()'s own call_timeout for an account not
+" registered, one registered without the key, or one whose key is not a
+" whole number of 1 or more. autoload/goda_himalaya/bundle.vim puts it on
+" every source of a bundle when the bundle is opened, and the Go side
+" applies it (see sourceBound in merge.go).
+function! goda_himalaya#account_call_timeout(account) abort
+  let own = get(goda_himalaya#account_spec(a:account), 'call_timeout', 0)
+  return s:valid_call_timeout(own) ? own : s:config.call_timeout
 endfunction
 
 " {name}'s own real mailbox matching {mailbox} case-insensitively (as
@@ -1164,6 +1223,11 @@ endfunction
 " a bundle merging many sources is not stuck fetching them
 " one at a time by default either (the same limit also caps the second,
 " verification round above, independently of the first).
+" Each himalaya process run for one source may take that source's
+" {call_timeout} seconds (30 when it has none or one below 1;
+" autoload/goda_himalaya/bundle.vim puts its account's
+" goda_himalaya#account_call_timeout() there): past that the source is
+" given up on for this fetch and is in {failed}, the others unaffected.
 " {timeout}: as goda_himalaya#async()'s, the callback then getting an error.
 function! goda_himalaya#bundle_more(callback, token, sources, pages, refresh = v:false, page_size = 0, timeout = 0) abort
   return s:request(v:false, 'bundleMore', a:callback, a:token, a:sources, a:pages,

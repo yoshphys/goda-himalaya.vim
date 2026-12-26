@@ -67,9 +67,10 @@ type plugin struct {
 	// outliving any one request; Close cancels it.
 	bg     context.Context
 	stopBg context.CancelFunc
-	// sourceTimeout is how long one himalaya call for one source of a
-	// bundle may take (see sourceCall), 0 for sourceCallTimeout. Set only
-	// by tests, which cannot wait that long.
+	// sourceTimeout stands in for sourceCallTimeout when it is not 0: how
+	// long one himalaya process run for a source of a bundle may take
+	// when the source itself does not say (see sourceBound). Set only by
+	// tests, which cannot wait that long.
 	sourceTimeout time.Duration
 }
 

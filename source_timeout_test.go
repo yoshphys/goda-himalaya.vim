@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"errors"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -24,6 +24,18 @@ const (
 	hangPatience = 4 * time.Second
 )
 
+// lagFor is how long the fake himalaya of newHangPlugin takes over every
+// call for an account that is slow but answers: longer than hangBound,
+// well inside a bound of two seconds. lagReadFor is how long it takes
+// over one `message read` for an account slow at those: well inside a
+// bound of one second, which a handful of them together are not.
+// lagReadDate is the date such a read finds, as a Received header has it.
+const (
+	lagFor      = "0.8"
+	lagReadFor  = "0.3"
+	lagReadDate = "Mon, 05 Jan 2026 03:00:00 +0900"
+)
+
 // newHangPlugin builds a plugin whose himalaya is a shell script that
 // answers `envelope list`, `envelope search` and `mailbox list` for an
 // account out of files written by the test -- "<account>-<page>.json" a
@@ -37,7 +49,14 @@ const (
 //   - a `message read` (what fills in a date the listing lacks) for an
 //     account in {hang}["read"].
 //
-// The plugin gives each call for one source hangBound.
+// It answers, but only after a while, for:
+//
+//   - any call for an account in {hang}["lag"], after lagFor seconds;
+//   - a `message read` for an account in {hang}["lagread"], after
+//     lagReadFor seconds, with a message whose date is lagReadDate.
+//
+// The plugin gives each himalaya process of a source hangBound, unless
+// the source names a bound of its own.
 func newHangPlugin(t *testing.T, pages map[string]string, hang map[string][]string) plugin {
 	t.Helper()
 	dir := t.TempDir()
@@ -74,6 +93,12 @@ if [ -f "$d/$account.hang-all" ]; then exec sleep ` + hangFor + `; fi
 if [ "$what" = "envelope search" ] && [ -f "$d/$account.hang-search" ]; then exec sleep ` + hangFor + `; fi
 if [ "$page" -gt 1 ] && [ -f "$d/$account.hang-later" ]; then exec sleep ` + hangFor + `; fi
 if [ "$what" = "message read" ] && [ -f "$d/$account.hang-read" ]; then exec sleep ` + hangFor + `; fi
+if [ -f "$d/$account.hang-lag" ]; then sleep ` + lagFor + `; fi
+if [ "$what" = "message read" ] && [ -f "$d/$account.hang-lagread" ]; then
+  sleep ` + lagReadFor + `
+  printf '%s\n' '{"message":"Received: by mx; ` + lagReadDate + `\r\nSubject: s\r\n\r\nbody"}'
+  exit 0
+fi
 if [ "$what" = "mailbox list" ]; then echo '{"mailboxes":[{"name":"INBOX","role":"inbox"}]}'; exit 0; fi
 f="$d/$account-$page.json"
 if [ -f "$f" ]; then cat "$f"; else echo '{"envelopes":[]}'; fi
@@ -94,61 +119,39 @@ func within(t *testing.T, start time.Time) {
 	}
 }
 
-// The bound is thirty seconds unless a test says otherwise.
-func TestSourceBoundDefault(t *testing.T) {
+// The bound is the source's own when it names one, else thirty seconds
+// (or what a test put in their place).
+func TestSourceBound(t *testing.T) {
 	if sourceCallTimeout != 30*time.Second {
 		t.Errorf("sourceCallTimeout is %s, want 30s", sourceCallTimeout)
 	}
-	if got := (plugin{}).sourceBound(); got != sourceCallTimeout {
+	none, own := BundleSource{}, BundleSource{CallTimeout: 90}
+	if got := (plugin{}).sourceBound(none); got != sourceCallTimeout {
 		t.Errorf("got %s, want sourceCallTimeout", got)
 	}
-	if got := (plugin{sourceTimeout: time.Second}).sourceBound(); got != time.Second {
-		t.Errorf("overridden: got %s, want 1s", got)
+	if got := (plugin{sourceTimeout: time.Second}).sourceBound(none); got != time.Second {
+		t.Errorf("the default overridden: got %s, want 1s", got)
+	}
+	if got := (plugin{}).sourceBound(own); got != 90*time.Second {
+		t.Errorf("the source's own: got %s, want 1m30s", got)
+	}
+	if got := (plugin{sourceTimeout: time.Second}).sourceBound(own); got != 90*time.Second {
+		t.Errorf("the source's own, the default overridden: got %s, want 1m30s", got)
+	}
+	if got := (plugin{}).sourceBound(BundleSource{CallTimeout: -5}); got != sourceCallTimeout {
+		t.Errorf("a negative one: got %s, want sourceCallTimeout", got)
 	}
 }
 
-// A call that answers in time is not touched; one that does not is
-// reported as such; and one cut short because the whole fetch ended keeps
-// the error it had.
-func TestSourceCall(t *testing.T) {
-	p := plugin{sourceTimeout: 50 * time.Millisecond}
-	got, err := sourceCall(context.Background(), p, func(context.Context) (int, error) { return 7, nil })
-	if got != 7 || err != nil {
-		t.Errorf("in time: got %d, %v", got, err)
+// A bundle's sources reach Go as Vim sends them: the bound under
+// "call_timeout", in seconds.
+func TestBundleSourceCarriesItsCallTimeout(t *testing.T) {
+	var src BundleSource
+	if err := json.Unmarshal([]byte(`{"account":"a","mailbox":"INBOX","query":"","page_size":50,"call_timeout":90}`), &src); err != nil {
+		t.Fatal(err)
 	}
-	// Waits to be cut short, as a himalaya process that never answers
-	// does -- but not for ever, so that a bound that does not hold fails
-	// this test instead of hanging it.
-	wait := func(ctx context.Context) (int, error) {
-		select {
-		case <-ctx.Done():
-			return 0, ctx.Err()
-		case <-time.After(3 * time.Second):
-			return 0, errors.New("never cut short")
-		}
-	}
-	start := time.Now()
-	_, err = sourceCall(context.Background(), p, wait)
-	if err == nil || err.Error() != "no answer within 50ms" {
-		t.Errorf("too slow: got %v, want \"no answer within 50ms\"", err)
-	}
-	if time.Since(start) > 2*time.Second {
-		t.Errorf("too slow: gave up only after %s", time.Since(start))
-	}
-	parent, cancel := context.WithCancel(context.Background())
-	cancel()
-	_, err = sourceCall(parent, p, wait)
-	if err != context.Canceled {
-		t.Errorf("superseded: got %v, want the cancellation itself", err)
-	}
-	// The whole fetch running out of time before the call does: that is
-	// the fetch's to report (bundleMore's own {timeout}), not this
-	// source's.
-	parent, cancel = context.WithTimeout(context.Background(), 10*time.Millisecond)
-	defer cancel()
-	_, err = sourceCall(parent, p, wait)
-	if err != context.DeadlineExceeded {
-		t.Errorf("the fetch out of time: got %v, want its own deadline error", err)
+	if want := (BundleSource{Account: "a", Mailbox: "INBOX", PageSize: 50, CallTimeout: 90}); src != want {
+		t.Errorf("got %+v, want %+v", src, want)
 	}
 }
 
@@ -337,5 +340,105 @@ func TestMergeSourcesNotStalledByAFailedVerification(t *testing.T) {
 	if len(got) != 2 || !exhausted || len(failed) != 0 || stalled {
 		t.Errorf("one page on: got %d rows, exhausted %v, failed %v, stalled %v; want 2, true, none, false",
 			len(got), exhausted, failed, stalled)
+	}
+}
+
+// datelessEnv is one envelope of a fake himalaya page that has no date.
+func datelessEnv(id string) string {
+	return `{"id":"` + id + `","subject":"s","from":[],"to":[],"date":null,"flags":[]}`
+}
+
+// The bound is on each himalaya process, not on a page with all the
+// reads that fill in its dates: a source slow at those reads, with more
+// dateless messages on one page than its bound has room for, answers --
+// its rows dated and its page kept -- so long as each read does.
+func TestMergeSourcesDoesNotFailASourceForManyDatelessMessages(t *testing.T) {
+	p := newHangPlugin(t, map[string]string{
+		"slow-1": `{"envelopes":[` + datelessEnv("d1") + `,` + datelessEnv("d2") + `,` + datelessEnv("d3") + `,` +
+			datelessEnv("d4") + `,` + datelessEnv("d5") + `]}`,
+	}, map[string][]string{"lagread": {"slow"}})
+	src := []BundleSource{{Account: "slow", Mailbox: "INBOX", CallTimeout: 1}}
+	start := time.Now()
+	got, exhausted, failed, _, errMsg, stalled := p.mergeSources(context.Background(), src, 1, 25, false, 1)
+	if took := time.Since(start); took < time.Second {
+		t.Fatalf("took %s, which the bound would cover as a whole: the test shows nothing", took)
+	}
+	if ids := walkIDs(got); len(ids) != 5 {
+		t.Errorf("rows: got %v, want all five", ids)
+	}
+	for _, e := range got {
+		if e.At == 0 {
+			t.Errorf("row %s has no date", e.ID)
+		}
+	}
+	if len(failed) != 0 || !exhausted || errMsg != "" || stalled {
+		t.Errorf("got failed %v, exhausted %v, error %q, stalled %v; want none, true, none, false",
+			failed, exhausted, errMsg, stalled)
+	}
+	if _, ok := p.cache.get("slow", "INBOX", 1, 0); !ok {
+		t.Error("the page was not cached")
+	}
+}
+
+// A source is bounded by what it names itself (its account's
+// call_timeout), not by what the others have: of two accounts equally
+// slow, the one given two seconds answers and the one left to the
+// default does not. The same in every place a source is asked something:
+// its page, the listing of its mailboxes, the search verifying it.
+func TestMergeSourcesBoundsEachSourceByItsOwnCallTimeout(t *testing.T) {
+	pages := map[string]string{
+		"patient-1": `{"envelopes":[` + walkEnv("p2", "2026-01-05T03:00:00+09:00") + `,` +
+			walkEnv("p1", "2026-01-05T02:00:00+09:00") + `]}`,
+		"hasty-1": `{"envelopes":[` + walkEnv("q1", "2026-01-04T02:00:00+09:00") + `]}`,
+	}
+	lag := map[string][]string{"lag": {"patient", "hasty"}}
+	for name, c := range map[string]struct {
+		mailbox  string
+		pageSize int
+		failed   string
+	}{
+		"page":   {"INBOX", 25, "hasty/INBOX"},
+		"inbox":  {"", 25, "hasty/(inbox)"},
+		"verify": {"INBOX", 2, "hasty/INBOX"},
+	} {
+		p := newHangPlugin(t, pages, lag)
+		src := []BundleSource{
+			{Account: "patient", Mailbox: c.mailbox, CallTimeout: 2},
+			{Account: "hasty", Mailbox: c.mailbox},
+		}
+		got, _, failed, names, _, _ := p.mergeSources(context.Background(), src, 1, c.pageSize, false, 2)
+		if ids := walkIDs(got); !reflect.DeepEqual(ids, []string{"p2", "p1"}) {
+			t.Errorf("%s: rows: got %v, want [p2 p1]", name, ids)
+		}
+		if !reflect.DeepEqual(failed, []int{1}) || !reflect.DeepEqual(names, []string{c.failed}) {
+			t.Errorf("%s: failed: got %v %v, want [1] [%s]", name, failed, names, c.failed)
+		}
+	}
+}
+
+// A fetch of new mail bounds each source by its own call_timeout too, a
+// plain source and a query source alike.
+func TestFetchNewSinceBoundsEachSourceByItsOwnCallTimeout(t *testing.T) {
+	page := func(id, hour string) string {
+		return `{"envelopes":[` + walkEnv(id, "2026-01-05T"+hour+":00:00+09:00") + `,` +
+			walkEnv("h1", "2026-01-02T01:00:00+09:00") + `]}`
+	}
+	p := newHangPlugin(t, map[string]string{
+		"patient-1": page("n1", "04"), "hasty-1": page("n2", "04"),
+		"asking-1": page("n3", "03"), "curt-1": page("n4", "03"),
+	}, map[string][]string{"lag": {"patient", "hasty", "asking", "curt"}})
+	src := []BundleSource{
+		{Account: "patient", Mailbox: "INBOX", CallTimeout: 2},
+		{Account: "hasty", Mailbox: "INBOX"},
+		{Account: "asking", Mailbox: "INBOX", Query: "flag flagged", CallTimeout: 2},
+		{Account: "curt", Mailbox: "INBOX", Query: "flag flagged"},
+	}
+	held := [][]string{{"h1"}, {"h1"}, {}, {}}
+	got, unbounded, failed, _ := p.fetchNewSince(context.Background(), src, held, true, "", 5, 4)
+	if ids := walkIDs(got); !reflect.DeepEqual(ids, []string{"n1", "n3", "h1"}) {
+		t.Errorf("arrivals: got %v, want [n1 n3 h1]", ids)
+	}
+	if len(unbounded) != 0 || !reflect.DeepEqual(failed, []string{"hasty/INBOX", "curt/INBOX"}) {
+		t.Errorf("got unbounded %v, failed %v; want none, [hasty/INBOX curt/INBOX]", unbounded, failed)
 	}
 }

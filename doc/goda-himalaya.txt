@@ -125,8 +125,8 @@ goda_himalaya#config({opts})			*goda_himalaya#config()*
 	every other part of this plugin (see |goda-himalaya-account-picker| for the
 	window side of that):
 		accounts	A list of {name, display_name, default_action,
-				auto_index, page_size}, {name} the account's
-				own name (as |goda_himalaya#accounts()| itself
+				auto_index, page_size, call_timeout}, {name}
+				the account's own name (as |goda_himalaya#accounts()| itself
 				names it) -- registering one just makes it
 				show up in the account picker (see
 				|goda-himalaya-account-picker|, in this list's own
@@ -166,7 +166,10 @@ goda_himalaya#config({opts})			*goda_himalaya#config()*
 				also uses it, but only as that one source's
 				own fetch granularity -- see a bundle's
 				own page_size below for what actually ends up
-				displayed.
+				displayed. {call_timeout} (default: the
+				call_timeout option below) is that option for
+				this account alone; see
+				|goda-himalaya-config-call_timeout|.
 		bundles		A list of {name, display_name, sources, pages,
 				default_action, page_size} (see
 				|goda-himalaya-bundle| for
@@ -280,9 +283,14 @@ goda_himalaya#config({opts})			*goda_himalaya#config()*
 		read_prefetch_radius
 				(default 3) See
 				|goda-himalaya-config-read_prefetch_radius|.
+		call_timeout	(default 30) See
+				|goda-himalaya-config-call_timeout|.
 	A key that is none of these, a "header" that is none of
-	"winbar", "buffer" and "none", or an "auto_fetch_interval" that
-	is not a number of 0 or more, is warned about and ignored.
+	"winbar", "buffer" and "none", an "auto_fetch_interval" that
+	is not a number of 0 or more, or a "call_timeout" that is not a
+	whole number of 1 or more, is warned about and ignored.  An
+	"accounts" entry with such a call_timeout is warned about and
+	kept, that key of it counting as not given.
 	NOTE: before v0.4.0 the last six were the global variables
 	g:goda_himalaya#header, g:goda_himalaya#preview_split, ...  Those are
 	no longer read: pass them here instead.  Global variables remain
@@ -339,6 +347,15 @@ goda_himalaya#account_page_size({account})	*goda_himalaya#account_page_size()*
 	own merged view -- unrelated to that merged view's own
 	"page_size", a separate, single target for the WHOLE merge, not any
 	one source's own.
+
+goda_himalaya#account_call_timeout({account})
+					*goda_himalaya#account_call_timeout()*
+	How many seconds each himalaya process run for a bundle source of
+	{account} may take (|goda-himalaya-config-call_timeout|): its
+	accounts_registry() entry's call_timeout, or goda_himalaya#config()'s
+	own call_timeout for an account not registered, one registered
+	without the key, or one whose key is not a whole number of 1 or
+	more.
 
 goda_himalaya#resolve_mailbox({account}, {mailbox})	*goda_himalaya#resolve_mailbox()*
 	{account}'s own real mailbox matching {mailbox} case-insensitively (as
@@ -785,14 +802,16 @@ goda_himalaya#bundle_more({callback}, {token}, {sources}, {pages} [, {refresh} [
 	or whose request errors outright, is left out rather than failing
 	the whole thing.
 
-	Each call made for one source (a page, a search, a listing of its
-	mailboxes) may take 30 seconds, which for a page or a search
-	includes reading every message of it that has no date to find it
-	one.  One that takes longer is
-	given up on and the source counts as failed for this fetch ("no
-	answer within 30s"), alone: a server that accepts the connection
-	and then never answers does not hold back the rows the other
-	sources have delivered.  The same goes for
+	Each himalaya process run for one source may take that source's
+	{call_timeout} seconds, 30 when it has none or one below 1
+	(|goda-himalaya-bundle| puts its account's
+	|goda-himalaya-config-call_timeout| there): a page, a search, a
+	listing of its mailboxes, and each read of a message of a page or
+	a search that has no date, to find it one.  A process that takes
+	longer is given up on and the source counts as failed for this
+	fetch ("no answer within 30s"), alone: a server that accepts the
+	connection and then never answers does not hold back the rows the
+	other sources have delivered.  The same goes for
 	|goda_himalaya#bundle_new()|.
 
 goda_himalaya#last_request_failed()	*goda_himalaya#last_request_failed()*
@@ -2649,6 +2668,44 @@ separate, unrelated concern: always that source's own account's own
 |goda_himalaya#account_page_size()|, resolved once per source at open
 time (a later |goda_himalaya#config()| call needs a fresh open to take
 effect).
+
+					*goda-himalaya-config-call_timeout*
+config: call_timeout
+	How many seconds each himalaya process run for one source of a
+	bundle may take: a page, a search, a listing of the account's
+	mailboxes, and each read of a message that has no date, to find it
+	one.  Default 30.  A process that takes longer is ended, and its
+	source is given up on for that fetch: the rows of the other
+	sources are shown without it, and the header names it as
+	unreachable (see |goda_himalaya#bundle#open()|).  A server that
+	has stopped answering is thus given up on at the first process it
+	leaves without an answer, while one that is slow but answers is
+	not, however many processes a page takes.
+
+	An "accounts" entry's own call_timeout replaces it for the
+	sources of that account, for a server that needs longer (or one
+	to give up on sooner): >
+		call goda_himalaya#config(#{
+		      \ call_timeout: 30,
+		      \ accounts: [
+		      \   #{name: 'work'},
+		      \   #{name: 'slow', call_timeout: 90},
+		      \ ]})
+<	Either is a whole number of 1 or more; there is no value for "no
+	limit".  Like the page size above, it is resolved once per source
+	when the bundle is opened (|goda_himalaya#account_call_timeout()|):
+	a later |goda_himalaya#config()| call needs a fresh open to take
+	effect.
+
+	This bounds each process, not the fetch.  A load-more or an
+	automatic fetch as a whole still ends after 120 seconds, with an
+	error and without the rows of any source, so a call_timeout near
+	or over that only has the whole fetch fail before the one source
+	does; it is not lowered to fit.  An open, a refresh or a fetch of
+	new mail started by hand has no such limit of its own, and there a
+	larger value is waited out in full.  Nothing but a bundle's fetches is
+	bounded by this: not an envelope list, reading, sending or the
+	full-text index.
 
 Opening, refreshing, fetching new mail and loading more are all
 asynchronous: a Query'd source's own search can run as long as a slow

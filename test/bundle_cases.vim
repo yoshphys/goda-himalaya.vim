@@ -1353,6 +1353,65 @@ function! s:case_stall_note_kept() abort
   call s:cleanup(bufnr)
 endfunction
 
+" Every source of a bundle is sent with its account's call_timeout: the
+" accounts entry's own, else goda_himalaya#config()'s -- which is also
+" what an entry whose own is no whole number of 1 or more gets, and an
+" account that is not registered. A source's own key of that name is not
+" read. Values that cannot be one are warned about, and the option's own
+" is then left as it was.
+function! s:case_call_timeout() abort
+  let s:cases += 1
+  let name = 'cases' . s:cases
+  let said = execute('call goda_himalaya#config(#{call_timeout: 45, accounts: ['
+        \ . "#{name: 'slow', call_timeout: 90}, #{name: 'plain'}, #{name: 'text', call_timeout: '60'},"
+        \ . "#{name: 'none', call_timeout: 0}, #{name: 'half', call_timeout: 1.5}]})")
+  for account in ['text', 'none', 'half']
+    if said !~# "call_timeout of account '" . account . "' must be"
+      call s:fail('call_timeout', 'no warning about account ' . account . ' in ' . string(said))
+    endif
+  endfor
+  if said =~# "'slow'" || said =~# "'plain'"
+    call s:fail('call_timeout', 'a warning about an account that is fine: ' . string(said))
+  endif
+  let got = map(['slow', 'plain', 'text', 'none', 'half', 'stranger'], 'goda_himalaya#account_call_timeout(v:val)')
+  if got != [90, 45, 45, 45, 45, 45]
+    call s:fail('call_timeout', 'per account: ' . string(got) . ', want [90, 45, 45, 45, 45, 45]')
+  endif
+  call goda_himalaya#config(#{bundles: [#{name: name, sources: [
+        \ #{account: 'slow', mailbox: 'INBOX'}, #{account: 'plain', mailbox: 'INBOX'},
+        \ #{account: 'slow', mailbox: 'Sent', query: 'flag flagged', call_timeout: 7},
+        \ #{account: 'stranger', mailbox: 'INBOX'}]}]})
+  let s:answer = #{bundleMore: #{envelopes: [], error: '', exhausted: v:true}}
+  silent call goda_himalaya#bundle#open(name)
+  let bufnr = bufnr('%')
+  let sent = map(copy(s:more_args[2]), 'get(v:val, "call_timeout", "missing")')
+  if sent != [90, 45, 90, 45]
+    call s:fail('call_timeout', 'sent with the sources: ' . string(sent) . ', want [90, 45, 90, 45]')
+  endif
+  for Bad in [0, -3, '60', 2.5]
+    let said = execute('call goda_himalaya#config(#{call_timeout: Bad})')
+    if said !~# 'call_timeout must be' || goda_himalaya#option('call_timeout') != 45
+      call s:fail('call_timeout', printf('config(#{call_timeout: %s}): said %s, the option is now %s',
+            \ string(Bad), string(said), string(goda_himalaya#option('call_timeout'))))
+    endif
+    unlet Bad
+  endfor
+  call goda_himalaya#config(#{call_timeout: 1})
+  if goda_himalaya#account_call_timeout('plain') != 1
+    call s:fail('call_timeout', 'a call_timeout of 1 was not taken')
+  endif
+  call s:cleanup(bufnr)
+  call goda_himalaya#config(#{call_timeout: 30, accounts: []})
+endfunction
+
+" Out of the box each process has thirty seconds.
+function! s:case_call_timeout_default() abort
+  if goda_himalaya#option('call_timeout') != 30 || goda_himalaya#account_call_timeout('anyone') != 30
+    call s:fail('call_timeout_default', printf('the option is %s, an account gets %s; want 30 and 30',
+          \ string(goda_himalaya#option('call_timeout')), string(goda_himalaya#account_call_timeout('anyone'))))
+  endif
+endfunction
+
 " An envelope list's load-more that fails is held off the same way: not
 " asked for again on every cursor movement, said once, and let go by an
 " answer or by a refresh by hand.
@@ -1444,14 +1503,15 @@ function! s:main() abort
   " Nor is the real time: a load-more held off is waited out by s:clock.
   call goda_himalaya#backoff#_set_clock(function('s:tell_time'))
   for name in ['order', 'cursor', 'failed', 'unbounded', 'hidden', 'gone', 'auto', 'heartbeat', 'watchdog', 'prepend', 'put_off', 'prefetch', 'refetch', 'refetch_edges', 'refetch_quiet', 'refetch_whole', 'envelope_refetch',
-        \ 'stall_open', 'stall_retry', 'stall_error', 'stall_cleared', 'stall_manual', 'stall_growing', 'stall_note', 'stall_note_kept', 'envelope_hold']
+        \ 'stall_open', 'stall_retry', 'stall_error', 'stall_cleared', 'stall_manual', 'stall_growing', 'stall_note', 'stall_note_kept', 'envelope_hold',
+        \ 'call_timeout_default', 'call_timeout']
     try
       call call('s:case_' . name, [])
     catch
       call s:fail(name, 'EXCEPTION ' . v:exception . ' at ' . v:throwpoint)
     endtry
   endfor
-  call add(s:out, printf('26 cases, %d failed', s:failed))
+  call add(s:out, printf('28 cases, %d failed', s:failed))
   call writefile(s:out, $GH_CASES_OUT ==# '' ? '/dev/stdout' : $GH_CASES_OUT)
   return s:failed
 endfunction

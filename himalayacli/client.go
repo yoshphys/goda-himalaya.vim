@@ -42,37 +42,112 @@ func (c *Client) bin() string {
 // written all it will by then, so a second is ample.
 const waitDelay = time.Second
 
+// callTimeoutKey is the context key WithCallTimeout stores its bound under.
+type callTimeoutKey struct{}
+
+// WithCallTimeout is {ctx} with a bound on every himalaya process started
+// under it: each one gets {bound} of its own, counted from when it is
+// started, and is killed once that has passed, the call that started it
+// failing with a *TimeoutError. A {bound} of zero or less means none,
+// which is also what a context that never went through here has.
+//
+// A bound on each process rather than a deadline on {ctx} itself, because
+// one call of this package may be many processes: Envelopes and Search
+// read every message that has no date after the listing itself
+// (fillMissingDates). A deadline over all of them fails a server that
+// answers every one of them, only not fast enough for that many; a bound
+// on each fails only a server that stopped answering, and does so on the
+// first process it leaves without an answer.
+//
+// Carried by the context rather than set on the Client because it belongs
+// to the request being served, as a deadline does: one Client serves
+// every account, each with a bound of its own, next to callers that set
+// none (sending, attachments, the full-text index), and the context is
+// what already reaches every process a call starts.
+func WithCallTimeout(ctx context.Context, bound time.Duration) context.Context {
+	return context.WithValue(ctx, callTimeoutKey{}, bound)
+}
+
+// callTimeout is the bound WithCallTimeout put on {ctx}: zero or less
+// for none.
+func callTimeout(ctx context.Context) time.Duration {
+	bound, _ := ctx.Value(callTimeoutKey{}).(time.Duration)
+	return bound
+}
+
+// TimeoutError is what a call fails with when a himalaya process it
+// started did not answer within Bound, the bound WithCallTimeout set.
+// Not what it fails with when the context itself ended first: that
+// error is the context's own.
+type TimeoutError struct {
+	Bound time.Duration
+}
+
+// Error says that no answer came and within how long, in whole seconds
+// when the bound is that ("no answer within 90s", as the option that
+// sets it is written), else as time.Duration writes itself.
+func (e *TimeoutError) Error() string {
+	if e.Bound%time.Second == 0 {
+		return fmt.Sprintf("no answer within %ds", e.Bound/time.Second)
+	}
+	return fmt.Sprintf("no answer within %s", e.Bound)
+}
+
 // command is the himalaya invocation for {args} under {ctx}, which kills
 // the process when it ends: the binary, the config path if one is set,
-// and waitDelay.
-func (c *Client) command(ctx context.Context, args []string) *exec.Cmd {
+// and waitDelay. With a bound on {ctx} (WithCallTimeout) the process is
+// killed once that has passed as well.
+//
+// The second return value is to be called with the error the process
+// ended with (output does): it releases the bound's timer and, when the
+// process was killed for the bound and not because {ctx} ended, answers
+// with a *TimeoutError in that error's place.
+func (c *Client) command(ctx context.Context, args []string) (*exec.Cmd, func(error) error) {
 	full := args
 	if c.ConfigPath != "" {
 		full = append([]string{"-c", c.ConfigPath}, full...)
 	}
-	cmd := exec.CommandContext(ctx, c.bin(), full...)
+	runCtx, done := ctx, func(err error) error { return err }
+	if bound := callTimeout(ctx); bound > 0 {
+		boundCtx, cancel := context.WithTimeout(ctx, bound)
+		runCtx = boundCtx
+		done = func(err error) error {
+			defer cancel()
+			if err != nil && ctx.Err() == nil && errors.Is(boundCtx.Err(), context.DeadlineExceeded) {
+				return &TimeoutError{Bound: bound}
+			}
+			return err
+		}
+	}
+	cmd := exec.CommandContext(runCtx, c.bin(), full...)
 	cmd.WaitDelay = waitDelay
-	return cmd
+	return cmd, done
 }
 
 // output runs {cmd} and returns what it wrote to its standard output, as
 // cmd.Output() does, except that a himalaya which exited successfully is
 // not failed for something else having kept its output open past
-// waitDelay (exec.ErrWaitDelay): what it wrote is its whole answer.
-func output(cmd *exec.Cmd) ([]byte, error) {
+// waitDelay (exec.ErrWaitDelay): what it wrote is its whole answer. The
+// error goes through {done}, command's second return value.
+func output(cmd *exec.Cmd, done func(error) error) ([]byte, error) {
 	out, err := cmd.Output()
 	if errors.Is(err, exec.ErrWaitDelay) {
 		err = nil
 	}
-	return out, err
+	return out, done(err)
 }
 
 // run runs himalaya with {args} under {ctx} and decodes the JSON it
 // answers with into {out}, unless that is nil. An error names the
-// arguments and carries whatever himalaya itself said.
+// arguments and carries whatever himalaya itself said, except a
+// *TimeoutError, which is returned as it is: himalaya said nothing.
 func (c *Client) run(ctx context.Context, args []string, out any) error {
 	stdout, err := output(c.command(ctx, args))
 	if err != nil {
+		var timeout *TimeoutError
+		if errors.As(err, &timeout) {
+			return err
+		}
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
 			// With --json, the CLI reports its errors as JSON on stdout
@@ -205,6 +280,14 @@ func (c *Client) Search(ctx context.Context, account, mailbox, query string, pag
 // empty say nothing about the messages. A caller taking such a list for
 // an answer would sort those rows last, and keep doing so for as long as
 // it kept the list.
+//
+// Nor when a read got no answer within the bound {ctx} carries
+// (WithCallTimeout, a *TimeoutError), which is returned too: the server
+// has stopped answering, and going on would wait the bound out again for
+// every message still without a date, only to hand back that same list.
+// Each read has the bound to itself, so however many messages lack a
+// date, a server that answers every read in time is never failed for
+// there being many.
 func (c *Client) fillMissingDates(ctx context.Context, account, mailbox string, envelopes []Envelope) error {
 	for i := range envelopes {
 		if envelopes[i].Date != "" {
@@ -214,6 +297,10 @@ func (c *Client) fillMissingDates(ctx context.Context, account, mailbox string, 
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return ctxErr
+			}
+			var timeout *TimeoutError
+			if errors.As(err, &timeout) {
+				return err
 			}
 			continue
 		}
